@@ -14,6 +14,27 @@
 
 Built to eliminate the production infrastructure pain points shared by thousands of Brazilian SMEs and developers integrating **Bling ERP v3** and **Olist ERP v3 (formerly Tiny ERP)** across multiple concurrent apps (e-commerce storefronts, n8n workflows, BI dashboards, WhatsApp bots, and AI agents).
 
+<p align="center">
+  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Live /_sidecar/ui Dashboard running via npx -y erp-sidecar start --mode sandbox: Local BI, Mercado Livre Stock Drift, WhatsApp @lid Bot (Evolution API), and Brazilian Tax Reform IBS/CBS Simulator" width="100%" />
+</p>
+
+<p align="center">
+  <sub>Real sandbox walkthrough via <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Local BI & Low Stock → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Auto-Reply Bot → NCM Audit & IBS/CBS Tax Reform Simulator).</sub>
+</p>
+
+<details>
+  <summary>View full-resolution screenshots (4 Dashboard tabs)</summary>
+  <br />
+  <p><strong>1. Overview — Quota, FIFO Queue, GET Cache, Local BI & Low Stock Alerts</strong></p>
+  <img src="./docs/assets/01-overview.png" alt="Local BI and Low Stock Overview" width="100%" />
+  <p><strong>2. Mercado Livre — Stock & Price Drift Guard (<code>OVERSELL_RISK</code>) + Pre-Sale Q&amp;A</strong></p>
+  <img src="./docs/assets/02-mercado-livre.png" alt="Mercado Livre Stock Drift and Pre-Sale Q&A" width="100%" />
+  <p><strong>3. WhatsApp (Evolution API v2) — Zero-Quota Post-Sale Bot with <code>@lid</code> → <code>remoteJidAlt</code> Resolution</strong></p>
+  <img src="./docs/assets/03-evolution-whatsapp.png" alt="WhatsApp Evolution API @lid Bot and Message Log" width="100%" />
+  <p><strong>4. Brazilian Tax Reform (RTC — LC 214/2025) — NCM Catalog Audit &amp; IBS/CBS Simulator</strong></p>
+  <img src="./docs/assets/04-reforma-tributaria.png" alt="Tax Reform NCM Audit and IBS/CBS Simulator" width="100%" />
+</details>
+
 > ### Legal & Trademark Notice
 >
 > **ERP Sidecar** is an **independent, community-driven, unofficial open-source project (MIT License)**.

@@ -12,6 +12,27 @@
 
 **Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
 
+<p align="center">
+  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Dashboard /_sidecar/ui rodando via npx -y erp-sidecar start --mode sandbox: Visão Geral BI, Stock Drift Mercado Livre, WhatsApp Bot @lid (Evolution API) e Simulação IBS/CBS (Reforma Tributária)" width="100%" />
+</p>
+
+<p align="center">
+  <sub>Demo real rodando com <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (BI & Estoque Baixo → Stock Drift Mercado Livre → Bot WhatsApp <code>@lid</code> Evolution API → Auditoria NCM & Simulação IBS/CBS).</sub>
+</p>
+
+<details>
+  <summary>Ver capturas em alta resolução (4 abas do Dashboard)</summary>
+  <br />
+  <p><strong>1. Visão Geral — Cota, Fila, Cache GET, BI Local & Estoque Baixo</strong></p>
+  <img src="./docs/assets/01-overview.png" alt="Visão Geral BI e Estoque Baixo" width="100%" />
+  <p><strong>2. Mercado Livre — Detecção de Stock & Price Drift (<code>OVERSELL_RISK</code>) + Perguntas Pré-Venda</strong></p>
+  <img src="./docs/assets/02-mercado-livre.png" alt="Mercado Livre Stock Drift e Perguntas Pré-Venda" width="100%" />
+  <p><strong>3. WhatsApp (Evolution API v2) — Bot Pós-Venda com Resolução <code>@lid</code> → <code>remoteJidAlt</code></strong></p>
+  <img src="./docs/assets/03-evolution-whatsapp.png" alt="WhatsApp Evolution API Bot @lid e Histórico" width="100%" />
+  <p><strong>4. Reforma Tributária (RTC — LC 214/2025) — Auditoria Fiscal NCM & Simulador IBS/CBS</strong></p>
+  <img src="./docs/assets/04-reforma-tributaria.png" alt="Reforma Tributária Auditoria NCM e Simulador IBS/CBS" width="100%" />
+</details>
+
 > ### Aviso Legal e de Marca / Legal & Trademark Notice
 >
 > Este é um projeto **independente, open source (licença MIT) e NÃO OFICIAL**.
