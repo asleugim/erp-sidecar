@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  blingV3Preset,
   createSidecarApp,
   decryptSecret,
   encryptSecret,
+  getProviderPreset,
+  listProviderPresets,
   loadConfig,
+  registerProviderPreset,
   signBlingWebhook,
   verifyBlingWebhookSignature,
   type SidecarRuntime,
@@ -342,5 +346,24 @@ describe("Automated Bling v3 Homologation & Admin Auth", () => {
       headers: { "x-sidecar-key": "secret-admin-key" },
     });
     expect(authorized.status).toBe(200);
+  });
+});
+
+describe("Modular Provider Preset Registry", () => {
+  it("exposes bling-v3 preset with LWSA trademark notice and allows registering custom providers", () => {
+    const bling = getProviderPreset("bling-v3");
+    expect(bling).toBeDefined();
+    expect(bling?.rateLimits.officialRps).toBe(3);
+    expect(bling?.rateLimits.recommendedSafeRps).toBe(2.5);
+    expect(bling?.trademarkNotice).toContain("LWSA S/A");
+    expect(bling?.trademarkNotice).toContain("02.351.877/0011-24");
+
+    registerProviderPreset({
+      ...blingV3Preset,
+      id: "custom-erp-test",
+      displayName: "Custom ERP Test",
+    });
+
+    expect(listProviderPresets().some((p) => p.id === "custom-erp-test")).toBe(true);
   });
 });

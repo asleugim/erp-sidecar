@@ -34,6 +34,10 @@ src/
 │   ├── sandbox-server.ts      # Local Bling v3 mock server (rate limit, rotating OAuth, homologation flow)
 │   ├── homologation-runner.ts # Automated 5-step x-bling-homologacao runner
 │   └── assist-service.ts      # Rate-safe order tracking & stock lookup for WhatsApp/n8n/AI Agents
+├── providers/
+│   ├── types.ts               # Modular ErpProviderPreset interface
+│   ├── bling-v3.ts            # Flagship Bling ERP API v3 preset (LWSA S/A trademark notice)
+│   └── index.ts               # Provider preset registry (`erp-sidecar/providers`)
 ├── server.ts                  # Hono HTTP app wiring all routes together
 ├── cli.ts                     # CLI entry point (`start`, `homologate`, `sync`)
 └── index.ts                   # Public programmatic TypeScript exports
@@ -41,11 +45,15 @@ src/
 
 ## Great Ways to Contribute
 
+- **New ERP / E-commerce Provider Presets (`src/providers/`):** implement `ErpProviderPreset` for other OAuth2 + rate-limited APIs (e.g., Tiny/Olist, Omie, Mercado Livre, Shopee, Conta Azul, HubSpot, QuickBooks) with full trademark attribution and unit tests.
 - **New Sync Entities / BI Views:** add support for accounts payable/receivable (`contas/pagar`, `contas/receber`), logistics/shipping, or new SQL views.
 - **Storage Adapters:** add PostgreSQL, Supabase, DuckDB, or Redis lock adapters implementing the storage interfaces.
 - **Integration Templates:** add n8n workflows, Metabase/Power BI dashboards, Evolution API / WhatsApp flows, or MCP tool definitions under `integrations/`.
-- **Additional ERP Providers:** extend the modular gateway core to support additional OAuth2 ERP/e-commerce APIs.
 - **Bug Fixes & Tests:** add edge-case tests in `tests/` using `vitest`.
+
+## Contribution Quality Policy
+
+We welcome genuine, substantive engineering contributions. Trivial, automated, duplicate, or low-effort PRs (such as cosmetic README edits or metric-farming commits) will be closed without merge.
 
 ## Pull Request Checklist
 

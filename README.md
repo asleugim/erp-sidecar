@@ -142,6 +142,37 @@ npm run homologate
 
 ---
 
+## Uso como Biblioteca TypeScript/Node (`npm install erp-sidecar`)
+
+Além de rodar como container/sidecar standalone, você pode embutir o motor do **ERP Sidecar** (proxy, lock de OAuth2, rate limiter, webhook verifier e presets) diretamente no seu backend Node.js / Hono / Express / Fastify:
+
+```ts
+import {
+  createSidecarApp,
+  loadConfig,
+  verifyBlingWebhookSignature,
+  blingV3Preset,
+} from "erp-sidecar";
+
+const config = loadConfig(process.env, {
+  gatewayMode: "sandbox", // ou "live"
+  rateLimitRps: blingV3Preset.rateLimits.recommendedSafeRps,
+});
+
+const sidecar = createSidecarApp(config);
+
+// Chamada protegida por OAuth2 lock + fila 2.5 req/s + cache GET
+const res = await sidecar.proxy.forward({
+  tenantId: "loja-principal",
+  method: "GET",
+  pathWithQuery: "/produtos?pagina=1&limite=50",
+});
+
+console.log(res.status, res.cacheStatus);
+```
+
+---
+
 ## Integrações Prontas (`integrations/`)
 
 - **n8n + WhatsApp (Evolution API):** [integrations/n8n/bling-sidecar-order-tracking.workflow.json](./integrations/n8n/bling-sidecar-order-tracking.workflow.json)
