@@ -9,6 +9,8 @@ import type {
   SyncEntityCounts,
   SyncedContact,
   SyncedInvoice,
+  SyncedMlItem,
+  SyncedMlQuestion,
   SyncedOrder,
   SyncedPayment,
   SyncedProduct,
@@ -25,6 +27,8 @@ export type {
   SyncEntityCounts,
   SyncedContact,
   SyncedInvoice,
+  SyncedMlItem,
+  SyncedMlQuestion,
   SyncedOrder,
   SyncedPayment,
   SyncedProduct,
@@ -205,6 +209,38 @@ export class SqliteStore implements StorageAdapter {
       CREATE INDEX IF NOT EXISTS idx_sync_payments_extref ON sync_payments(tenant_id, external_reference);
       CREATE INDEX IF NOT EXISTS idx_sync_payments_status ON sync_payments(tenant_id, status);
 
+      CREATE TABLE IF NOT EXISTS sync_ml_items (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        sku TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        price REAL NOT NULL DEFAULT 0,
+        available_quantity INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        permalink TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_ml_items_sku ON sync_ml_items(tenant_id, sku);
+
+      CREATE TABLE IF NOT EXISTS sync_ml_questions (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        item_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'UNANSWERED',
+        text TEXT NOT NULL DEFAULT '',
+        answer_text TEXT NOT NULL DEFAULT '',
+        buyer_id TEXT NOT NULL DEFAULT '',
+        date_created TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_ml_questions_status ON sync_ml_questions(tenant_id, status);
+
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         tenant_id TEXT NOT NULL,
@@ -289,6 +325,32 @@ export class SqliteStore implements StorageAdapter {
       FROM sync_orders o
       LEFT JOIN sync_payments p
         ON p.tenant_id = o.tenant_id AND p.external_reference = o.numero;
+
+      CREATE VIEW IF NOT EXISTS vw_ml_stock_drift AS
+      SELECT
+        m.tenant_id,
+        m.id AS ml_item_id,
+        m.sku,
+        m.title AS ml_title,
+        m.status AS ml_status,
+        m.available_quantity AS ml_stock,
+        ROUND(m.price, 2) AS ml_price,
+        p.id AS erp_product_id,
+        COALESCE(p.nome, '') AS erp_name,
+        COALESCE(p.estoque_saldo, 0) AS erp_stock,
+        ROUND(COALESCE(p.preco, 0), 2) AS erp_price,
+        (m.available_quantity - COALESCE(p.estoque_saldo, 0)) AS stock_diff,
+        ROUND(m.price - COALESCE(p.preco, 0), 2) AS price_diff,
+        CASE
+          WHEN p.id IS NULL THEN 'SKU_NOT_IN_ERP'
+          WHEN m.available_quantity > p.estoque_saldo THEN 'OVERSELL_RISK'
+          WHEN m.available_quantity < p.estoque_saldo THEN 'UNDERSTOCKED_ON_ML'
+          WHEN ABS(m.price - p.preco) > 0.05 THEN 'PRICE_MISMATCH'
+          ELSE 'IN_SYNC'
+        END AS drift_status
+      FROM sync_ml_items m
+      LEFT JOIN sync_products p
+        ON p.tenant_id = m.tenant_id AND LOWER(p.codigo) = LOWER(m.sku) AND m.sku != '';
     `);
   }
 
@@ -991,6 +1053,154 @@ export class SqliteStore implements StorageAdapter {
         LIMIT ?
       `)
       .all(...params) as Array<Record<string, unknown>>;
+  }
+
+  // --- Mercado Livre Mirror (Listings, Questions & ERP Stock Drift) ---
+
+  upsertMlItem(item: SyncedMlItem): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_ml_items (
+          tenant_id, id, sku, title, price, available_quantity, status, permalink, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          sku = excluded.sku,
+          title = excluded.title,
+          price = excluded.price,
+          available_quantity = excluded.available_quantity,
+          status = excluded.status,
+          permalink = excluded.permalink,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        item.tenantId,
+        item.id,
+        item.sku,
+        item.title,
+        item.price,
+        item.availableQuantity,
+        item.status,
+        item.permalink,
+        item.rawJson,
+        item.syncedAt
+      );
+  }
+
+  listMlItems(tenantId: string, limit = 100): SyncedMlItem[] {
+    const safeLimit = Math.min(Math.max(limit, 1), 500);
+    const rows = this.db
+      .prepare(`SELECT * FROM sync_ml_items WHERE tenant_id = ? ORDER BY synced_at DESC LIMIT ?`)
+      .all(tenantId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: String(r.id),
+      sku: String(r.sku),
+      title: String(r.title),
+      price: Number(r.price),
+      availableQuantity: Number(r.available_quantity),
+      status: String(r.status),
+      permalink: String(r.permalink),
+      rawJson: String(r.raw_json),
+      syncedAt: Number(r.synced_at),
+    }));
+  }
+
+  getMlStockDrift(
+    tenantId: string,
+    filters: { status?: string; limit?: number } = {}
+  ): Array<Record<string, unknown>> {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+    if (filters.status) {
+      clauses.push("drift_status = ?");
+      params.push(filters.status.trim().toUpperCase());
+    }
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    return this.db
+      .prepare(`
+        SELECT * FROM vw_ml_stock_drift
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY
+          CASE drift_status
+            WHEN 'OVERSELL_RISK' THEN 1
+            WHEN 'SKU_NOT_IN_ERP' THEN 2
+            WHEN 'PRICE_MISMATCH' THEN 3
+            WHEN 'UNDERSTOCKED_ON_ML' THEN 4
+            ELSE 5
+          END,
+          ml_item_id ASC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+  }
+
+  upsertMlQuestion(q: SyncedMlQuestion): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_ml_questions (
+          tenant_id, id, item_id, status, text, answer_text, buyer_id, date_created, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          item_id = excluded.item_id,
+          status = excluded.status,
+          text = excluded.text,
+          answer_text = excluded.answer_text,
+          buyer_id = excluded.buyer_id,
+          date_created = excluded.date_created,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        q.tenantId,
+        q.id,
+        q.itemId,
+        q.status,
+        q.text,
+        q.answerText,
+        q.buyerId,
+        q.dateCreated,
+        q.rawJson,
+        q.syncedAt
+      );
+  }
+
+  listMlQuestions(
+    tenantId: string,
+    filters: { status?: string; limit?: number } = {}
+  ): SyncedMlQuestion[] {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+    if (filters.status) {
+      clauses.push("status = ?");
+      params.push(filters.status.trim().toUpperCase());
+    }
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM sync_ml_questions
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY date_created DESC, id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: String(r.id),
+      itemId: String(r.item_id),
+      status: String(r.status),
+      text: String(r.text),
+      answerText: String(r.answer_text),
+      buyerId: String(r.buyer_id),
+      dateCreated: String(r.date_created),
+      rawJson: String(r.raw_json),
+      syncedAt: Number(r.synced_at),
+    }));
   }
 }
 

@@ -58,6 +58,21 @@ const configSchema = z.object({
   mercadoPagoBaseUrl: z.string().url().default("https://api.mercadopago.com"),
   mercadoPagoWebhookMaxAgeSec: numberFromEnv(0).pipe(z.number().int().min(0)),
 
+  // Optional Mercado Livre Marketplace integration (OAuth 2.0 + PKCE S256, <500ms webhooks, stock drift & questions)
+  mlClientId: z.string().optional(),
+  mlClientSecret: z.string().optional(),
+  mlRedirectUri: z
+    .string()
+    .url()
+    .default("http://localhost:8080/_sidecar/mercadolivre/oauth/callback"),
+  mlBaseUrl: z.string().url().default("https://api.mercadolibre.com"),
+  mlAuthorizeUrl: z
+    .string()
+    .url()
+    .default("https://auth.mercadolivre.com.br/authorization"),
+  mlWebhookToken: z.string().optional(),
+  mlAsyncWebhookHydration: z.boolean().default(true),
+
   adminKey: z.string().optional(),
   encryptionKey: z.string().optional(),
 
@@ -199,6 +214,31 @@ export function loadConfig(
       "https://api.mercadopago.com",
     mercadoPagoWebhookMaxAgeSec:
       overrides.mercadoPagoWebhookMaxAgeSec ?? env.MERCADOPAGO_WEBHOOK_MAX_AGE_SEC,
+
+    mlClientId:
+      overrides.mlClientId !== undefined ? overrides.mlClientId : env.ML_CLIENT_ID || undefined,
+    mlClientSecret:
+      overrides.mlClientSecret !== undefined
+        ? overrides.mlClientSecret
+        : env.ML_CLIENT_SECRET || undefined,
+    mlRedirectUri:
+      overrides.mlRedirectUri ??
+      env.ML_REDIRECT_URI ??
+      "http://localhost:8080/_sidecar/mercadolivre/oauth/callback",
+    mlBaseUrl: overrides.mlBaseUrl ?? env.ML_BASE_URL ?? "https://api.mercadolibre.com",
+    mlAuthorizeUrl:
+      overrides.mlAuthorizeUrl ??
+      env.ML_AUTHORIZE_URL ??
+      "https://auth.mercadolivre.com.br/authorization",
+    mlWebhookToken:
+      overrides.mlWebhookToken !== undefined
+        ? overrides.mlWebhookToken
+        : env.ML_WEBHOOK_TOKEN || undefined,
+    mlAsyncWebhookHydration:
+      overrides.mlAsyncWebhookHydration ??
+      (env.ML_ASYNC_WEBHOOK_HYDRATION !== undefined
+        ? env.ML_ASYNC_WEBHOOK_HYDRATION !== "false" && env.ML_ASYNC_WEBHOOK_HYDRATION !== "0"
+        : true),
 
     adminKey:
       overrides.adminKey !== undefined

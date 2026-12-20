@@ -198,3 +198,23 @@ export function verifyMercadoPagoWebhookSignature(params: {
   const valid = timingSafeStringEqual(expected, v1);
   return valid ? { valid: true, ts } : { valid: false, reason: "HMAC v1 signature mismatch.", ts };
 }
+
+/**
+ * Generates an RFC 7636 PKCE verifier + S256 challenge pair (recommended by Mercado Livre OAuth 2.0).
+ */
+export function generatePkcePair(): {
+  codeVerifier: string;
+  codeChallenge: string;
+  codeChallengeMethod: "S256";
+} {
+  const codeVerifier = crypto.randomBytes(48).toString("base64url");
+  const codeChallenge = crypto
+    .createHash("sha256")
+    .update(codeVerifier, "ascii")
+    .digest("base64url");
+  return {
+    codeVerifier,
+    codeChallenge,
+    codeChallengeMethod: "S256",
+  };
+}

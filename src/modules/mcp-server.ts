@@ -6,6 +6,7 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
+import type { MercadoLivreService } from "./mercadolivre-service.js";
 import type { MercadoPagoService } from "./mercadopago-service.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
@@ -56,6 +57,7 @@ export interface McpServerDeps {
   assist: AssistService;
   rtc: RtcBridgeService;
   mercadoPago: MercadoPagoService;
+  mercadoLivre: MercadoLivreService;
 }
 
 const LEGAL_NOTICE_TEXT =
@@ -63,6 +65,7 @@ const LEGAL_NOTICE_TEXT =
   "Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). " +
   "Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). " +
   "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
+  "Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). " +
   "Optional Tax Reform (RTC) integration connects to official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
   "No affiliation, endorsement, or trademark rights are claimed.";
 
@@ -291,6 +294,69 @@ const MCP_TOOLS: McpToolDefinition[] = [
         payerEmail: { type: "string" },
         payerDocument: { type: "string", description: "Customer CPF or CNPJ digits." },
         idempotencyKey: { type: "string", description: "Optional explicit X-Idempotency-Key." },
+      },
+    },
+  },
+  {
+    name: "erp_ml_sync",
+    description:
+      "Syncs Mercado Livre listings (/items) and unanswered buyer questions (/questions/search) into the local SQL mirror (sync_ml_items & sync_ml_questions).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "erp_ml_stock_drift",
+    description:
+      "Compares Mercado Livre listings against Bling/Olist ERP inventory & prices (vw_ml_stock_drift) to detect OVERSELL_RISK, UNDERSTOCKED_ON_ML, PRICE_MISMATCH, and SKU_NOT_IN_ERP.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        status: {
+          type: "string",
+          enum: [
+            "OVERSELL_RISK",
+            "UNDERSTOCKED_ON_ML",
+            "PRICE_MISMATCH",
+            "SKU_NOT_IN_ERP",
+            "IN_SYNC",
+          ],
+          description: "Optional drift status filter.",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_ml_unanswered_questions",
+    description:
+      "Lists unanswered Mercado Livre buyer questions enriched with real-time ERP stock balance and price so agents can reply accurately without risking overselling.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        status: {
+          type: "string",
+          enum: ["UNANSWERED", "ANSWERED"],
+          description: "Question status filter (default: 'UNANSWERED').",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_ml_answer_question",
+    description:
+      "Answers a Mercado Livre buyer question via POST /answers and updates the local mirror.",
+    inputSchema: {
+      type: "object",
+      required: ["questionId", "text"],
+      properties: {
+        tenantId: { type: "string" },
+        questionId: { type: "string", description: "Mercado Livre question ID." },
+        text: { type: "string", description: "Answer text (max 2000 characters)." },
       },
     },
   },
@@ -659,6 +725,36 @@ export class SidecarMcpServer {
             idempotencyKey:
               typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
           });
+          return textResult(res);
+        }
+
+        case "erp_ml_sync": {
+          const res = await this.deps.mercadoLivre.syncListingsAndQuestions(tenantId);
+          return textResult(res);
+        }
+
+        case "erp_ml_stock_drift": {
+          const statusFilter = typeof args.status === "string" ? args.status : undefined;
+          const report = await this.deps.mercadoLivre.getStockDriftReport(tenantId, statusFilter);
+          return textResult(report);
+        }
+
+        case "erp_ml_unanswered_questions": {
+          const statusFilter =
+            typeof args.status === "string" && args.status.trim()
+              ? args.status.trim()
+              : "UNANSWERED";
+          const res = await this.deps.mercadoLivre.listQuestionsEnriched(tenantId, statusFilter);
+          return textResult(res);
+        }
+
+        case "erp_ml_answer_question": {
+          const qId = String(args.questionId ?? "").trim();
+          const text = typeof args.text === "string" ? args.text.trim() : "";
+          if (!qId || !text) {
+            return errorResult("Provide both 'questionId' and non-empty 'text'.");
+          }
+          const res = await this.deps.mercadoLivre.answerQuestion(tenantId, qId, text);
           return textResult(res);
         }
 

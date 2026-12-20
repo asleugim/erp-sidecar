@@ -50,6 +50,15 @@ export {
   type McpToolDefinition,
 } from "./modules/mcp-server.js";
 export {
+  MercadoLivreService,
+  MercadoLivreWebhookError,
+  type MlEnrichedQuestion,
+  type MlFetcher,
+  type MlFetchResponse,
+  type MlWebhookIngestInput,
+  type MlWebhookPayload,
+} from "./modules/mercadolivre-service.js";
+export {
   MercadoPagoService,
   MercadoPagoSignatureError,
   type CreateCheckoutPreferenceInput,
@@ -90,6 +99,8 @@ export {
   blingV3Preset,
   getProviderPreset,
   listProviderPresets,
+  mercadoLivrePreset,
+  mercadoLivreTopicToPrefixes,
   olistV3Preset,
   olistWebhookEventToPrefixes,
   registerProviderPreset,
@@ -100,6 +111,7 @@ export {
   buildMercadoPagoManifest,
   decryptSecret,
   encryptSecret,
+  generatePkcePair,
   signBlingWebhook,
   signMercadoPagoWebhook,
   verifyBlingWebhookSignature,
@@ -119,6 +131,8 @@ export type {
   SyncEntityCounts,
   SyncedContact,
   SyncedInvoice,
+  SyncedMlItem,
+  SyncedMlQuestion,
   SyncedOrder,
   SyncedPayment,
   SyncedProduct,

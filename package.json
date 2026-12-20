@@ -1,7 +1,7 @@
 {
   "name": "erp-sidecar",
   "version": "0.1.0",
-  "description": "Unofficial open-source smart proxy gateway, OAuth2 lock, rate limiter, webhook fan-out, SQL/BI sync, Web UI, MCP server & Receita Federal RTC tax bridge for Bling ERP v3 (LWSA S/A) and Olist ERP v3 / Tiny (Olist Servicos Digitais LTDA).",
+  "description": "Unofficial open-source smart proxy gateway, OAuth2+PKCE lock, rate limiter, webhook fan-out, SQL/BI sync, Web UI, MCP server, Mercado Pago, Mercado Livre & Receita Federal RTC tax bridge for Bling ERP v3 (LWSA S/A) and Olist ERP v3 / Tiny.",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
@@ -23,6 +23,7 @@
     "olist",
     "tiny-erp",
     "mercadopago",
+    "mercadolivre",
     "pix",
     "reforma-tributaria",
     "ibs",

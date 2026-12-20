@@ -87,19 +87,21 @@ function printBanner(config: SidecarConfig): void {
   console.log("  Olist ERP / Tiny (erp.olist.com): Olist Servicos Digitais LTDA");
   console.log("  (CNPJ 18.552.346/0001-68).");
   console.log("  Mercado Pago: Mercado Pago Instituicao de Pagamento Ltda.");
-  console.log("  (CNPJ 10.573.521/0001-91). RTC: APIs MIT da Receita Federal (RFB).");
+  console.log("  (CNPJ 10.573.521/0001-91). Mercado Livre: Ebazar.com.br Ltda.");
+  console.log("  (CNPJ 03.007.331/0001-41). RTC: APIs MIT da Receita Federal (RFB).");
   console.log("=======================================================================");
-  console.log(`  Provider:    ${config.erpProvider.toUpperCase()}`);
-  console.log(`  Mode:        ${config.gatewayMode.toUpperCase()}`);
-  console.log(`  Storage:     ${storageDisplay}`);
-  console.log(`  Dashboard:   http://${hostDisplay}:${config.port}/_sidecar/ui`);
-  console.log(`  Proxy Base:  http://${hostDisplay}:${config.port}/v3`);
-  console.log(`  MCP HTTP:    http://${hostDisplay}:${config.port}/_sidecar/mcp`);
-  console.log(`  MercadoPago: ${config.mercadoPagoAccessToken ? "LIVE CONNECTED" : "SANDBOX MODE"}`);
-  console.log(`  RTC Bridge:  ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
-  console.log(`  Rate Limit:  ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
-  console.log(`  GET Cache:   ${config.cacheGetTtlSeconds}s TTL`);
-  console.log(`  Fan-Out:     ${config.webhookFanoutTargets.length} target(s)`);
+  console.log(`  Provider:     ${config.erpProvider.toUpperCase()}`);
+  console.log(`  Mode:         ${config.gatewayMode.toUpperCase()}`);
+  console.log(`  Storage:      ${storageDisplay}`);
+  console.log(`  Dashboard:    http://${hostDisplay}:${config.port}/_sidecar/ui`);
+  console.log(`  Proxy Base:   http://${hostDisplay}:${config.port}/v3`);
+  console.log(`  MCP HTTP:     http://${hostDisplay}:${config.port}/_sidecar/mcp`);
+  console.log(`  MercadoPago:  ${config.mercadoPagoAccessToken ? "LIVE CONNECTED" : "SANDBOX MODE"}`);
+  console.log(`  MercadoLivre: ${config.mlClientId && config.mlClientSecret ? "LIVE OAUTH2+PKCE" : "SANDBOX MODE"}`);
+  console.log(`  RTC Bridge:   ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
+  console.log(`  Rate Limit:   ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
+  console.log(`  GET Cache:    ${config.cacheGetTtlSeconds}s TTL`);
+  console.log(`  Fan-Out:      ${config.webhookFanoutTargets.length} target(s)`);
   console.log("=======================================================================");
   console.log("");
 }
@@ -137,6 +139,7 @@ Options:
     if (config.gatewayMode === "sandbox") {
       await runtime.syncEngine.syncAll(tenantId, "all");
       await runtime.mercadoPago.syncPayments(tenantId);
+      await runtime.mercadoLivre.syncListingsAndQuestions(tenantId);
     }
     console.error(
       `[erp-sidecar] Native MCP stdio server ready (mode=${config.gatewayMode}, storage=${runtime.store.driver}).`
@@ -186,8 +189,9 @@ Options:
   if (config.gatewayMode === "sandbox") {
     const initialSync = await runtime.syncEngine.syncAll("default", "all");
     const mpSync = await runtime.mercadoPago.syncPayments("default");
+    const mlSync = await runtime.mercadoLivre.syncListingsAndQuestions("default");
     console.log(
-      `[erp-sidecar] Sandbox mirror hydrated: ${initialSync.synced.products} products, ${initialSync.synced.orders} orders, ${initialSync.synced.contacts} contacts, ${initialSync.synced.invoices} invoices, ${mpSync.syncedCount} Mercado Pago payments.`
+      `[erp-sidecar] Sandbox mirror hydrated: ${initialSync.synced.products} products, ${initialSync.synced.orders} orders, ${initialSync.synced.contacts} contacts, ${initialSync.synced.invoices} invoices, ${mpSync.syncedCount} Mercado Pago payments, ${mlSync.itemsSynced} Mercado Livre listings, ${mlSync.questionsSynced} ML questions.`
     );
   }
 

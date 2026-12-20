@@ -118,6 +118,32 @@ export interface SyncedPayment {
   syncedAt: number;
 }
 
+export interface SyncedMlItem {
+  tenantId: string;
+  id: string; // e.g. MLB3849201920
+  sku: string; // seller_custom_field or SELLER_SKU attribute
+  title: string;
+  price: number;
+  availableQuantity: number;
+  status: string; // active | paused | closed
+  permalink: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedMlQuestion {
+  tenantId: string;
+  id: string;
+  itemId: string;
+  status: string; // UNANSWERED | ANSWERED | CLOSED_UNANSWERED
+  text: string;
+  answerText: string;
+  buyerId: string;
+  dateCreated: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
 export interface SyncRunRecord {
   id: number;
   tenantId: string;
@@ -239,4 +265,17 @@ export interface StorageAdapter {
     tenantId: string,
     filters?: { status?: string; limit?: number }
   ): MaybePromise<Array<Record<string, unknown>>>;
+
+  // Mercado Livre Mirror (Listings, Pre-Sale Questions & ERP Stock/Price Drift)
+  upsertMlItem(item: SyncedMlItem): MaybePromise<void>;
+  listMlItems(tenantId: string, limit?: number): MaybePromise<SyncedMlItem[]>;
+  getMlStockDrift(
+    tenantId: string,
+    filters?: { status?: string; limit?: number }
+  ): MaybePromise<Array<Record<string, unknown>>>;
+  upsertMlQuestion(question: SyncedMlQuestion): MaybePromise<void>;
+  listMlQuestions(
+    tenantId: string,
+    filters?: { status?: string; limit?: number }
+  ): MaybePromise<SyncedMlQuestion[]>;
 }

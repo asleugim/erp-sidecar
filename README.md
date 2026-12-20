@@ -1,6 +1,6 @@
 # ERP Sidecar
 
-**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0, Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
+**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
 
 > ### Aviso Legal e de Marca / Legal & Trademark Notice
 >
@@ -9,9 +9,10 @@
 > - A marca **[Bling](https://www.bling.com.br/)** (ERP / sistema de gestão) é de propriedade da **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
 > - A marca **[Olist ERP](https://erp.olist.com/)** (antigo Tiny ERP) é de propriedade da **Olist Serviços Digitais LTDA**, inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
 > - A marca **[Mercado Pago](https://www.mercadopago.com.br/)** é de propriedade da **Mercado Pago Instituição de Pagamento Ltda.**, inscrita no **CNPJ sob o nº 10.573.521/0001-91**.
+> - A marca **[Mercado Livre](https://www.mercadolivre.com.br/)** é operada no Brasil pela **Ebazar.com.br Ltda.**, inscrita no **CNPJ sob o nº 03.007.331/0001-41**.
 > - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
 >
-> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Mercado Pago Instituição de Pagamento Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
+> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
 
 ---
 
@@ -128,7 +129,7 @@ npm run homologate
 | Rota | Método | Descrição |
 | :--- | :--- | :--- |
 | `/_sidecar/ui` | `GET` | **Dashboard Web leve** (fila, cota diária, circuit breaker, BI, pós-venda, DLQ com replay e guia MCP) |
-| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 9 tools e 3 resources) |
+| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 19 tools e 3 resources) |
 | `/v3/*` ou `/Api/v3/*` | `ALL` | Proxy transparente com OAuth2 automático, fila `2.5 req/s`, retry `429/401` e cache de `GET` |
 | `/_sidecar/health` | `GET` | Status, modo (`sandbox`/`live`) e uptime |
 | `/_sidecar/metrics` | `GET` | Métricas JSON (ou Prometheus com `?format=prometheus`) |
@@ -142,6 +143,14 @@ npm run homologate
 | `/_sidecar/mercadopago/pix` | `POST` | Gera cobrança PIX com `X-Idempotency-Key` automático vinculada ao pedido ERP |
 | `/_sidecar/mercadopago/preferences` | `POST` | Gera link Checkout Pro (`/checkout/preferences`) |
 | `/_sidecar/mercadopago/payments/:id/refund` | `POST` | Reembolso total ou parcial com `X-Idempotency-Key` |
+| `/_sidecar/webhooks/mercadolivre` | `POST` | Receptor Mercado Livre (ACK HTTP `200` `<20ms` cumprindo SLA `<500ms` + hidratação assíncrona) |
+| `/_sidecar/mercadolivre/oauth/authorize` | `GET` | Inicia OAuth 2.0 + PKCE `S256` (`offline_access`) para conta Mercado Livre |
+| `/_sidecar/mercadolivre/oauth/callback` | `GET` | Callback OAuth 2.0 ML (troca `code` + `code_verifier`, mapeia `user_id -> tenantId`) |
+| `/_sidecar/mercadolivre/stock-drift` | `GET` | Auditoria ERP × Mercado Livre (`vw_ml_stock_drift`: `OVERSELL_RISK`, `PRICE_MISMATCH`, `IN_SYNC`) |
+| `/_sidecar/mercadolivre/sync-stock` | `POST` | Ajusta `available_quantity` no ML (`PUT /items/{id}`) com base no saldo real do ERP |
+| `/_sidecar/mercadolivre/questions` | `GET` | Perguntas pré-venda enriquecidas com estoque e preço reais do ERP |
+| `/_sidecar/mercadolivre/questions/:id/answer` | `POST` | Responde pergunta de comprador no ML (`POST /answers`) |
+| `/_sidecar/mercadolivre/missed-feeds` | `POST` | Recupera notificações perdidas via `GET /missed_feeds?app_id=...` |
 | `/_sidecar/rtc/status` | `GET` | Status da ponte opcional com as calculadoras da Receita Federal (RTC) |
 | `/_sidecar/rtc/audit-catalog` | `GET` | Auditoria fiscal de NCM do catálogo espelhado (0 chamadas na API do ERP) |
 | `/_sidecar/rtc/simulate` | `POST` | Simulação CBS/IBS/IS (Regime Regular ou Simples Nacional) por pedido ou itens |
@@ -236,6 +245,17 @@ Conecte sua conta do **Mercado Pago** (ou teste imediatamente em modo `sandbox` 
 
 ---
 
+## Mercado Livre (OAuth 2.0 + PKCE, Webhooks <500ms, Stock Drift & Perguntas)
+
+Conecte sua conta de vendedor do **Mercado Livre** (ou teste imediatamente em modo `sandbox` sem credenciais) configurando `ML_CLIENT_ID` e `ML_CLIENT_SECRET`:
+
+- **OAuth 2.0 + PKCE (`S256`) + Single-Flight Lock:** gera `code_challenge`/`code_verifier` (RFC 7636) com `scope=offline_access` e protege o `refresh_token` rotativo de uso único (6 meses) contra corridas simultâneas de workers, renovando o `access_token` de 6h automaticamente.
+- **Webhooks `<500ms` + `/missed_feeds`:** valida `application_id` e token opcional (`ML_WEBHOOK_TOKEN`), deduplica por `_id`, responde HTTP `200` em `<20ms` e hidrata `/items/*` e `/questions/*` em segundo plano; permite recuperar eventos perdidos via `POST /_sidecar/mercadolivre/missed-feeds`.
+- **Prevenção de Oversell (`vw_ml_stock_drift`):** cruza `sync_ml_items` com `sync_products` (Bling ou Olist) pelo SKU (`seller_custom_field` / `SELLER_SKU`), destacando `OVERSELL_RISK`, `UNDERSTOCKED_ON_ML`, `PRICE_MISMATCH` e `SKU_NOT_IN_ERP`, com sincronização em 1 clique (`POST /_sidecar/mercadolivre/sync-stock`).
+- **Hub de Perguntas Pré-Venda + MCP:** enriquece perguntas `UNANSWERED` com saldo e preço reais do ERP, permitindo responder via Dashboard `/_sidecar/ui`, API ou MCP (`erp_ml_sync`, `erp_ml_stock_drift`, `erp_ml_unanswered_questions`, `erp_ml_answer_question`).
+
+---
+
 ## Reforma Tributária (RTC — Receita Federal, Opcional)
 
 Conecte o `erp-sidecar` via HTTP (sem exigir Java 25 no processo principal) às calculadoras oficiais open source (MIT) da **[Receita Federal](https://github.com/ReceitaFederal)** usando [docker-compose.rtc.yml](./docker-compose.rtc.yml) ou configurando no `.env`:
@@ -254,7 +274,7 @@ RTC_DANFSE_URL=http://localhost:8083
 
 ## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor & Antigravity)
 
-O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com 9 ferramentas seguras contra rate limit (`erp_bi_summary`, `erp_sales_daily`, `erp_low_stock_products`, `erp_lookup_order_status`, `erp_lookup_product_stock`, `erp_gateway_metrics`, `erp_sync_now`, `erp_list_webhook_dlq`, `erp_api_get`) e 3 resources.
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **19 ferramentas** seguras contra rate limit (BI/ERP, Pós-Venda, Proxy `GET`, Reforma Tributária RTC, Mercado Pago PIX/Conciliação e Mercado Livre Stock Drift/Perguntas) e 3 resources.
 
 Configuração via `stdio`:
 ```json

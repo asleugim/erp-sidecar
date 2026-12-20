@@ -2,8 +2,11 @@
 -- ERP Sidecar — Native PostgreSQL / Supabase Schema, Indexes, Views & RLS
 -- =============================================================================
 -- Unofficial open-source schema (MIT).
--- Bling (https://www.bling.com.br/) is a trademark of LWSA S/A
--- (CNPJ 02.351.877/0011-24). No affiliation or trademark ownership is claimed.
+-- Bling (https://www.bling.com.br/): LWSA S/A (CNPJ 02.351.877/0011-24).
+-- Olist ERP / Tiny (https://erp.olist.com/): Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68).
+-- Mercado Pago (https://www.mercadopago.com.br/): Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91).
+-- Mercado Livre (https://www.mercadolivre.com.br/): Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41).
+-- No affiliation or trademark ownership is claimed.
 --
 -- Note: PostgresStore runs this schema automatically on startup (`store.init()`).
 -- Use this file if you prefer explicit migrations or Supabase RLS hardening.
@@ -170,6 +173,40 @@ CREATE TABLE IF NOT EXISTS sync_payments (
 CREATE INDEX IF NOT EXISTS idx_sync_payments_extref ON sync_payments (tenant_id, external_reference);
 CREATE INDEX IF NOT EXISTS idx_sync_payments_status ON sync_payments (tenant_id, status);
 
+CREATE TABLE IF NOT EXISTS sync_ml_items (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id TEXT NOT NULL,
+  sku TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  price NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  available_quantity INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  permalink TEXT NOT NULL DEFAULT '',
+  raw_json JSONB NOT NULL,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_ml_items_sku ON sync_ml_items (tenant_id, LOWER(sku));
+
+CREATE TABLE IF NOT EXISTS sync_ml_questions (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id TEXT NOT NULL,
+  item_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'UNANSWERED',
+  text TEXT NOT NULL DEFAULT '',
+  answer_text TEXT NOT NULL DEFAULT '',
+  buyer_id TEXT NOT NULL DEFAULT '',
+  date_created TEXT NOT NULL DEFAULT '',
+  raw_json JSONB NOT NULL,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_ml_questions_unanswered
+  ON sync_ml_questions (tenant_id, date_created DESC)
+  WHERE status = 'UNANSWERED';
+
 CREATE TABLE IF NOT EXISTS sync_runs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -259,6 +296,32 @@ FROM sync_orders o
 LEFT JOIN sync_payments p
   ON p.tenant_id = o.tenant_id AND p.external_reference = o.numero;
 
+CREATE OR REPLACE VIEW vw_ml_stock_drift AS
+SELECT
+  m.tenant_id,
+  m.id AS ml_item_id,
+  m.sku,
+  m.title AS ml_title,
+  m.status AS ml_status,
+  m.available_quantity AS ml_stock,
+  ROUND(m.price, 2)::DOUBLE PRECISION AS ml_price,
+  p.id AS erp_product_id,
+  COALESCE(p.nome, '') AS erp_name,
+  COALESCE(p.estoque_saldo, 0)::DOUBLE PRECISION AS erp_stock,
+  ROUND(COALESCE(p.preco, 0), 2)::DOUBLE PRECISION AS erp_price,
+  (m.available_quantity - COALESCE(p.estoque_saldo, 0))::DOUBLE PRECISION AS stock_diff,
+  ROUND(m.price - COALESCE(p.preco, 0), 2)::DOUBLE PRECISION AS price_diff,
+  CASE
+    WHEN p.id IS NULL THEN 'SKU_NOT_IN_ERP'
+    WHEN m.available_quantity > p.estoque_saldo THEN 'OVERSELL_RISK'
+    WHEN m.available_quantity < p.estoque_saldo THEN 'UNDERSTOCKED_ON_ML'
+    WHEN ABS(m.price - p.preco) > 0.05 THEN 'PRICE_MISMATCH'
+    ELSE 'IN_SYNC'
+  END AS drift_status
+FROM sync_ml_items m
+LEFT JOIN sync_products p
+  ON p.tenant_id = m.tenant_id AND LOWER(p.codigo) = LOWER(m.sku) AND m.sku <> '';
+
 -- Supabase RLS Hardening:
 -- Enabling RLS without anon/authenticated policies blocks public PostgREST access
 -- while allowing backend/postgres/service_role connections used by ERP Sidecar.
@@ -273,4 +336,6 @@ ALTER TABLE sync_contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_ml_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_ml_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

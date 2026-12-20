@@ -24,6 +24,11 @@ import { renderDashboardHtml } from "./modules/dashboard-ui.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { SidecarMcpServer } from "./modules/mcp-server.js";
 import {
+  MercadoLivreService,
+  MercadoLivreWebhookError,
+  type MlFetcher,
+} from "./modules/mercadolivre-service.js";
+import {
   MercadoPagoService,
   MercadoPagoSignatureError,
   type CreateCheckoutPreferenceInput,
@@ -63,6 +68,7 @@ export interface SidecarRuntime {
   assist: AssistService;
   rtc: RtcBridgeService;
   mercadoPago: MercadoPagoService;
+  mercadoLivre: MercadoLivreService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
@@ -76,15 +82,18 @@ export interface CreateSidecarOptions {
   fanoutFetcher?: FanoutFetcher;
   rtcFetcher?: RtcFetcher;
   mercadoPagoFetcher?: MpFetcher;
+  mercadoLivreFetcher?: MlFetcher;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/health",
   "/_sidecar/ui",
   "/_sidecar/oauth/callback",
+  "/_sidecar/mercadolivre/oauth/callback",
   "/_sidecar/webhooks/bling",
   "/_sidecar/webhooks/olist",
   "/_sidecar/webhooks/mercadopago",
+  "/_sidecar/webhooks/mercadolivre",
 ]);
 
 function createDefaultStore(config: SidecarConfig): StorageAdapter {
@@ -181,6 +190,12 @@ export function createSidecarApp(
     metrics,
     options.mercadoPagoFetcher
   );
+  const mercadoLivre = new MercadoLivreService(
+    config,
+    store,
+    metrics,
+    options.mercadoLivreFetcher
+  );
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -192,6 +207,7 @@ export function createSidecarApp(
     assist,
     rtc,
     mercadoPago,
+    mercadoLivre,
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror!
@@ -239,7 +255,7 @@ export function createSidecarApp(
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Optional Tax Reform RTC integration consumes official MIT APIs by Receita Federal do Brasil. No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional Tax Reform RTC integration consumes official MIT APIs by Receita Federal do Brasil. No affiliation or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (or /Api/v3/* and /public-api/v3/*)",
@@ -250,6 +266,7 @@ export function createSidecarApp(
         webhooksBling: "/_sidecar/webhooks/bling",
         webhooksOlist: "/_sidecar/webhooks/olist",
         webhooksMercadoPago: "/_sidecar/webhooks/mercadopago",
+        webhooksMercadoLivre: "/_sidecar/webhooks/mercadolivre",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
         assist: "/_sidecar/assist/order-status",
@@ -258,6 +275,9 @@ export function createSidecarApp(
         rtcSimulate: "/_sidecar/rtc/simulate",
         mercadoPagoReconciliation: "/_sidecar/mercadopago/reconciliation",
         mercadoPagoPix: "/_sidecar/mercadopago/pix",
+        mercadoLivreOauth: "/_sidecar/mercadolivre/oauth/authorize",
+        mercadoLivreStockDrift: "/_sidecar/mercadolivre/stock-drift",
+        mercadoLivreQuestions: "/_sidecar/mercadolivre/questions",
       },
     })
   );
@@ -870,6 +890,227 @@ export function createSidecarApp(
     return c.json({ simulated: true, xSignature: signed.xSignature, result }, 200);
   });
 
+  // --- Mercado Livre Marketplace (OAuth 2.0 + PKCE S256, <500ms Webhooks, Stock Drift & Q&A Hub) ---
+  app.post("/_sidecar/webhooks/mercadolivre", async (c) => {
+    const explicitTenantHeader = Boolean(
+      c.req.header("x-tenant-id") || c.req.query("tenant")
+    );
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    const token = c.req.header("x-ml-webhook-token") ?? c.req.query("token");
+    const awaitHydration =
+      c.req.query("sync") === "true"
+        ? true
+        : c.req.query("sync") === "false"
+          ? false
+          : undefined;
+
+    try {
+      const result = await mercadoLivre.ingestWebhook({
+        tenantId,
+        explicitTenantHeader,
+        tokenHeaderOrQuery: token,
+        rawBody,
+        awaitHydration,
+      });
+      // Mercado Livre requires HTTP 200 within 500ms!
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof MercadoLivreWebhookError) {
+        return c.json({ error: "invalid_webhook_auth", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_webhook", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/mercadolivre/status", (c) => c.json(mercadoLivre.getStatus()));
+
+  app.get("/_sidecar/mercadolivre/oauth/authorize", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const auth = await mercadoLivre.buildAuthorizeUrl(tenantId);
+    if (c.req.query("format") === "json") {
+      return c.json({
+        tenantId,
+        state: auth.state,
+        codeChallenge: auth.codeChallenge,
+        codeChallengeMethod: auth.codeChallengeMethod,
+        authorizeUrl: auth.url,
+      });
+    }
+    return c.redirect(auth.url, 302);
+  });
+
+  app.get("/_sidecar/mercadolivre/oauth/callback", async (c) => {
+    const wantsJson =
+      c.req.query("format") === "json" ||
+      (c.req.header("accept") ?? "").includes("application/json");
+    const oauthError = c.req.query("error");
+    const oauthErrorDesc = c.req.query("error_description");
+    const code = c.req.query("code");
+    const state = c.req.query("state");
+
+    if (oauthError) {
+      const msg = oauthErrorDesc || `Autorizacao Mercado Livre recusada (${oauthError}).`;
+      if (wantsJson) return c.json({ error: oauthError, message: msg }, 400);
+      return c.html(
+        renderOAuthCallbackHtml({ ok: false, providerLabel: "Mercado Livre", message: msg }),
+        400
+      );
+    }
+
+    if (!code || !state) {
+      const msg = "Parametros obrigatorios ausentes: code e state.";
+      if (wantsJson) return c.json({ error: "missing_oauth_params", message: msg }, 400);
+      return c.html(
+        renderOAuthCallbackHtml({ ok: false, providerLabel: "Mercado Livre", message: msg }),
+        400
+      );
+    }
+
+    try {
+      const result = await mercadoLivre.handleCallback(code, state);
+      if (wantsJson) {
+        return c.json({
+          status: "authorized",
+          mode: result.mode,
+          tenantId: result.tenantId,
+          userId: result.userId,
+          expiresAt: new Date(result.token.expiresAt).toISOString(),
+          refreshExpiresAt: new Date(result.token.refreshExpiresAt).toISOString(),
+        });
+      }
+      return c.html(
+        renderOAuthCallbackHtml({
+          ok: true,
+          providerLabel: "Mercado Livre",
+          tenantId: result.tenantId,
+          companyId: result.userId || null,
+          expiresAtIso: new Date(result.token.expiresAt).toISOString(),
+        }),
+        200
+      );
+    } catch (err) {
+      const msg = errorMessage(err);
+      if (wantsJson) return c.json({ error: "ml_oauth_callback_failed", message: msg }, 400);
+      return c.html(
+        renderOAuthCallbackHtml({ ok: false, providerLabel: "Mercado Livre", message: msg }),
+        400
+      );
+    }
+  });
+
+  app.post("/_sidecar/mercadolivre/oauth/refresh", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const updated = await mercadoLivre.refreshWithSingleFlightLock(tenantId);
+      return c.json({
+        status: "refreshed",
+        tenantId,
+        expiresAt: new Date(updated.expiresAt).toISOString(),
+      });
+    } catch (err) {
+      return c.json({ error: "ml_oauth_refresh_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/mercadolivre/sync", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const result = await mercadoLivre.syncListingsAndQuestions(tenantId);
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "ml_sync_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.get("/_sidecar/mercadolivre/items", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const limit = Number(c.req.query("limit") ?? 100);
+    const items = await store.listMlItems(tenantId, limit);
+    return c.json({ count: items.length, items });
+  });
+
+  app.get("/_sidecar/mercadolivre/stock-drift", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const statusFilter = c.req.query("status");
+    const report = await mercadoLivre.getStockDriftReport(tenantId, statusFilter);
+    return c.json(report, 200);
+  });
+
+  app.post("/_sidecar/mercadolivre/sync-stock", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      itemId?: string;
+      dryRun?: boolean;
+    };
+    try {
+      const result = await mercadoLivre.syncStockFromErp(tenantId, {
+        itemId: body.itemId,
+        dryRun: body.dryRun,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "ml_sync_stock_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.get("/_sidecar/mercadolivre/questions", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const status = c.req.query("status");
+    const result = await mercadoLivre.listQuestionsEnriched(tenantId, status);
+    return c.json(result, 200);
+  });
+
+  app.post("/_sidecar/mercadolivre/questions/:id/answer", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const questionId = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { text?: string };
+    if (!body.text || !body.text.trim()) {
+      return c.json({ error: "Required non-empty 'text' field." }, 400);
+    }
+    try {
+      const result = await mercadoLivre.answerQuestion(tenantId, questionId, body.text);
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "ml_answer_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/mercadolivre/missed-feeds", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const result = await mercadoLivre.recoverMissedFeeds(tenantId);
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "ml_missed_feeds_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/mercadolivre/sandbox/emit-webhook", async (c) => {
+    if (mercadoLivre.isLiveConfigured) {
+      return c.json(
+        { error: "Sandbox webhook simulator is only available when ML_CLIENT_ID/ML_CLIENT_SECRET are not set." },
+        404
+      );
+    }
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      topic?: string;
+      itemId?: string;
+      newAvailableQuantity?: number;
+      questionText?: string;
+    };
+    const payload = mercadoLivre.createSandboxWebhookPayload(body);
+    const result = await mercadoLivre.ingestWebhook({
+      tenantId,
+      explicitTenantHeader: true,
+      tokenHeaderOrQuery: config.mlWebhookToken,
+      rawBody: payload.rawBody,
+      awaitHydration: true,
+    });
+    return c.json({ simulated: true, topic: payload.topic, resource: payload.resource, result }, 200);
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -1001,6 +1242,7 @@ export function createSidecarApp(
     assist,
     rtc,
     mercadoPago,
+    mercadoLivre,
     mcp,
     sandbox,
     olistSandbox,
@@ -1010,6 +1252,7 @@ export function createSidecarApp(
     async close() {
       syncEngine.stopSchedule();
       await webhookHub.flushPendingFanouts();
+      await mercadoLivre.flushPendingHydrations();
       await store.close();
     },
   };
@@ -1035,20 +1278,22 @@ function escapeHtml(raw: string): string {
 
 function renderOAuthCallbackHtml(params: {
   ok: boolean;
+  providerLabel?: string;
   tenantId?: string;
   companyId?: string | null;
   expiresAtIso?: string;
   message?: string;
 }): string {
+  const provider = params.providerLabel ?? "ERP";
   const title = params.ok
     ? "Autorizacao concluida com sucesso"
     : "Nao foi possivel concluir a autorizacao";
   const accent = params.ok ? "#34d399" : "#f87171";
   const details = params.ok
-    ? `<p>A conta Bling foi conectada ao <strong>ERP Sidecar</strong> com renovacao automatica de token (Single-Flight Lock).</p>
+    ? `<p>A conta <strong>${escapeHtml(provider)}</strong> foi conectada ao <strong>ERP Sidecar</strong> com renovacao automatica de token (Single-Flight Lock).</p>
        <ul>
          <li><strong>Tenant:</strong> <code>${escapeHtml(params.tenantId ?? "default")}</code></li>
-         ${params.companyId ? `<li><strong>Company ID (Webhooks):</strong> <code>${escapeHtml(params.companyId)}</code></li>` : ""}
+         ${params.companyId ? `<li><strong>Account / Company ID (Webhooks):</strong> <code>${escapeHtml(params.companyId)}</code></li>` : ""}
          <li><strong>Access Token valido ate:</strong> <code>${escapeHtml(params.expiresAtIso ?? "")}</code></li>
        </ul>`
     : `<p>${escapeHtml(params.message ?? "Erro desconhecido no fluxo OAuth 2.0.")}</p>
@@ -1075,7 +1320,7 @@ function renderOAuthCallbackHtml(params: {
     <h1>${title}</h1>
     ${details}
     <a class="btn" href="/_sidecar/ui">Abrir Dashboard ERP Sidecar</a>
-    <footer>Projeto independente, open source (MIT) e nao oficial. Bling e marca da LWSA S/A (CNPJ 02.351.877/0011-24).</footer>
+    <footer>Projeto independente, open source (MIT) e nao oficial. Bling: LWSA S/A (CNPJ 02.351.877/0011-24). Olist/Tiny: Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Livre: Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41).</footer>
   </main>
 </body>
 </html>`;

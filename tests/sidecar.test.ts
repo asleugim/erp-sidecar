@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   blingV3Preset,
@@ -5,6 +6,7 @@ import {
   createSidecarApp,
   decryptSecret,
   encryptSecret,
+  generatePkcePair,
   getProviderPreset,
   listProviderPresets,
   loadConfig,
@@ -384,7 +386,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(15);
+    expect(infoJson.toolsCount).toBe(19);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -1272,5 +1274,327 @@ describe("Mercado Pago Payments, PIX, HMAC x-signature & ERP Reconciliation", ()
     expect(res.status).toBe(201);
     expect(calls).toBe(2);
     expect(capturedIdemKey.length).toBeGreaterThan(10);
+  });
+});
+
+describe("Mercado Livre Marketplace (OAuth2+PKCE, <500ms Webhooks, Stock Drift & Q&A)", () => {
+  it("generates RFC 7636 PKCE S256 pairs, exposes Ebazar.com.br Ltda. notice, and deduplicates concurrent rotating token refreshes", async () => {
+    const pkce = generatePkcePair();
+    expect(pkce.codeChallengeMethod).toBe("S256");
+    const recomputed = crypto
+      .createHash("sha256")
+      .update(pkce.codeVerifier, "ascii")
+      .digest("base64url");
+    expect(pkce.codeChallenge).toBe(recomputed);
+
+    const mlPreset = getProviderPreset("mercado-livre");
+    expect(mlPreset?.trademarkNotice).toContain("Ebazar.com.br Ltda.");
+    expect(mlPreset?.trademarkNotice).toContain("03.007.331/0001-41");
+
+    const rt = createTestRuntime();
+    await rt.init();
+
+    // OAuth2 + PKCE authorize -> callback -> concurrent Single-Flight refresh lock
+    const authRes = await rt.app.request("/_sidecar/mercadolivre/oauth/authorize?format=json");
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      state: string;
+      codeChallengeMethod: string;
+      authorizeUrl: string;
+    };
+    expect(authJson.codeChallengeMethod).toBe("S256");
+    expect(authJson.authorizeUrl).toContain("code_challenge_method=S256");
+    expect(authJson.authorizeUrl).toContain("scope=offline_access");
+
+    const cbRes = await rt.app.request(
+      `/_sidecar/mercadolivre/oauth/callback?code=TG-sbx-code-1&state=${encodeURIComponent(authJson.state)}&format=json`
+    );
+    expect(cbRes.status).toBe(200);
+    const cbJson = (await cbRes.json()) as { status: string; userId: string };
+    expect(cbJson.status).toBe("authorized");
+    expect(cbJson.userId).toBe("99887766");
+
+    // 10 concurrent refresh calls on single-use rotating refresh_token -> must execute ONLY 1 refresh!
+    const refreshedTokens = await Promise.all(
+      Array.from({ length: 10 }, () => rt.mercadoLivre.refreshWithSingleFlightLock("default"))
+    );
+    const uniqueAccess = new Set(refreshedTokens.map((t) => t.accessToken));
+    expect(uniqueAccess.size).toBe(1);
+
+    const metricsRes = await rt.app.request("/_sidecar/metrics");
+    const metricsJson = (await metricsRes.json()) as {
+      counters: { oauthRefreshesTotal: number; oauthSingleFlightDeduped: number };
+    };
+    expect(metricsJson.counters.oauthRefreshesTotal).toBe(1);
+    expect(metricsJson.counters.oauthSingleFlightDeduped).toBe(9);
+  });
+
+  it("detects ERP vs Mercado Livre oversell/price drift, syncs stock to ML, enriches pre-sale Q&A, answers via MCP, and handles <500ms webhooks + missed_feeds", async () => {
+    const rt = createTestRuntime({
+      mlWebhookToken: "ml-wh-secret-token",
+      mlAsyncWebhookHydration: true,
+    });
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+
+    // 1. Sync ML listings & questions in sandbox
+    const syncRes = await rt.app.request("/_sidecar/mercadolivre/sync", { method: "POST" });
+    expect(syncRes.status).toBe(200);
+    const syncJson = (await syncRes.json()) as {
+      itemsSynced: number;
+      questionsSynced: number;
+      disclaimer: string;
+    };
+    expect(syncJson.itemsSynced).toBe(4);
+    expect(syncJson.questionsSynced).toBe(2);
+    expect(syncJson.disclaimer).toContain("03.007.331/0001-41");
+
+    // 2. Check vw_ml_stock_drift: MLB3849201920 has OVERSELL_RISK (20 ML > 14 Bling)
+    const drift1 = await rt.app.request("/_sidecar/mercadolivre/stock-drift");
+    expect(drift1.status).toBe(200);
+    const drift1Json = (await drift1.json()) as {
+      summary: { oversellRisk: number; priceMismatch: number; inSync: number; skuNotInErp: number };
+      rows: Array<{ ml_item_id: string; drift_status: string; ml_stock: number; erp_stock: number }>;
+    };
+    expect(drift1Json.summary.oversellRisk).toBe(1);
+    expect(drift1Json.summary.priceMismatch).toBe(1);
+    expect(drift1Json.summary.inSync).toBe(1);
+    expect(drift1Json.summary.skuNotInErp).toBe(1);
+    expect(drift1Json.rows[0]?.ml_item_id).toBe("MLB3849201920");
+    expect(drift1Json.rows[0]?.drift_status).toBe("OVERSELL_RISK");
+
+    // 3. Push ERP stock to ML -> fixes OVERSELL_RISK (20 -> 14) to IN_SYNC
+    const pushRes = await rt.app.request("/_sidecar/mercadolivre/sync-stock", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(pushRes.status).toBe(200);
+    const pushJson = (await pushRes.json()) as {
+      updatedCount: number;
+      updates: Array<{ itemId: string; previousMlStock: number; newMlStock: number }>;
+    };
+    expect(pushJson.updatedCount).toBe(1);
+    expect(pushJson.updates[0]?.itemId).toBe("MLB3849201920");
+    expect(pushJson.updates[0]?.newMlStock).toBe(14);
+
+    // Verify oversellRisk is now 0 via MCP tool `erp_ml_stock_drift`
+    const mcpDrift = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 41,
+        method: "tools/call",
+        params: { name: "erp_ml_stock_drift", arguments: {} },
+      }),
+    });
+    const mcpDriftJson = (await mcpDrift.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedDrift = JSON.parse(mcpDriftJson.result.content[0]!.text) as {
+      summary: { oversellRisk: number; inSync: number };
+    };
+    expect(parsedDrift.summary.oversellRisk).toBe(0);
+    expect(parsedDrift.summary.inSync).toBe(2);
+
+    // 4. Enriched unanswered questions via MCP (`erp_ml_unanswered_questions`) show live ERP stock=14
+    const mcpQ = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 42,
+        method: "tools/call",
+        params: { name: "erp_ml_unanswered_questions", arguments: {} },
+      }),
+    });
+    const mcpQJson = (await mcpQ.json()) as { result: { content: Array<{ text: string }> } };
+    const parsedQ = JSON.parse(mcpQJson.result.content[0]!.text) as {
+      count: number;
+      questions: Array<{ id: string; erpStock: number; sku: string }>;
+    };
+    expect(parsedQ.count).toBe(2);
+    const cafQ = parsedQ.questions.find((q) => q.sku === "SKU-CAF-001");
+    expect(cafQ?.erpStock).toBe(14);
+
+    // Answer question via MCP (`erp_ml_answer_question`)
+    const mcpAns = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 43,
+        method: "tools/call",
+        params: {
+          name: "erp_ml_answer_question",
+          arguments: {
+            questionId: "13100000001",
+            text: "Ola! Temos 14 unidades disponiveis em estoque agora com nota fiscal.",
+          },
+        },
+      }),
+    });
+    expect(mcpAns.status).toBe(200);
+
+    const remainingQ = await rt.app.request("/_sidecar/mercadolivre/questions?status=UNANSWERED");
+    const remainingJson = (await remainingQ.json()) as { count: number };
+    expect(remainingJson.count).toBe(1);
+
+    // 5. Fast-ACK webhook: rejects missing token with 401, accepts valid token with 200 & deduplicates
+    const badWh = await rt.app.request("/_sidecar/webhooks/mercadolivre", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ _id: "ml-evt-1", topic: "items", resource: "/items/MLB3849201920" }),
+    });
+    expect(badWh.status).toBe(401);
+
+    const payload = rt.mercadoLivre.createSandboxWebhookPayload({
+      topic: "items",
+      itemId: "MLB3849201920",
+      newAvailableQuantity: 25,
+      eventId: "ml-evt-fast-ack-1",
+    });
+
+    const okWh = await rt.app.request("/_sidecar/webhooks/mercadolivre", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-ml-webhook-token": "ml-wh-secret-token",
+      },
+      body: payload.rawBody,
+    });
+    expect(okWh.status).toBe(200);
+    const okWhJson = (await okWh.json()) as { asyncHydration: boolean; deduplicated: boolean };
+    expect(okWhJson.asyncHydration).toBe(true);
+    expect(okWhJson.deduplicated).toBe(false);
+
+    // Duplicate eventId deduplicated
+    const dupWh = await rt.app.request("/_sidecar/webhooks/mercadolivre", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-ml-webhook-token": "ml-wh-secret-token",
+      },
+      body: payload.rawBody,
+    });
+    const dupJson = (await dupWh.json()) as { deduplicated: boolean };
+    expect(dupJson.deduplicated).toBe(true);
+
+    // After background hydration completes, MLB3849201920 reflects ml_stock=25 again!
+    await rt.mercadoLivre.flushPendingHydrations();
+    const driftAfterWh = await rt.app.request(
+      "/_sidecar/mercadolivre/stock-drift?status=OVERSELL_RISK"
+    );
+    const driftAfterJson = (await driftAfterWh.json()) as {
+      rows: Array<{ ml_item_id: string; ml_stock: number }>;
+    };
+    expect(driftAfterJson.rows[0]?.ml_stock).toBe(25);
+
+    // 6. Recover missed feeds adds simulated missed question
+    const missedRes = await rt.app.request("/_sidecar/mercadolivre/missed-feeds", {
+      method: "POST",
+    });
+    expect(missedRes.status).toBe(200);
+    const missedJson = (await missedRes.json()) as { recoveredCount: number };
+    expect(missedJson.recoveredCount).toBe(1);
+  });
+
+  it("sends PKCE code_verifier on /oauth/token, retries 401 refresh and 429 Retry-After in live Mercado Livre mode", async () => {
+    let tokenBody = "";
+    let answerCalls = 0;
+
+    const rt = createTestRuntime(
+      {
+        mlClientId: "1234567890",
+        mlClientSecret: "ml-live-secret",
+      },
+      {
+        mercadoLivreFetcher: async (url, init) => {
+          if (url.endsWith("/oauth/token")) {
+            tokenBody = init?.body ?? "";
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              text: async () =>
+                JSON.stringify({
+                  access_token: tokenBody.includes("refresh_token")
+                    ? "APP_USR-live-refreshed"
+                    : "APP_USR-live-initial",
+                  refresh_token: "TG-live-rot-2",
+                  token_type: "Bearer",
+                  expires_in: 21600,
+                  user_id: 55443322,
+                }),
+            };
+          }
+          if (url.endsWith("/answers")) {
+            answerCalls += 1;
+            if (answerCalls === 1) {
+              return {
+                ok: false,
+                status: 401,
+                headers: { get: () => null },
+                text: async () => "invalid_token",
+              };
+            }
+            if (answerCalls === 2) {
+              return {
+                ok: false,
+                status: 429,
+                headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "0" : null) },
+                text: async () => "Too Many Requests",
+              };
+            }
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              text: async () => JSON.stringify({ status: "ANSWERED" }),
+            };
+          }
+          return {
+            ok: false,
+            status: 404,
+            headers: { get: () => null },
+            text: async () => "not found",
+          };
+        },
+      }
+    );
+    await rt.init();
+
+    // Verify PKCE code_verifier sent during OAuth callback token exchange
+    const authRes = await rt.app.request("/_sidecar/mercadolivre/oauth/authorize?format=json");
+    const { state } = (await authRes.json()) as { state: string };
+    const cbRes = await rt.app.request(
+      `/_sidecar/mercadolivre/oauth/callback?code=TG-live-code&state=${encodeURIComponent(state)}&format=json`
+    );
+    expect(cbRes.status).toBe(200);
+    expect(tokenBody).toContain("code_verifier=");
+    expect(tokenBody).toContain("grant_type=authorization_code");
+
+    // Verify application_id mismatch returns 401
+    const badAppWh = await rt.app.request("/_sidecar/webhooks/mercadolivre", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        _id: "bad-app",
+        topic: "questions",
+        resource: "/questions/1",
+        application_id: 9999999,
+      }),
+    });
+    expect(badAppWh.status).toBe(401);
+
+    // Verify answerQuestion recovers from 401 (refresh_token) AND 429 (Retry-After) seamlessly!
+    const ansRes = await rt.app.request("/_sidecar/mercadolivre/questions/9988/answer", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Produto disponivel para envio imediato!" }),
+    });
+    expect(ansRes.status).toBe(200);
+    expect(answerCalls).toBe(3);
   });
 });

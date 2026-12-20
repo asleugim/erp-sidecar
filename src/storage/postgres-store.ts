@@ -7,6 +7,8 @@ import type {
   SyncEntityCounts,
   SyncedContact,
   SyncedInvoice,
+  SyncedMlItem,
+  SyncedMlQuestion,
   SyncedOrder,
   SyncedPayment,
   SyncedProduct,
@@ -215,6 +217,34 @@ export class PostgresStore implements StorageAdapter {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_sync_payments_extref ON sync_payments (tenant_id, external_reference)`,
       `CREATE INDEX IF NOT EXISTS idx_sync_payments_status ON sync_payments (tenant_id, status)`,
+      `CREATE TABLE IF NOT EXISTS sync_ml_items (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        sku TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        price NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        available_quantity INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        permalink TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_ml_items_sku ON sync_ml_items (tenant_id, LOWER(sku))`,
+      `CREATE TABLE IF NOT EXISTS sync_ml_questions (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        item_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'UNANSWERED',
+        text TEXT NOT NULL DEFAULT '',
+        answer_text TEXT NOT NULL DEFAULT '',
+        buyer_id TEXT NOT NULL DEFAULT '',
+        date_created TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_ml_questions_unanswered ON sync_ml_questions (tenant_id, date_created DESC) WHERE status = 'UNANSWERED'`,
       `CREATE TABLE IF NOT EXISTS sync_runs (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -296,6 +326,31 @@ export class PostgresStore implements StorageAdapter {
        FROM sync_orders o
        LEFT JOIN sync_payments p
          ON p.tenant_id = o.tenant_id AND p.external_reference = o.numero`,
+      `CREATE OR REPLACE VIEW vw_ml_stock_drift AS
+       SELECT
+         m.tenant_id,
+         m.id AS ml_item_id,
+         m.sku,
+         m.title AS ml_title,
+         m.status AS ml_status,
+         m.available_quantity AS ml_stock,
+         ROUND(m.price, 2)::DOUBLE PRECISION AS ml_price,
+         p.id AS erp_product_id,
+         COALESCE(p.nome, '') AS erp_name,
+         COALESCE(p.estoque_saldo, 0)::DOUBLE PRECISION AS erp_stock,
+         ROUND(COALESCE(p.preco, 0), 2)::DOUBLE PRECISION AS erp_price,
+         (m.available_quantity - COALESCE(p.estoque_saldo, 0))::DOUBLE PRECISION AS stock_diff,
+         ROUND(m.price - COALESCE(p.preco, 0), 2)::DOUBLE PRECISION AS price_diff,
+         CASE
+           WHEN p.id IS NULL THEN 'SKU_NOT_IN_ERP'
+           WHEN m.available_quantity > p.estoque_saldo THEN 'OVERSELL_RISK'
+           WHEN m.available_quantity < p.estoque_saldo THEN 'UNDERSTOCKED_ON_ML'
+           WHEN ABS(m.price - p.preco) > 0.05 THEN 'PRICE_MISMATCH'
+           ELSE 'IN_SYNC'
+         END AS drift_status
+       FROM sync_ml_items m
+       LEFT JOIN sync_products p
+         ON p.tenant_id = m.tenant_id AND LOWER(p.codigo) = LOWER(m.sku) AND m.sku <> ''`,
     ];
 
     for (const sql of statements) {
@@ -1040,6 +1095,152 @@ export class PostgresStore implements StorageAdapter {
       params
     );
     return res.rows;
+  }
+
+  // --- Mercado Livre Mirror (Listings, Questions & ERP Stock Drift) ---
+
+  async upsertMlItem(item: SyncedMlItem): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_ml_items (
+         tenant_id, id, sku, title, price, available_quantity, status, permalink, raw_json, synced_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::JSONB,$10)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         sku = EXCLUDED.sku,
+         title = EXCLUDED.title,
+         price = EXCLUDED.price,
+         available_quantity = EXCLUDED.available_quantity,
+         status = EXCLUDED.status,
+         permalink = EXCLUDED.permalink,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        item.tenantId,
+        item.id,
+        item.sku,
+        item.title,
+        item.price,
+        item.availableQuantity,
+        item.status,
+        item.permalink,
+        item.rawJson,
+        new Date(item.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async listMlItems(tenantId: string, limit = 100): Promise<SyncedMlItem[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 500);
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text FROM sync_ml_items WHERE tenant_id = $1 ORDER BY synced_at DESC LIMIT $2`,
+      [tenantId, safeLimit]
+    );
+    return res.rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: String(r.id),
+      sku: String(r.sku),
+      title: String(r.title),
+      price: Number(r.price),
+      availableQuantity: Number(r.available_quantity),
+      status: String(r.status),
+      permalink: String(r.permalink),
+      rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+      syncedAt: toEpochMs(r.synced_at),
+    }));
+  }
+
+  async getMlStockDrift(
+    tenantId: string,
+    filters: { status?: string; limit?: number } = {}
+  ): Promise<Array<Record<string, unknown>>> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+    if (filters.status) {
+      params.push(filters.status.trim().toUpperCase());
+      clauses.push(`drift_status = $${params.length}`);
+    }
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT * FROM vw_ml_stock_drift
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY
+         CASE drift_status
+           WHEN 'OVERSELL_RISK' THEN 1
+           WHEN 'SKU_NOT_IN_ERP' THEN 2
+           WHEN 'PRICE_MISMATCH' THEN 3
+           WHEN 'UNDERSTOCKED_ON_ML' THEN 4
+           ELSE 5
+         END,
+         ml_item_id ASC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows;
+  }
+
+  async upsertMlQuestion(q: SyncedMlQuestion): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_ml_questions (
+         tenant_id, id, item_id, status, text, answer_text, buyer_id, date_created, raw_json, synced_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::JSONB,$10)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         item_id = EXCLUDED.item_id,
+         status = EXCLUDED.status,
+         text = EXCLUDED.text,
+         answer_text = EXCLUDED.answer_text,
+         buyer_id = EXCLUDED.buyer_id,
+         date_created = EXCLUDED.date_created,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        q.tenantId,
+        q.id,
+        q.itemId,
+        q.status,
+        q.text,
+        q.answerText,
+        q.buyerId,
+        q.dateCreated,
+        q.rawJson,
+        new Date(q.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async listMlQuestions(
+    tenantId: string,
+    filters: { status?: string; limit?: number } = {}
+  ): Promise<SyncedMlQuestion[]> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+    if (filters.status) {
+      params.push(filters.status.trim().toUpperCase());
+      clauses.push(`status = $${params.length}`);
+    }
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM sync_ml_questions
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY date_created DESC, id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: String(r.id),
+      itemId: String(r.item_id),
+      status: String(r.status),
+      text: String(r.text),
+      answerText: String(r.answer_text),
+      buyerId: String(r.buyer_id),
+      dateCreated: String(r.date_created),
+      rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+      syncedAt: toEpochMs(r.synced_at),
+    }));
   }
 }
 

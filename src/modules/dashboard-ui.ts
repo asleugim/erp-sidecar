@@ -317,12 +317,31 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     <nav class="tabs">
       <button class="tab-btn active" data-tab="bi">BI &amp; Estoque Baixo</button>
+      <button class="tab-btn" data-tab="ml">Mercado Livre</button>
       <button class="tab-btn" data-tab="mp">Mercado Pago &amp; Conciliação</button>
       <button class="tab-btn" data-tab="rtc">Reforma Tributária (RTC)</button>
       <button class="tab-btn" data-tab="assist">Pós-Venda (WhatsApp / IA)</button>
       <button class="tab-btn" data-tab="webhooks">Webhooks &amp; DLQ</button>
       <button class="tab-btn" data-tab="mcp">MCP &amp; Integrações</button>
     </nav>
+
+    <section id="tab-ml" class="panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-title"><span>Stock &amp; Price Drift (ERP × Mercado Livre — vw_ml_stock_drift)</span></div>
+          <div class="form-row">
+            <button id="btnMlSync" class="primary">Sincronizar Mercado Livre</button>
+            <button id="btnMlSyncStock">Sincronizar Estoque ERP → ML</button>
+            <button id="btnMlRefresh">Atualizar</button>
+          </div>
+          <div id="mlDriftWrap" class="empty">Clique em "Sincronizar Mercado Livre" para cruzar anúncios MLB com o estoque real do ERP e detectar risco de oversell.</div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Perguntas Pré-Venda (com estoque real do ERP)</span></div>
+          <div id="mlQuestionsWrap" class="empty">Nenhuma pergunta carregada ainda.</div>
+        </div>
+      </div>
+    </section>
 
     <section id="tab-mp" class="panel">
       <div class="two-col">
@@ -457,7 +476,8 @@ Content-Type: application/json
       <a href="https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa" target="_blank" rel="noreferrer">LWSA S/A</a>
       (CNPJ <code>02.351.877/0011-24</code>). A marca <a href="https://erp.olist.com/" target="_blank" rel="noreferrer">Olist ERP</a> (antigo Tiny ERP) pertence à
       <strong>Olist Serviços Digitais LTDA</strong> (CNPJ <code>18.552.346/0001-68</code>). A marca <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> pertence à
-      <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>). A integração opcional da Reforma Tributária consome as APIs MIT da
+      <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>). A marca <a href="https://www.mercadolivre.com.br/" target="_blank" rel="noreferrer">Mercado Livre</a> é operada no Brasil pela
+      <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>). A integração opcional da Reforma Tributária consome as APIs MIT da
       <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>. Sem vínculo oficial ou direitos sobre marcas de terceiros.
     </footer>
   </div>
@@ -797,6 +817,91 @@ Content-Type: application/json
         $("mpPixOut").textContent = "Erro: " + err.message;
       }
     });
+
+    async function loadMlPanel() {
+      try {
+        const [drift, qRes] = await Promise.all([
+          apiFetch("/_sidecar/mercadolivre/stock-drift"),
+          apiFetch("/_sidecar/mercadolivre/questions?status=UNANSWERED"),
+        ]);
+        const s = drift.summary || {};
+        const rows = drift.rows || [];
+        if (!rows.length) {
+          $("mlDriftWrap").innerHTML = '<div class="empty">Nenhum anúncio ML sincronizado. Clique em "Sincronizar Mercado Livre".</div>';
+        } else {
+          $("mlDriftWrap").innerHTML =
+            "<div class='sub' style='margin-bottom:8px;'>Modo: <strong>" + esc(drift.mode) + "</strong> | Risco Oversell: <strong style='color:var(--red);'>" + esc(s.oversellRisk || 0) +
+            "</strong> | Diverg. Preço: <strong>" + esc(s.priceMismatch || 0) + "</strong> | Em Sync: <strong style='color:var(--green);'>" + esc(s.inSync || 0) + "</strong></div>" +
+            "<table><thead><tr><th class='mono'>Anúncio</th><th class='mono'>SKU</th><th class='mono'>ML</th><th class='mono'>ERP</th><th>Status</th></tr></thead><tbody>" +
+            rows.map((r) => {
+              const cls = r.drift_status === "IN_SYNC" ? "live" : (r.drift_status === "OVERSELL_RISK" ? "danger" : "sandbox");
+              return "<tr><td class='mono'>" + esc(r.ml_item_id) + "</td><td class='mono'>" + esc(r.sku || "-") +
+                "</td><td class='mono'>" + esc(r.ml_stock) + "</td><td class='mono'>" + esc(r.erp_product_id != null ? r.erp_stock : "-") +
+                "</td><td><span class='badge " + cls + "'>" + esc(r.drift_status) + "</span></td></tr>";
+            }).join("") + "</tbody></table>";
+        }
+
+        const qs = qRes.questions || [];
+        if (!qs.length) {
+          $("mlQuestionsWrap").innerHTML = '<div class="empty">Nenhuma pergunta pendente (UNANSWERED).</div>';
+        } else {
+          $("mlQuestionsWrap").innerHTML = qs.map((q) => {
+            const safeId = esc(q.id);
+            return "<div style='padding:10px 0;border-bottom:1px solid var(--border);'>" +
+              "<div class='sub'><strong class='mono'>" + esc(q.itemId) + "</strong> (" + esc(q.sku || "sem SKU") + ") — Estoque ERP: <strong>" +
+              esc(q.erpStock != null ? q.erpStock : "N/A") + "</strong> | Preço ERP: <strong>" + esc(q.erpPrice != null ? fmtMoney(q.erpPrice) : "N/A") + "</strong></div>" +
+              "<div style='margin:6px 0;'>" + esc(q.text) + "</div>" +
+              "<div class='form-row' style='margin-bottom:0;'>" +
+              "<input id='ml-ans-" + safeId + "' placeholder='Digite a resposta para enviar ao comprador...' style='flex:1;' />" +
+              "<button class='small primary' data-qid='" + safeId + "' onclick='answerMlQuestion(this.dataset.qid)'>Responder</button>" +
+              "</div></div>";
+          }).join("");
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    window.answerMlQuestion = async function(qId) {
+      try {
+        const input = $("ml-ans-" + qId);
+        const text = input ? input.value.trim() : "";
+        if (!text) {
+          showToast("Digite o texto da resposta antes de enviar.", true);
+          return;
+        }
+        showToast("Enviando resposta para pergunta #" + qId + "...");
+        await apiFetch("/_sidecar/mercadolivre/questions/" + encodeURIComponent(qId) + "/answer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        showToast("Pergunta #" + qId + " respondida!");
+        await loadMlPanel();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+
+    $("btnMlSync").addEventListener("click", async () => {
+      try {
+        showToast("Sincronizando anúncios e perguntas do Mercado Livre...");
+        const r = await apiFetch("/_sidecar/mercadolivre/sync", { method: "POST" });
+        showToast("ML sincronizado: " + r.itemsSynced + " anúncios, " + r.questionsSynced + " perguntas.");
+        await loadMlPanel();
+      } catch (err) { showToast(err.message, true); }
+    });
+
+    $("btnMlSyncStock").addEventListener("click", async () => {
+      try {
+        showToast("Ajustando estoque no Mercado Livre com base no ERP...");
+        const r = await apiFetch("/_sidecar/mercadolivre/sync-stock", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        showToast("Estoque atualizado em " + r.updatedCount + " anúncio(s) no ML!");
+        await loadMlPanel();
+      } catch (err) { showToast(err.message, true); }
+    });
+
+    $("btnMlRefresh").addEventListener("click", loadMlPanel);
 
     refreshAll();
     setInterval(() => {
