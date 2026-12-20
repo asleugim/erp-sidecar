@@ -852,6 +852,31 @@ export class PostgresStore implements StorageAdapter {
     );
     return res.rows;
   }
+
+  async listProductsForAudit(
+    tenantId: string,
+    limit = 500
+  ): Promise<
+    Array<{ id: number; codigo: string; nome: string; preco: number; situacao: string; rawJson: string }>
+  > {
+    const safeLimit = Math.min(Math.max(limit, 1), 5000);
+    const res = await this.pool.query(
+      `SELECT id, codigo, nome, preco::DOUBLE PRECISION AS preco, situacao, raw_json::TEXT AS raw_json
+       FROM sync_products
+       WHERE tenant_id = $1
+       ORDER BY id ASC
+       LIMIT $2`,
+      [tenantId, safeLimit]
+    );
+    return res.rows.map((r) => ({
+      id: Number(r.id),
+      codigo: String(r.codigo ?? ""),
+      nome: String(r.nome ?? ""),
+      preco: Number(r.preco ?? 0),
+      situacao: String(r.situacao ?? "A"),
+      rawJson: String(r.raw_json ?? "{}"),
+    }));
+  }
 }
 
 function toEpochMs(value: unknown): number {

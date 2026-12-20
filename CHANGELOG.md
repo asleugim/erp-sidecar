@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Full **Olist ERP API v3 (formerly Tiny ERP)** provider (`olist-v3`): Keycloak OAuth2 (form-body client credentials, 4h access / 24h refresh lock), `limit`/`offset` sync normalization (`itens`/`paginacao`), `/public-api/v3/*` proxy alias, `POST /_sidecar/webhooks/olist`, `OlistSandboxServer` with `X-RateLimit-*` headers, and explicit trademark disclosure for **Olist Serviços Digitais LTDA (CNPJ `18.552.346/0001-68`)**.
+- Optional **Receita Federal Tax Reform (RTC — LC 214/2025)** HTTP bridge (`src/modules/rtc-bridge.ts` + `docker-compose.rtc.yml`): catalog NCM fiscal audit, Regime Regular & Simples Nacional IBS/CBS observability simulator (with 2026 vs >=2027 `aliquotasNominais` rules), Unified Tax Base calculator, XSD XML validation, DANFSe PDF proxy, Dashboard UI tab, and 3 new MCP tools (`12` total).
 - Fast-ACK asynchronous webhook fan-out (`WEBHOOK_ASYNC_FANOUT=true`) guaranteeing HTTP `202` in <20ms to comply with Bling's strict 5-second webhook timeout and prevent 3-day retry disablement.
 - Full support for all 7 official Bling API v3 webhook resources (`order`, `product`, `stock`, `virtual_stock` with `vinculoComplexo` >200-component resync trigger, `product_supplier`, `invoice`, `consumer_invoice`) plus `*.deleted` mirror synchronization.
 - Automatic multi-tenant `companyId -> tenantId` webhook routing discovered via `GET /empresas/me/dados-basicos`.

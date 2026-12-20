@@ -45,6 +45,9 @@ function parseCliArgs(argv: string[]): {
     if (arg === "--mode" && (next === "sandbox" || next === "live")) {
       overrides.gatewayMode = next;
       i++;
+    } else if (arg === "--provider" && (next === "bling-v3" || next === "olist-v3")) {
+      overrides.erpProvider = next;
+      i++;
     } else if (arg === "--port" && next) {
       overrides.port = Number(next);
       i++;
@@ -77,17 +80,20 @@ function printBanner(config: SidecarConfig): void {
 
   console.log("");
   console.log("=======================================================================");
-  console.log("  ERP SIDECAR v0.1.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI & MCP");
+  console.log("  ERP SIDECAR v0.1.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC");
   console.log("-----------------------------------------------------------------------");
   console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
-  console.log("  Bling (https://www.bling.com.br/) e marca da LWSA S/A");
-  console.log("  (CNPJ 02.351.877/0011-24). Sem vinculo ou direitos sobre a marca.");
+  console.log("  Bling (bling.com.br): marca da LWSA S/A (CNPJ 02.351.877/0011-24).");
+  console.log("  Olist ERP / Tiny (erp.olist.com): Olist Servicos Digitais LTDA");
+  console.log("  (CNPJ 18.552.346/0001-68). RTC: APIs MIT da Receita Federal (RFB).");
   console.log("=======================================================================");
+  console.log(`  Provider:    ${config.erpProvider.toUpperCase()}`);
   console.log(`  Mode:        ${config.gatewayMode.toUpperCase()}`);
   console.log(`  Storage:     ${storageDisplay}`);
   console.log(`  Dashboard:   http://${hostDisplay}:${config.port}/_sidecar/ui`);
   console.log(`  Proxy Base:  http://${hostDisplay}:${config.port}/v3`);
   console.log(`  MCP HTTP:    http://${hostDisplay}:${config.port}/_sidecar/mcp`);
+  console.log(`  RTC Bridge:  ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
   console.log(`  Rate Limit:  ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
   console.log(`  GET Cache:   ${config.cacheGetTtlSeconds}s TTL`);
   console.log(`  Fan-Out:     ${config.webhookFanoutTargets.length} target(s)`);
@@ -110,8 +116,9 @@ Commands:
   sync         Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
 
 Options:
-  --mode <sandbox|live>       Override GATEWAY_MODE
-  --storage <sqlite|postgres> Override STORAGE_DRIVER
+  --provider <bling-v3|olist-v3> Override ERP_PROVIDER (default "bling-v3")
+  --mode <sandbox|live>          Override GATEWAY_MODE
+  --storage <sqlite|postgres>    Override STORAGE_DRIVER
   --db <path>                 Override DATABASE_PATH (SQLite)
   --database-url <url>        PostgreSQL / Supabase connection URL
   --port <number>             Override PORT (default 8080)

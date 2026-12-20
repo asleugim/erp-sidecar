@@ -1,14 +1,16 @@
 export interface DashboardUiOptions {
+  provider: "bling-v3" | "olist-v3";
   mode: "sandbox" | "live";
   storageDriver: "sqlite" | "postgres";
   requiresAdminKey: boolean;
 }
 
 /**
- * Renders a zero-dependency, self-contained developer observability & BI dashboard
+ * Renders a zero-dependency, self-contained developer observability, BI & RTC dashboard
  * served at GET /_sidecar/ui. Works offline/in Docker with no external CDN calls.
  */
 export function renderDashboardHtml(options: DashboardUiOptions): string {
+  const providerLabel = options.provider.toUpperCase();
   const modeLabel = options.mode.toUpperCase();
   const driverLabel = options.storageDriver === "postgres" ? "PostgreSQL / Supabase" : "SQLite (Built-in)";
 
@@ -249,6 +251,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     <header>
       <div class="brand">
         <h1>ERP Sidecar</h1>
+        <span class="badge">${providerLabel}</span>
         <span class="badge ${options.mode}">${modeLabel}</span>
         <span class="badge">${driverLabel}</span>
         <span class="badge" id="cbBadge">Circuit: OK</span>
@@ -314,10 +317,39 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     <nav class="tabs">
       <button class="tab-btn active" data-tab="bi">BI &amp; Estoque Baixo</button>
+      <button class="tab-btn" data-tab="rtc">Reforma Tributária (RTC)</button>
       <button class="tab-btn" data-tab="assist">Pós-Venda (WhatsApp / IA)</button>
       <button class="tab-btn" data-tab="webhooks">Webhooks &amp; DLQ</button>
       <button class="tab-btn" data-tab="mcp">MCP &amp; Integrações</button>
     </nav>
+
+    <section id="tab-rtc" class="panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-title"><span>Auditoria Fiscal de NCM (Catálogo ERP vs RFB)</span></div>
+          <div class="form-row">
+            <button id="btnRtcAudit" class="primary">Auditar Catálogo NCM</button>
+          </div>
+          <div id="rtcAuditWrap" class="empty">Clique em "Auditar Catálogo NCM" para verificar produtos sem NCM ou pendentes de validação oficial RFB.</div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Simulador IBS / CBS (LC 214/2025)</span></div>
+          <div class="form-row">
+            <input id="rtcOrderNum" placeholder="Nº Pedido (ex: 10042 ou 50021)" />
+            <select id="rtcRegime">
+              <option value="regime-regular">Regime Regular</option>
+              <option value="simples-nacional">Simples Nacional</option>
+            </select>
+            <select id="rtcYear">
+              <option value="2026-12-20T10:00:00-03:00">2026 (Transição)</option>
+              <option value="2027-03-10T10:00:00-03:00">2027 (Alíq. Nominais)</option>
+            </select>
+            <button id="btnRtcSim" class="primary">Simular IBS/CBS</button>
+          </div>
+          <pre id="rtcSimOut">Informe um número de pedido sincronizado e clique em "Simular IBS/CBS".</pre>
+        </div>
+      </div>
+    </section>
 
     <section id="tab-bi" class="panel active">
       <div class="two-col">
@@ -397,9 +429,11 @@ Content-Type: application/json
 
     <footer>
       <strong>Aviso Legal / Legal Notice:</strong> O <strong>ERP Sidecar</strong> é um projeto independente, open source (licença MIT) e <strong>NÃO OFICIAL</strong>.
-      A marca <a href="https://www.bling.com.br/" target="_blank" rel="noreferrer">Bling</a> (ERP / sistema de gestão) é de propriedade da
+      A marca <a href="https://www.bling.com.br/" target="_blank" rel="noreferrer">Bling</a> (ERP) pertence à
       <a href="https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa" target="_blank" rel="noreferrer">LWSA S/A</a>
-      (CNPJ <code>02.351.877/0011-24</code>). O autor e os contribuidores não detêm direitos sobre a marca Bling e não possuem vínculo com a LWSA S/A.
+      (CNPJ <code>02.351.877/0011-24</code>). A marca <a href="https://erp.olist.com/" target="_blank" rel="noreferrer">Olist ERP</a> (antigo Tiny ERP) pertence à
+      <strong>Olist Serviços Digitais LTDA</strong> (CNPJ <code>18.552.346/0001-68</code>). A integração opcional da Reforma Tributária consome as APIs MIT da
+      <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>. Sem vínculo oficial ou direitos sobre marcas de terceiros.
     </footer>
   </div>
 
@@ -650,6 +684,44 @@ Content-Type: application/json
         $("stockLookupOut").textContent = JSON.stringify(data, null, 2);
       } catch (err) {
         $("stockLookupOut").textContent = "Erro: " + err.message;
+      }
+    });
+
+    $("btnRtcAudit").addEventListener("click", async () => {
+      try {
+        showToast("Auditando NCMs do catalogo...");
+        const r = await apiFetch("/_sidecar/rtc/audit-catalog");
+        $("rtcAuditWrap").innerHTML =
+          "<div class='sub' style='margin-bottom:8px;'>Motor: <strong>" + esc(r.engine) + "</strong> | Prontidao: <strong>" + esc(r.readinessPercent) + "%</strong> (" + esc(r.readyCount) + "/" + esc(r.totalProducts) + ")</div>" +
+          "<table><thead><tr><th>SKU</th><th>Produto</th><th class='mono'>NCM</th><th>Status</th></tr></thead><tbody>" +
+          (r.items || []).map((i) =>
+            "<tr><td class='mono'>" + esc(i.sku) + "</td><td>" + esc(i.name) +
+            "</td><td class='mono'>" + esc(i.ncm || "-") + "</td><td><span class='badge " +
+            (i.status === "VALID_OFFICIAL" || i.status === "SYNTAX_OK_LOCAL" ? "live" : "danger") +
+            "'>" + esc(i.status) + "</span></td></tr>"
+          ).join("") + "</tbody></table>";
+        showToast("Auditoria RTC concluida: " + r.issuesCount + " pendencia(s).");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    $("btnRtcSim").addEventListener("click", async () => {
+      try {
+        const orderNumber = $("rtcOrderNum").value.trim();
+        const regime = $("rtcRegime").value;
+        const dhFatoGerador = $("rtcYear").value;
+        const body = orderNumber
+          ? { orderNumber, regime, dhFatoGerador }
+          : { regime, dhFatoGerador, itens: [{ numero: 1, ncm: "85167100", baseCalculo: 500 }] };
+        const data = await apiFetch("/_sidecar/rtc/simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        $("rtcSimOut").textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        $("rtcSimOut").textContent = "Erro: " + err.message;
       }
     });
 

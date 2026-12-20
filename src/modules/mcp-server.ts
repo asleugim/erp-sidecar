@@ -6,6 +6,7 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
+import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
   BlingSyncEngine,
   SyncMode,
@@ -52,12 +53,15 @@ export interface McpServerDeps {
   proxy: BlingGatewayProxy;
   syncEngine: BlingSyncEngine;
   assist: AssistService;
+  rtc: RtcBridgeService;
 }
 
 const LEGAL_NOTICE_TEXT =
   "ERP Sidecar is an independent, unofficial open-source project (MIT). " +
-  "Bling (https://www.bling.com.br/) is a trademark and ERP product owned by LWSA S/A " +
-  "(CNPJ 02.351.877/0011-24). No affiliation, endorsement, or trademark rights are claimed.";
+  "Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). " +
+  "Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). " +
+  "Optional Tax Reform (RTC) integration connects to official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
+  "No affiliation, endorsement, or trademark rights are claimed.";
 
 const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -174,7 +178,7 @@ const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "erp_api_get",
     description:
-      "Performs a read-only GET call to any Bling API v3 endpoint through the ERP Sidecar proxy (protected by OAuth2 single-flight lock, 2.5 req/s queue, and GET cache).",
+      "Performs a read-only GET call to any configured ERP API v3 endpoint (Bling or Olist) through the ERP Sidecar proxy (protected by OAuth2 single-flight lock, pacing queue, and GET cache).",
     inputSchema: {
       type: "object",
       required: ["path"],
@@ -182,9 +186,55 @@ const MCP_TOOLS: McpToolDefinition[] = [
         tenantId: { type: "string" },
         path: {
           type: "string",
-          description: "Bling v3 relative path starting with '/' (e.g. '/produtos?pagina=1&limite=20').",
+          description: "ERP v3 relative path starting with '/' (e.g. '/produtos?pagina=1' or '/produtos?limit=20&offset=0').",
         },
         bypassCache: { type: "boolean", description: "Bypass GET cache if true." },
+      },
+    },
+  },
+  {
+    name: "erp_rtc_status",
+    description:
+      "Shows connection status of the optional Receita Federal Tax Reform (RTC - LC 214/2025) calculators (Regime Regular, Simples Nacional, DANFSe).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "erp_rtc_audit_catalog",
+    description:
+      "Audits all synced ERP products for Brazilian Tax Reform (IBS/CBS) readiness: detects missing/invalid NCMs and validates against Receita Federal's official /dados-abertos/ncm when configured (0 ERP API calls).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        date: { type: "string", description: "Reference date YYYY-MM-DD (default: today)." },
+      },
+    },
+  },
+  {
+    name: "erp_rtc_simulate",
+    description:
+      "Simulates CBS, IBS (UF + Municipal) and Imposto Seletivo for a synced ERP order or explicit items using Receita Federal's official RTC observability API (Regime Regular or Simples Nacional) or sandbox estimate.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        regime: {
+          type: "string",
+          enum: ["regime-regular", "simples-nacional"],
+          description: "Tax regime (default: 'regime-regular').",
+        },
+        orderNumber: { type: "string", description: "Synced order number to simulate." },
+        dhFatoGerador: { type: "string", description: "ISO date-time (e.g. '2026-12-20T10:00:00-03:00' or '2027-03-10T10:00:00-03:00')." },
+        municipio: { type: "number", description: "7-digit IBGE municipality code (default: 3550308 Sao Paulo)." },
+        uf: { type: "string", description: "2-letter Brazilian state code (default: 'SP')." },
+        itens: {
+          type: "array",
+          description: "Optional explicit items array if not simulating by orderNumber.",
+          items: { type: "object" },
+        },
       },
     },
   },
@@ -488,6 +538,33 @@ export class SidecarMcpServer {
             queueWaitMs: result.queueWaitMs,
             data: parsedBody,
           });
+        }
+
+        case "erp_rtc_status": {
+          return textResult(this.deps.rtc.getStatus());
+        }
+
+        case "erp_rtc_audit_catalog": {
+          const date = typeof args.date === "string" ? args.date : undefined;
+          const report = await this.deps.rtc.auditCatalog(tenantId, date);
+          return textResult(report);
+        }
+
+        case "erp_rtc_simulate": {
+          const regime: RtcRegime =
+            args.regime === "simples-nacional" ? "simples-nacional" : "regime-regular";
+          const report = await this.deps.rtc.simulateTax({
+            tenantId,
+            regime,
+            orderNumber: typeof args.orderNumber === "string" ? args.orderNumber : undefined,
+            dhFatoGerador: typeof args.dhFatoGerador === "string" ? args.dhFatoGerador : undefined,
+            municipio: typeof args.municipio === "number" ? args.municipio : undefined,
+            uf: typeof args.uf === "string" ? args.uf : undefined,
+            itens: Array.isArray(args.itens)
+              ? (args.itens as RtcSimulationItemInput[])
+              : undefined,
+          });
+          return textResult(report);
         }
 
         default:

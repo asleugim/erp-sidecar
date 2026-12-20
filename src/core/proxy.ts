@@ -79,6 +79,7 @@ const PASS_THROUGH_RESPONSE_HEADERS = [
   "retry-after",
   "x-ratelimit-remaining",
   "x-ratelimit-limit",
+  "x-ratelimit-reset",
 ];
 
 export class BlingDateRangeError extends Error {
@@ -163,7 +164,11 @@ export class BlingGatewayProxy {
     const method = input.method.toUpperCase();
 
     // Official Bling v3 rule: GET period filters (*Inicial/*Final) cannot exceed 1 year
-    if (method === "GET" && this.config.validateDateRangeLimit) {
+    if (
+      method === "GET" &&
+      this.config.erpProvider === "bling-v3" &&
+      this.config.validateDateRangeLimit
+    ) {
       validateBlingDateRangeParams(input.pathWithQuery);
     }
 

@@ -381,7 +381,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(9);
+    expect(infoJson.toolsCount).toBe(12);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -756,5 +756,305 @@ describe("Official Bling API v3 Deep Compliance (developer.bling.com.br)", () =>
     const okHtml = await okRes.text();
     expect(okHtml).toContain("Autorizacao concluida com sucesso");
     expect(okHtml).toContain("sandbox-company-001");
+  });
+});
+
+describe("Olist ERP API v3 (formerly Tiny ERP) Multi-Provider Support", () => {
+  it("runs full OAuth2 (form-body Keycloak), proxy, limit/offset SQL sync, webhooks, BI & Assist in olist-v3 mode", async () => {
+    const rt = createTestRuntime({
+      erpProvider: "olist-v3",
+      olistWebhookToken: "olist-secret-token",
+      webhookAsyncFanout: false,
+    });
+    await rt.init();
+
+    // Verify provider metadata & Olist Servicos Digitais LTDA trademark disclosure
+    const olistPreset = getProviderPreset("olist-v3");
+    expect(olistPreset?.trademarkNotice).toContain("Olist Servicos Digitais LTDA");
+    expect(olistPreset?.trademarkNotice).toContain("18.552.346/0001-68");
+
+    const rootRes = await rt.app.request("/");
+    const rootJson = (await rootRes.json()) as { provider: string; notice: string };
+    expect(rootJson.provider).toBe("olist-v3");
+    expect(rootJson.notice).toContain("18.552.346/0001-68");
+
+    // Transparent proxy via /public-api/v3/produtos returns Olist { itens, paginacao } + X-RateLimit-* headers
+    const prodRes = await rt.app.request("/public-api/v3/produtos");
+    expect(prodRes.status).toBe(200);
+    expect(prodRes.headers.get("x-ratelimit-limit")).toBeTruthy();
+    const prodJson = (await prodRes.json()) as {
+      itens: Array<{ sku: string }>;
+      paginacao: { total: number };
+    };
+    expect(prodJson.paginacao.total).toBe(3);
+    expect(prodJson.itens[0]?.sku).toBe("OLIST-CAF-01");
+
+    // Full SQL/BI sync normalizes Olist entities seamlessly into the same BI/Assist views
+    const syncRes = await rt.app.request("/_sidecar/sync/run", { method: "POST" });
+    expect(syncRes.status).toBe(200);
+    const syncJson = (await syncRes.json()) as {
+      synced: { products: number; orders: number; contacts: number; invoices: number };
+    };
+    expect(syncJson.synced.products).toBe(3);
+    expect(syncJson.synced.orders).toBe(2);
+    expect(syncJson.synced.invoices).toBe(1);
+
+    // Pós-Venda Assist works seamlessly with Olist order #50021
+    const assistRes = await rt.app.request("/_sidecar/assist/order-status?numero=50021");
+    const assistJson = (await assistRes.json()) as {
+      count: number;
+      orders: Array<{ trackingCode: string; invoice: { number: string } }>;
+    };
+    expect(assistJson.count).toBe(1);
+    expect(assistJson.orders[0]?.trackingCode).toBe("OL987654321BR");
+    expect(assistJson.orders[0]?.invoice.number).toBe("001234");
+
+    // Olist Webhook token guard (401 on wrong token, 200 on valid token + real-time stock update)
+    const badWh = await rt.app.request("/_sidecar/webhooks/olist", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tipo: "estoque", dados: { id: 7001, saldo: 2 } }),
+    });
+    expect(badWh.status).toBe(401);
+
+    const okWh = await rt.app.request("/_sidecar/webhooks/olist?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-olist-webhook-token": "olist-secret-token",
+      },
+      body: JSON.stringify({
+        eventId: "olist-evt-1",
+        tipo: "estoque",
+        dados: { id: 7001, saldo: 2 },
+      }),
+    });
+    expect(okWh.status).toBe(200);
+    const stockCheck = await rt.app.request("/_sidecar/assist/product-stock?query=OLIST-CAF-01");
+    const stockJson = (await stockCheck.json()) as {
+      products: Array<{ availableStock: number }>;
+    };
+    expect(stockJson.products[0]?.availableStock).toBe(2);
+  });
+});
+
+describe("Receita Federal Tax Reform (RTC - LC 214/2025) Bridge", () => {
+  it("audits synced catalog NCMs and runs sandbox IBS/CBS & unified base estimates when RFB services are offline", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+
+    // 1. Audit catalog (3 valid 8-digit NCMs + 1 missing NCM on product 1004)
+    const auditRes = await rt.app.request("/_sidecar/rtc/audit-catalog");
+    expect(auditRes.status).toBe(200);
+    const auditJson = (await auditRes.json()) as {
+      engine: string;
+      totalProducts: number;
+      readyCount: number;
+      issuesCount: number;
+      items: Array<{ sku: string; status: string }>;
+    };
+    expect(auditJson.engine).toBe("local-syntax-only");
+    expect(auditJson.totalProducts).toBe(4);
+    expect(auditJson.readyCount).toBe(3);
+    expect(auditJson.issuesCount).toBe(1);
+    expect(auditJson.items.find((i) => i.sku === "SKU-FIL-004")?.status).toBe("MISSING_NCM");
+
+    // 2. Simulate order #10042 for 2026 (aliquotasNominais must be omitted per official RFB rule!)
+    const sim2026 = await rt.app.request("/_sidecar/rtc/simulate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        orderNumber: "10042",
+        regime: "regime-regular",
+        dhFatoGerador: "2026-12-20T10:00:00-03:00",
+      }),
+    });
+    expect(sim2026.status).toBe(200);
+    const sim2026Json = (await sim2026.json()) as {
+      engine: string;
+      requestPayload: { itens: Array<{ aliquotasNominais?: unknown }> };
+      result: { total: { tribCalc: { IBSCBSTot: { gCBS: { vCBS: string } } } } };
+    };
+    expect(sim2026Json.engine).toBe("sandbox-estimate");
+    expect(sim2026Json.requestPayload.itens[0]?.aliquotasNominais).toBeUndefined();
+    expect(Number(sim2026Json.result.total.tribCalc.IBSCBSTot.gCBS.vCBS)).toBeGreaterThan(0);
+
+    // 3. Simulate 2027 (aliquotasNominais MUST be included per official RFB rule!)
+    const sim2027 = await rt.app.request("/_sidecar/rtc/simulate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        orderNumber: "10042",
+        regime: "simples-nacional",
+        dhFatoGerador: "2027-03-10T10:00:00-03:00",
+      }),
+    });
+    const sim2027Json = (await sim2027.json()) as {
+      requestPayload: { itens: Array<{ aliquotasNominais?: { cbs: number } }> };
+    };
+    expect(sim2027Json.requestPayload.itens[0]?.aliquotasNominais?.cbs).toBe(8.8);
+
+    // 4. Unified Tax Base (2027 ignores vPIS/vCOFINS with avisos per official RFB docs)
+    const baseRes = await rt.app.request("/_sidecar/rtc/base-unificada", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        anoFatoGerador: 2027,
+        tipoDocumento: 55,
+        natureza: "bem",
+        vProd: 1000,
+        vFrete: 50,
+        vDesc: 50,
+        vIS: 30,
+        vPIS: 9.25,
+        vCOFINS: 46.25,
+        vICMS: 180,
+      }),
+    });
+    expect(baseRes.status).toBe(200);
+    const baseJson = (await baseRes.json()) as {
+      result: { baseRG: number; avisos: string[] };
+    };
+    expect(baseJson.result.baseRG).toBe(850);
+    expect(baseJson.result.avisos.length).toBe(2);
+
+    // 5. XML validation returns 503 when RTC_REGULAR_URL is not configured
+    const xmlUnavailable = await rt.app.request("/_sidecar/rtc/validate-xml", {
+      method: "POST",
+      headers: { "content-type": "application/xml" },
+      body: "<IBSCBS />",
+    });
+    expect(xmlUnavailable.status).toBe(503);
+  });
+
+  it("connects to official RFB HTTP endpoints (NCM, observabilidade, XML XSD & DANFSe PDF) and MCP tools when configured", async () => {
+    const calledUrls: string[] = [];
+    const mockRtcFetcher = async (url: string) => {
+      calledUrls.push(url);
+      if (url.includes("/dados-abertos/ncm")) {
+        const ok = url.includes("85167100") || url.includes("85094090");
+        return {
+          ok,
+          status: ok ? 200 : 404,
+          headers: { get: () => null },
+          text: async () =>
+            ok ? JSON.stringify({ descricao: "Aparelho eletrotermico valido RFB" }) : "Not Found",
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.includes("/observabilidade/regime-geral")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k: string) => (k === "x-warning-dados-simulados" ? "aliquotas-informadas" : null) },
+          text: async () =>
+            JSON.stringify({
+              objetos: [{ nObj: 1, estadoItem: "CALCULO_SIMULADO" }],
+              total: { tribCalc: { IBSCBSTot: { gCBS: { vCBS: "73.87" }, gIBS: { vIBS: "0.84" } } } },
+            }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.includes("/xml/validate")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () => "true",
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.includes("/api/danfse")) {
+        const pdf = Buffer.from("%PDF-1.4\nMOCK-DANFSE");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/pdf" },
+          text: async () => "",
+          arrayBuffer: async () => pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength),
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        headers: { get: () => null },
+        text: async () => "not found",
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+
+    const rt = createTestRuntime(
+      {
+        rtcRegularUrl: "http://rtc-regular.local:8080/api/calculadora",
+        rtcSimplesUrl: "http://rtc-simples.local:8082/api",
+        rtcDanfseUrl: "http://rtc-danfse.local:8083",
+      },
+      { rtcFetcher: mockRtcFetcher }
+    );
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+
+    // Official NCM catalog audit via MCP tool `erp_rtc_audit_catalog`
+    const mcpAudit = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: { name: "erp_rtc_audit_catalog", arguments: { date: "2027-01-01" } },
+      }),
+    });
+    const mcpAuditJson = (await mcpAudit.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedAudit = JSON.parse(mcpAuditJson.result.content[0]!.text) as {
+      engine: string;
+      readyCount: number;
+      issuesCount: number;
+    };
+    expect(parsedAudit.engine).toBe("rfb-official");
+    expect(parsedAudit.readyCount).toBe(2); // 85167100 & 85094090 valid, 69111090 mocked 404, 1004 missing
+    expect(parsedAudit.issuesCount).toBe(2);
+
+    // Official Regime Regular simulation via MCP tool `erp_rtc_simulate`
+    const mcpSim = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: {
+          name: "erp_rtc_simulate",
+          arguments: { orderNumber: "10042", dhFatoGerador: "2027-03-10T10:00:00-03:00" },
+        },
+      }),
+    });
+    const mcpSimJson = (await mcpSim.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(mcpSimJson.result.content[0]?.text).toContain('"engine": "rfb-official"');
+    expect(mcpSimJson.result.content[0]?.text).toContain('"vCBS": "73.87"');
+
+    // XML validation against official RFB endpoint
+    const xmlRes = await rt.app.request("/_sidecar/rtc/validate-xml?tipo=nfe&subtipo=grupo", {
+      method: "POST",
+      headers: { "content-type": "application/xml" },
+      body: "<IBSCBS><CST>000</CST></IBSCBS>",
+    });
+    expect(xmlRes.status).toBe(200);
+    expect(((await xmlRes.json()) as { valid: boolean }).valid).toBe(true);
+
+    // DANFSe PDF generation
+    const pdfRes = await rt.app.request("/_sidecar/rtc/danfse", {
+      method: "POST",
+      headers: { "content-type": "application/xml" },
+      body: "<NFSe />",
+    });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+    expect(calledUrls.some((u) => u.includes("/api/danfse"))).toBe(true);
   });
 });

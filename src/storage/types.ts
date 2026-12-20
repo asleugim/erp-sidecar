@@ -203,4 +203,8 @@ export interface StorageAdapter {
     query: string,
     limit?: number
   ): MaybePromise<Array<Record<string, unknown>>>;
+  listProductsForAudit(
+    tenantId: string,
+    limit?: number
+  ): MaybePromise<Array<{ id: number; codigo: string; nome: string; preco: number; situacao: string; rawJson: string }>>;
 }

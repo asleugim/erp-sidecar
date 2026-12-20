@@ -802,6 +802,31 @@ export class SqliteStore implements StorageAdapter {
       `)
       .all(tenantId, term, term, safeLimit) as Array<Record<string, unknown>>;
   }
+
+  listProductsForAudit(
+    tenantId: string,
+    limit = 500
+  ): Array<{ id: number; codigo: string; nome: string; preco: number; situacao: string; rawJson: string }> {
+    const safeLimit = Math.min(Math.max(limit, 1), 5000);
+    const rows = this.db
+      .prepare(`
+        SELECT id, codigo, nome, preco, situacao, raw_json
+        FROM sync_products
+        WHERE tenant_id = ?
+        ORDER BY id ASC
+        LIMIT ?
+      `)
+      .all(tenantId, safeLimit) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: Number(r.id),
+      codigo: String(r.codigo ?? ""),
+      nome: String(r.nome ?? ""),
+      preco: Number(r.preco ?? 0),
+      situacao: String(r.situacao ?? "A"),
+      rawJson: String(r.raw_json ?? "{}"),
+    }));
+  }
 }
 
 function mapDlqRow(row: Record<string, unknown>): WebhookDlqRecord {

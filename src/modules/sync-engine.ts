@@ -1,6 +1,7 @@
 import type { MetricsRegistry } from "../core/metrics.js";
 import type { BlingGatewayProxy } from "../core/proxy.js";
 import type { BlingWebhookPayload } from "../core/webhook-hub.js";
+import { blingV3Preset, olistV3Preset, type ErpProviderPreset } from "../providers/index.js";
 import type { StorageAdapter } from "../storage/types.js";
 
 export type SyncResource = "products" | "contacts" | "orders" | "invoices" | "all";
@@ -64,25 +65,32 @@ function formatBlingDate(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10);
 }
 
-interface BlingListResponse {
+interface ErpListResponse {
   data?: Array<Record<string, unknown>>;
+  itens?: Array<Record<string, unknown>>;
+  paginacao?: { limit?: number; offset?: number; total?: number };
 }
 
 /**
  * Incremental SQL/BI Sync Engine powered by the Gateway Proxy itself.
  *
- * All API calls flow through the exact same per-tenant 2.5 req/s queue and OAuth2 lock,
- * while incoming webhooks keep local SQLite tables & BI views updated in real time.
+ * Supports both:
+ * - Bling ERP API v3 (`pagina`/`limite` -> `{ data }`)
+ * - Olist ERP API v3 / Tiny (`limit`/`offset` -> `{ itens, paginacao }`)
  */
 export class BlingSyncEngine {
   private timer: NodeJS.Timeout | null = null;
   private readonly runningTenants = new Set<string>();
+  private readonly preset: ErpProviderPreset;
 
   constructor(
     private readonly proxy: BlingGatewayProxy,
     private readonly store: StorageAdapter,
-    private readonly metrics: MetricsRegistry
-  ) {}
+    private readonly metrics: MetricsRegistry,
+    providerId: "bling-v3" | "olist-v3" = "bling-v3"
+  ) {
+    this.preset = providerId === "olist-v3" ? olistV3Preset : blingV3Preset;
+  }
 
   startSchedule(intervalMinutes: number, tenantId = "default"): void {
     if (intervalMinutes <= 0 || this.timer) return;
@@ -100,19 +108,25 @@ export class BlingSyncEngine {
   }
 
   /**
-   * Fetches GET /empresas/me/dados-basicos and persists the companyId -> tenantId
-   * binding so multi-tenant Bling webhooks route cleanly without X-Tenant-Id headers.
+   * Fetches company info (`/empresas/me/dados-basicos` on Bling or `/info` on Olist)
+   * and persists the companyId -> tenantId binding for multi-tenant webhook auto-routing.
    */
   async discoverCompanyBinding(tenantId = "default"): Promise<string | null> {
     try {
       const res = await this.proxy.forward({
         tenantId,
         method: "GET",
-        pathWithQuery: "/empresas/me/dados-basicos",
+        pathWithQuery: this.preset.endpoints.companyInfo,
       });
       if (res.status < 200 || res.status >= 300) return null;
-      const parsed = JSON.parse(res.body) as { data?: Record<string, unknown> };
-      const companyId = String(parsed.data?.id ?? parsed.data?.companyId ?? "").trim();
+      const parsed = JSON.parse(res.body) as {
+        id?: string | number;
+        cnpj?: string;
+        data?: Record<string, unknown>;
+      };
+      const companyId = String(
+        parsed.data?.id ?? parsed.data?.companyId ?? parsed.id ?? parsed.cnpj ?? ""
+      ).trim();
       if (companyId) {
         await this.store.mapCompanyToTenant(companyId, tenantId);
         return companyId;
@@ -337,9 +351,13 @@ export class BlingSyncEngine {
     const pageSize = 100;
 
     for (let page = 1; page <= maxPages; page++) {
+      const paginationParams: Record<string, string> =
+        this.preset.paginationStyle === "offset"
+          ? { limit: String(pageSize), offset: String((page - 1) * pageSize) }
+          : { pagina: String(page), limite: String(pageSize) };
+
       const qs = new URLSearchParams({
-        pagina: String(page),
-        limite: String(pageSize),
+        ...paginationParams,
         ...extraQuery,
       });
 
@@ -354,11 +372,21 @@ export class BlingSyncEngine {
         throw new Error(`Upstream ${endpoint} returned HTTP ${result.status}`);
       }
 
-      const parsed = JSON.parse(result.body) as BlingListResponse;
-      const batch = Array.isArray(parsed.data) ? parsed.data : [];
+      const parsed = JSON.parse(result.body) as ErpListResponse;
+      const batch = Array.isArray(parsed.data)
+        ? parsed.data
+        : Array.isArray(parsed.itens)
+          ? parsed.itens
+          : [];
       items.push(...batch);
 
       if (batch.length < pageSize) {
+        break;
+      }
+      if (
+        parsed.paginacao?.total !== undefined &&
+        items.length >= Number(parsed.paginacao.total)
+      ) {
         break;
       }
     }
@@ -372,7 +400,7 @@ export class BlingSyncEngine {
     maxPages: number,
     sinceEpochMs: number | null,
     startParam: string,
-    endParam: string,
+    endParam: string | null,
     dateOnly = false
   ): Promise<Array<Record<string, unknown>>> {
     if (sinceEpochMs === null) {
@@ -382,6 +410,14 @@ export class BlingSyncEngine {
     const startStr = dateOnly
       ? formatBlingDate(sinceEpochMs)
       : formatBlingDateTime(sinceEpochMs);
+
+    if (!endParam) {
+      // Olist endpoints like /produtos?dataAlteracao=YYYY-MM-DD HH:mm:ss take a single lower-bound param
+      return this.fetchPaginated(tenantId, endpoint, maxPages, {
+        [startParam]: startStr,
+      });
+    }
+
     const endStr = dateOnly
       ? formatBlingDate(Date.now())
       : formatBlingDateTime(Date.now());
@@ -403,13 +439,14 @@ export class BlingSyncEngine {
     maxPages: number,
     sinceEpochMs: number | null
   ): Promise<number> {
+    const isOlist = this.preset.id === "olist-v3";
     const items = await this.fetchByDateChunks(
       tenantId,
-      "/produtos",
+      this.preset.endpoints.products,
       maxPages,
       sinceEpochMs,
-      "dataAlteracaoInicial",
-      "dataAlteracaoFinal",
+      isOlist ? "dataAlteracao" : "dataAlteracaoInicial",
+      isOlist ? null : "dataAlteracaoFinal",
       false
     );
     for (const item of items) {
@@ -424,13 +461,14 @@ export class BlingSyncEngine {
     maxPages: number,
     sinceEpochMs: number | null
   ): Promise<number> {
+    const isOlist = this.preset.id === "olist-v3";
     const items = await this.fetchByDateChunks(
       tenantId,
-      "/contatos",
+      this.preset.endpoints.contacts,
       maxPages,
       sinceEpochMs,
-      "dataAlteracaoInicial",
-      "dataAlteracaoFinal",
+      isOlist ? "dataAtualizacao" : "dataAlteracaoInicial",
+      isOlist ? null : "dataAlteracaoFinal",
       false
     );
     for (const item of items) {
@@ -445,13 +483,14 @@ export class BlingSyncEngine {
     maxPages: number,
     sinceEpochMs: number | null
   ): Promise<number> {
+    const isOlist = this.preset.id === "olist-v3";
     const items = await this.fetchByDateChunks(
       tenantId,
-      "/pedidos/vendas",
+      this.preset.endpoints.orders,
       maxPages,
       sinceEpochMs,
-      "dataAlteracaoInicial",
-      "dataAlteracaoFinal",
+      isOlist ? "dataAtualizacao" : "dataAlteracaoInicial",
+      isOlist ? null : "dataAlteracaoFinal",
       true
     );
     for (const item of items) {
@@ -466,14 +505,15 @@ export class BlingSyncEngine {
     maxPages: number,
     sinceEpochMs: number | null
   ): Promise<number> {
+    const isOlist = this.preset.id === "olist-v3";
     const items = await this.fetchByDateChunks(
       tenantId,
-      "/nfe",
+      this.preset.endpoints.invoices,
       maxPages,
       sinceEpochMs,
-      "dataEmissaoInicial",
-      "dataEmissaoFinal",
-      false
+      isOlist ? "dataInicial" : "dataEmissaoInicial",
+      isOlist ? "dataFinal" : "dataEmissaoFinal",
+      isOlist
     );
     for (const item of items) {
       await this.upsertInvoiceFromApi(tenantId, item);
@@ -490,6 +530,7 @@ export class BlingSyncEngine {
     if (!id) return;
 
     const estoque = raw.estoque as Record<string, unknown> | undefined;
+    const precos = raw.precos as Record<string, unknown> | undefined;
     const saldo = Number(
       estoque?.saldoVirtualTotal ??
         estoque?.saldoFisicoTotal ??
@@ -497,13 +538,16 @@ export class BlingSyncEngine {
         raw.saldo ??
         0
     );
+    const preco = Number(
+      raw.preco ?? precos?.preco ?? precos?.precoPromocional ?? 0
+    );
 
     await this.store.upsertProduct({
       tenantId,
       id,
-      codigo: String(raw.codigo ?? ""),
+      codigo: String(raw.codigo ?? raw.sku ?? ""),
       nome: String(raw.nome ?? raw.descricao ?? ""),
-      preco: Number(raw.preco ?? 0),
+      preco: Number.isNaN(preco) ? 0 : preco,
       estoqueSaldo: Number.isNaN(saldo) ? 0 : saldo,
       situacao: String(raw.situacao ?? "A"),
       tipo: String(raw.tipo ?? "P"),
@@ -523,7 +567,7 @@ export class BlingSyncEngine {
       tenantId,
       id,
       nome: String(raw.nome ?? ""),
-      numeroDocumento: String(raw.numeroDocumento ?? ""),
+      numeroDocumento: String(raw.numeroDocumento ?? raw.cpfCnpj ?? ""),
       email: String(raw.email ?? ""),
       telefone: String(raw.telefone ?? raw.celular ?? ""),
       situacao: String(raw.situacao ?? "A"),
@@ -539,9 +583,14 @@ export class BlingSyncEngine {
     const id = Number(raw.id ?? 0);
     if (!id) return;
 
-    const contato = raw.contato as Record<string, unknown> | undefined;
-    const situacao = raw.situacao as Record<string, unknown> | undefined;
-    const transporte = raw.transporte as Record<string, unknown> | undefined;
+    const contato = (raw.contato ?? raw.cliente) as Record<string, unknown> | undefined;
+    const situacaoObj =
+      typeof raw.situacao === "object" && raw.situacao !== null
+        ? (raw.situacao as Record<string, unknown>)
+        : undefined;
+    const transporte = (raw.transporte ?? raw.transportador) as
+      | Record<string, unknown>
+      | undefined;
     const volumes = Array.isArray(transporte?.volumes)
       ? (transporte.volumes as Array<Record<string, unknown>>)
       : [];
@@ -554,17 +603,35 @@ export class BlingSyncEngine {
         ""
     );
 
+    const situacaoId = situacaoObj?.id
+      ? Number(situacaoObj.id)
+      : typeof raw.situacao === "number"
+        ? raw.situacao
+        : null;
+
+    const situacaoValor = String(
+      situacaoObj?.valor ??
+        situacaoObj?.nome ??
+        raw.situacaoValor ??
+        raw.situacaoDescricao ??
+        (typeof raw.situacao === "string" || typeof raw.situacao === "number"
+          ? String(raw.situacao)
+          : "")
+    );
+
+    const total = Number(raw.total ?? raw.valor ?? raw.totalProdutos ?? 0);
+
     await this.store.upsertOrder({
       tenantId,
       id,
-      numero: String(raw.numero ?? ""),
-      dataPedido: String(raw.data ?? raw.dataPedido ?? ""),
+      numero: String(raw.numero ?? raw.numeroPedido ?? ""),
+      dataPedido: String(raw.data ?? raw.dataPedido ?? raw.dataCriacao ?? ""),
       contatoId: contato?.id ? Number(contato.id) : null,
       contatoNome: String(contato?.nome ?? ""),
-      contatoDocumento: String(contato?.numeroDocumento ?? ""),
-      situacaoId: situacao?.id ? Number(situacao.id) : null,
-      situacaoValor: String(situacao?.valor ?? situacao?.nome ?? raw.situacaoValor ?? ""),
-      total: Number(raw.total ?? raw.totalProdutos ?? 0),
+      contatoDocumento: String(contato?.numeroDocumento ?? contato?.cpfCnpj ?? ""),
+      situacaoId,
+      situacaoValor,
+      total: Number.isNaN(total) ? 0 : total,
       codigoRastreamento: tracking,
       nfeChave: String(notaFiscal?.chaveAcesso ?? ""),
       nfeNumero: String(notaFiscal?.numero ?? ""),
@@ -588,7 +655,13 @@ export class BlingSyncEngine {
       serie: String(raw.serie ?? "1"),
       chaveAcesso: String(raw.chaveAcesso ?? ""),
       situacao: String(raw.situacao ?? ""),
-      pedidoId: pedido?.id ? Number(pedido.id) : raw.pedidoId ? Number(raw.pedidoId) : null,
+      pedidoId: pedido?.id
+        ? Number(pedido.id)
+        : raw.pedidoId
+          ? Number(raw.pedidoId)
+          : raw.idPedido
+            ? Number(raw.idPedido)
+            : null,
       valorNota: Number(raw.valorNota ?? raw.valor ?? 0),
       dataEmissao: String(raw.dataEmissao ?? ""),
       linkDanfe: String(raw.linkDanfe ?? ""),

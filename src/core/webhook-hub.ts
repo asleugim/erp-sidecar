@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
-import { verifyBlingWebhookSignature } from "../storage/crypto.js";
+import { olistWebhookEventToPrefixes } from "../providers/olist-v3.js";
+import { timingSafeStringEqual, verifyBlingWebhookSignature } from "../storage/crypto.js";
 import type { StorageAdapter, WebhookDlqRecord } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 import { sleep } from "./rate-limiter.js";
@@ -249,6 +250,164 @@ export class WebhookHub {
     };
   }
 
+  /**
+   * Ingests Olist ERP (formerly Tiny ERP) webhooks (`POST /_sidecar/webhooks/olist`).
+   * Per api-docs.erp.olist.com/documentacao/webhooks/webhooks:
+   * - Olist expects HTTP 200 acknowledgement (retries up to 10 times with +5 min progressive backoff)
+   * - Supports optional shared-secret verification via `OLIST_WEBHOOK_TOKEN` (`X-Olist-Webhook-Token` or `?token=`)
+   * - Normalizes Olist event types (`venda`, `pedido_enviado`, `estoque`, `nota_fiscal`) for cache invalidation & sync
+   */
+  async ingestOlist(params: {
+    tenantId?: string;
+    explicitTenantHeader?: boolean;
+    rawBody: string;
+    tokenHeaderOrQuery?: string;
+    awaitFanout?: boolean;
+  }): Promise<WebhookProcessResult> {
+    this.metrics.inc("webhooksReceived");
+
+    if (this.config.olistWebhookToken) {
+      const provided = params.tokenHeaderOrQuery ?? "";
+      if (!provided || !timingSafeStringEqual(provided, this.config.olistWebhookToken)) {
+        this.metrics.inc("webhooksRejectedSignature");
+        throw new WebhookSignatureError(
+          "Invalid or missing OLIST_WEBHOOK_TOKEN (use X-Olist-Webhook-Token header or ?token=)."
+        );
+      }
+    }
+
+    let rawObj: Record<string, unknown>;
+    try {
+      rawObj = JSON.parse(params.rawBody) as Record<string, unknown>;
+    } catch {
+      throw new Error("Olist webhook body is not valid JSON.");
+    }
+
+    const rawEvent = String(rawObj.tipo ?? rawObj.evento ?? rawObj.event ?? "olist.event");
+    const companyId = String(rawObj.cnpj ?? rawObj.idEmpresa ?? rawObj.companyId ?? "");
+    const eventData = (rawObj.dados ?? rawObj.data ?? rawObj) as Record<string, unknown>;
+
+    let resolvedTenantId = params.tenantId ?? "default";
+    if (!params.explicitTenantHeader && companyId) {
+      const mapped = await this.store.getTenantByCompanyId(companyId);
+      if (mapped) resolvedTenantId = mapped;
+    }
+
+    const eventId =
+      typeof rawObj.eventId === "string" && rawObj.eventId.trim().length > 0
+        ? rawObj.eventId
+        : `olist-${crypto.createHash("sha256").update(params.rawBody).digest("hex").slice(0, 32)}`;
+
+    const isNew = await this.store.recordWebhookEventIfNew({
+      eventId,
+      tenantId: resolvedTenantId,
+      event: rawEvent,
+      companyId,
+      payloadJson: params.rawBody,
+      receivedAt: Date.now(),
+    });
+
+    const shouldRunAsync =
+      params.awaitFanout !== undefined
+        ? !params.awaitFanout
+        : this.config.webhookAsyncFanout;
+
+    if (!isNew) {
+      this.metrics.inc("webhooksDeduplicated");
+      return {
+        accepted: true,
+        deduplicated: true,
+        asyncFanout: shouldRunAsync,
+        resolvedTenantId,
+        eventId,
+        event: rawEvent,
+        cacheInvalidatedEntries: 0,
+        fanoutResults: [],
+      };
+    }
+
+    let invalidated = 0;
+    for (const prefix of olistWebhookEventToPrefixes(rawEvent)) {
+      invalidated += this.cache.invalidateByResource(resolvedTenantId, prefix);
+    }
+
+    const normalizedEvent = normalizeOlistEventForSync(rawEvent);
+    for (const handler of this.syncHandlers) {
+      await handler(resolvedTenantId, {
+        eventId,
+        event: normalizedEvent,
+        companyId,
+        data: eventData,
+      });
+    }
+
+    const executeFanout = async (): Promise<WebhookProcessResult["fanoutResults"]> => {
+      const results: WebhookProcessResult["fanoutResults"] = [];
+      for (const targetUrl of this.config.webhookFanoutTargets) {
+        const delivery = await this.deliverWithRetry(targetUrl, params.rawBody, "", {
+          tenantId: resolvedTenantId,
+          eventId,
+          event: rawEvent,
+        });
+        if (delivery.ok) {
+          this.metrics.inc("webhooksFanoutSucceeded");
+          results.push({ targetUrl, ok: true, attempts: delivery.attempts });
+        } else {
+          this.metrics.inc("webhooksFanoutFailed");
+          const now = Date.now();
+          const dlqId = await this.store.insertWebhookDlq({
+            eventId,
+            tenantId: resolvedTenantId,
+            targetUrl,
+            payloadJson: params.rawBody,
+            signature: "",
+            attempts: delivery.attempts,
+            lastError: delivery.error ?? "Unknown delivery error",
+            status: "failed",
+            createdAt: now,
+            updatedAt: now,
+          });
+          results.push({
+            targetUrl,
+            ok: false,
+            attempts: delivery.attempts,
+            error: delivery.error,
+            dlqId,
+          });
+        }
+      }
+      return results;
+    };
+
+    if (shouldRunAsync && this.config.webhookFanoutTargets.length > 0) {
+      const bgTask = executeFanout().then(() => undefined);
+      this.pendingFanouts.add(bgTask);
+      void bgTask.finally(() => this.pendingFanouts.delete(bgTask));
+      return {
+        accepted: true,
+        deduplicated: false,
+        asyncFanout: true,
+        resolvedTenantId,
+        eventId,
+        event: rawEvent,
+        cacheInvalidatedEntries: invalidated,
+        fanoutResults: [],
+      };
+    }
+
+    const fanoutResults = await executeFanout();
+    return {
+      accepted: true,
+      deduplicated: false,
+      asyncFanout: false,
+      resolvedTenantId,
+      eventId,
+      event: rawEvent,
+      cacheInvalidatedEntries: invalidated,
+      fanoutResults,
+    };
+  }
+
   async replayDlqEntry(id: number): Promise<{ ok: boolean; entry: WebhookDlqRecord; error?: string }> {
     const entry = await this.store.getWebhookDlqById(id);
     if (!entry) {
@@ -346,4 +505,17 @@ export class WebhookSignatureError extends Error {
     super(message);
     this.name = "WebhookSignatureError";
   }
+}
+
+function normalizeOlistEventForSync(rawEvent: string): string {
+  const lower = rawEvent.toLowerCase();
+  if (lower.includes("estoque") || lower.includes("stock")) return "stock.updated";
+  if (lower.includes("venda") || lower.includes("pedido") || lower.includes("order")) {
+    return "order.updated";
+  }
+  if (lower.includes("nota") || lower.includes("invoice") || lower.includes("nfe")) {
+    return "invoice.updated";
+  }
+  if (lower.includes("produto") || lower.includes("product")) return "product.updated";
+  return rawEvent;
 }

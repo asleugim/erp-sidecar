@@ -23,6 +23,14 @@ import { AssistService } from "./modules/assist-service.js";
 import { renderDashboardHtml } from "./modules/dashboard-ui.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { SidecarMcpServer } from "./modules/mcp-server.js";
+import { OlistSandboxServer } from "./modules/olist-sandbox-server.js";
+import {
+  RtcBridgeService,
+  RtcServiceUnavailableError,
+  type RtcFetcher,
+  type RtcSimulateInput,
+  type RtcUnifiedBaseInput,
+} from "./modules/rtc-bridge.js";
 import { BlingSandboxServer } from "./modules/sandbox-server.js";
 import {
   BlingSyncEngine,
@@ -46,8 +54,10 @@ export interface SidecarRuntime {
   webhookHub: WebhookHub;
   syncEngine: BlingSyncEngine;
   assist: AssistService;
+  rtc: RtcBridgeService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
+  olistSandbox: OlistSandboxServer | null;
   init(): Promise<void>;
   close(): Promise<void>;
 }
@@ -56,6 +66,7 @@ export interface CreateSidecarOptions {
   store?: StorageAdapter;
   transport?: UpstreamTransport;
   fanoutFetcher?: FanoutFetcher;
+  rtcFetcher?: RtcFetcher;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
@@ -63,6 +74,7 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/ui",
   "/_sidecar/oauth/callback",
   "/_sidecar/webhooks/bling",
+  "/_sidecar/webhooks/olist",
 ]);
 
 function createDefaultStore(config: SidecarConfig): StorageAdapter {
@@ -103,17 +115,27 @@ export function createSidecarApp(
   );
 
   let sandbox: BlingSandboxServer | null = null;
+  let olistSandbox: OlistSandboxServer | null = null;
   let transport: UpstreamTransport;
 
   if (options.transport) {
     transport = options.transport;
   } else if (config.gatewayMode === "sandbox") {
-    sandbox = new BlingSandboxServer({
-      clientId: config.blingClientId,
-      clientSecret: config.blingClientSecret,
-      rateLimitRps: config.sandboxRateLimitRps,
-    });
-    transport = sandbox;
+    if (config.erpProvider === "olist-v3") {
+      olistSandbox = new OlistSandboxServer({
+        clientId: config.blingClientId,
+        clientSecret: config.blingClientSecret,
+        rateLimitPerMinute: Math.max(60, Math.round(config.sandboxRateLimitRps * 60)),
+      });
+      transport = olistSandbox;
+    } else {
+      sandbox = new BlingSandboxServer({
+        clientId: config.blingClientId,
+        clientSecret: config.blingClientSecret,
+        rateLimitRps: config.sandboxRateLimitRps,
+      });
+      transport = sandbox;
+    }
   } else {
     transport = new LiveUpstreamTransport(config.blingUpstreamBaseUrl);
   }
@@ -135,8 +157,14 @@ export function createSidecarApp(
     metrics,
     options.fanoutFetcher
   );
-  const syncEngine = new BlingSyncEngine(proxy, store, metrics);
+  const syncEngine = new BlingSyncEngine(
+    proxy,
+    store,
+    metrics,
+    config.erpProvider
+  );
   const assist = new AssistService(store);
+  const rtc = new RtcBridgeService(config, store, options.rtcFetcher);
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -146,6 +174,7 @@ export function createSidecarApp(
     proxy,
     syncEngine,
     assist,
+    rtc,
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror!
@@ -189,21 +218,26 @@ export function createSidecarApp(
     c.json({
       service: "erp-sidecar",
       version: "0.1.0",
+      provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Optional Tax Reform RTC integration consumes official MIT APIs by Receita Federal do Brasil. No affiliation or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
-        proxy: "/v3/* (or /Api/v3/*)",
+        proxy: "/v3/* (or /Api/v3/* and /public-api/v3/*)",
         mcpHttp: "/_sidecar/mcp",
         health: "/_sidecar/health",
         metrics: "/_sidecar/metrics",
         oauthAuthorize: "/_sidecar/oauth/authorize",
-        webhooks: "/_sidecar/webhooks/bling",
+        webhooksBling: "/_sidecar/webhooks/bling",
+        webhooksOlist: "/_sidecar/webhooks/olist",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
         assist: "/_sidecar/assist/order-status",
+        rtcStatus: "/_sidecar/rtc/status",
+        rtcAuditCatalog: "/_sidecar/rtc/audit-catalog",
+        rtcSimulate: "/_sidecar/rtc/simulate",
       },
     })
   );
@@ -211,6 +245,7 @@ export function createSidecarApp(
   // --- Lightweight Web Dashboard UI ---
   app.get("/_sidecar/ui", (c) => {
     const html = renderDashboardHtml({
+      provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
       requiresAdminKey: Boolean(config.adminKey),
@@ -418,6 +453,38 @@ export function createSidecarApp(
     }
   });
 
+  app.post("/_sidecar/webhooks/olist", async (c) => {
+    const explicitTenantHeader = Boolean(
+      c.req.header("x-tenant-id") || c.req.query("tenant")
+    );
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    const token = c.req.header("x-olist-webhook-token") ?? c.req.query("token");
+    const awaitFanout =
+      c.req.query("sync") === "true"
+        ? true
+        : c.req.query("sync") === "false"
+          ? false
+          : undefined;
+
+    try {
+      const result = await webhookHub.ingestOlist({
+        tenantId,
+        explicitTenantHeader,
+        rawBody,
+        tokenHeaderOrQuery: token,
+        awaitFanout,
+      });
+      // Olist docs explicitly require HTTP 200 to stop the 10-retry (+5m backoff) loop
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof WebhookSignatureError) {
+        return c.json({ error: "invalid_webhook_token", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_webhook", message: errorMessage(err) }, 400);
+    }
+  });
+
   app.get("/_sidecar/webhooks/events", async (c) => {
     const limit = Number(c.req.query("limit") ?? 50);
     return c.json({ events: await store.listRecentWebhooks(Math.min(limit, 200)) });
@@ -547,6 +614,93 @@ export function createSidecarApp(
     return c.json({ count: products.length, products });
   });
 
+  // --- Receita Federal RTC Bridge (Reforma Tributaria do Consumo - LC 214/2025) ---
+  app.get("/_sidecar/rtc/status", (c) => c.json(rtc.getStatus()));
+
+  app.get("/_sidecar/rtc/audit-catalog", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const date = c.req.query("date");
+    const report = await rtc.auditCatalog(tenantId, date);
+    return c.json(report);
+  });
+
+  app.post("/_sidecar/rtc/simulate", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as RtcSimulateInput;
+    try {
+      const report = await rtc.simulateTax({ ...body, tenantId });
+      return c.json(report, 200);
+    } catch (err) {
+      return c.json({ error: "rtc_simulate_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/rtc/base-unificada", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<RtcUnifiedBaseInput>;
+    if (
+      typeof body.anoFatoGerador !== "number" ||
+      typeof body.vProd !== "number" ||
+      (body.tipoDocumento !== 55 && body.tipoDocumento !== 65)
+    ) {
+      return c.json(
+        {
+          error: "invalid_base_unificada_input",
+          message: "Required fields: anoFatoGerador (number), tipoDocumento (55|65), natureza ('bem'|'servico'), vProd (number).",
+        },
+        400
+      );
+    }
+    try {
+      const report = await rtc.calculateUnifiedBase({
+        ...(body as RtcUnifiedBaseInput),
+        natureza: body.natureza === "servico" ? "servico" : "bem",
+      });
+      return c.json(report, 200);
+    } catch (err) {
+      return c.json({ error: "rtc_base_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/rtc/validate-xml", async (c) => {
+    const xml = await c.req.text();
+    if (!xml.trim()) {
+      return c.json({ error: "Missing XML payload in request body." }, 400);
+    }
+    const tipo = c.req.query("tipo") ?? "nfe";
+    const subtipo = c.req.query("subtipo") === "nota" ? "nota" : "grupo";
+    try {
+      const result = await rtc.validateXml(xml, tipo, subtipo);
+      return c.json(result, result.valid ? 200 : 422);
+    } catch (err) {
+      if (err instanceof RtcServiceUnavailableError) {
+        return c.json({ error: "rtc_not_configured", message: err.message }, 503);
+      }
+      return c.json({ error: "rtc_xml_error", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/rtc/danfse", async (c) => {
+    const xml = await c.req.text();
+    if (!xml.trim()) {
+      return c.json({ error: "Missing NFS-e XML payload in request body." }, 400);
+    }
+    try {
+      const pdfBytes = await rtc.generateDanfsePdf(xml);
+      return new Response(Buffer.from(pdfBytes), {
+        status: 200,
+        headers: {
+          "content-type": "application/pdf",
+          "content-disposition": 'inline; filename="danfse.pdf"',
+        },
+      });
+    } catch (err) {
+      if (err instanceof RtcServiceUnavailableError) {
+        return c.json({ error: "rtc_not_configured", message: err.message }, 503);
+      }
+      return c.json({ error: "rtc_danfse_error", message: errorMessage(err) }, 502);
+    }
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -595,11 +749,12 @@ export function createSidecarApp(
     });
   });
 
-  // --- Transparent Bling v3 Reverse Proxy (/v3/* and /Api/v3/*) ---
+  // --- Transparent ERP v3 Reverse Proxy (/v3/*, /Api/v3/* and /public-api/v3/*) ---
   const handleProxy = async (c: Context) => {
     const tenantId = resolveTenantId(c);
     const url = new URL(c.req.url);
-    const strippedPath = url.pathname.replace(/^\/(?:Api\/)?v3/i, "") || "/";
+    const strippedPath =
+      url.pathname.replace(/^\/(?:Api\/|public-api\/)?v3/i, "") || "/";
     const pathWithQuery = `${strippedPath}${url.search}`;
 
     const rawHeaders: Record<string, string> = {};
@@ -661,6 +816,7 @@ export function createSidecarApp(
 
   app.all("/v3/*", handleProxy);
   app.all("/Api/v3/*", handleProxy);
+  app.all("/public-api/v3/*", handleProxy);
 
   return {
     app,
@@ -674,8 +830,10 @@ export function createSidecarApp(
     webhookHub,
     syncEngine,
     assist,
+    rtc,
     mcp,
     sandbox,
+    olistSandbox,
     async init() {
       await store.init();
     },

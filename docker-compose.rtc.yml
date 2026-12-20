@@ -1,0 +1,49 @@
+# =============================================================================
+# Optional Docker Compose: ERP Sidecar + Receita Federal RTC Calculators (MIT)
+# =============================================================================
+# Connects ERP Sidecar to the official open-source Brazilian Tax Reform
+# (Reforma Tributaria do Consumo - LC 214/2025) microservices published by
+# Receita Federal do Brasil:
+#   - https://github.com/ReceitaFederal/calculadora-rtc-regime-regular (MIT)
+#   - https://github.com/ReceitaFederal/calculadora-rtc-simples-nacional (MIT)
+#   - https://github.com/ReceitaFederal/calculadora-rtc-gerador-danfse (MIT)
+#
+# Usage:
+#   1. Clone the Receita Federal repos next to this directory (or point `build:`
+#      paths below to your local checkouts / internal Docker images).
+#   2. Run: docker compose -f docker-compose.yml -f docker-compose.rtc.yml up -d
+# =============================================================================
+
+services:
+  erp-sidecar:
+    environment:
+      RTC_REGULAR_URL: "http://rtc-regime-regular:8080/api/calculadora"
+      RTC_SIMPLES_URL: "http://rtc-simples-nacional:8082/api"
+      RTC_DANFSE_URL: "http://rtc-danfse:8083"
+    depends_on:
+      - rtc-regime-regular
+      - rtc-simples-nacional
+      - rtc-danfse
+
+  # Build from https://github.com/ReceitaFederal/calculadora-rtc-regime-regular (Java 25, profile offline)
+  rtc-regime-regular:
+    image: ${RTC_REGULAR_IMAGE:-receitafederal/calculadora-rtc-regime-regular:local}
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+
+  # Build from https://github.com/ReceitaFederal/calculadora-rtc-simples-nacional (Java 25, profile offline)
+  rtc-simples-nacional:
+    image: ${RTC_SIMPLES_IMAGE:-receitafederal/calculadora-rtc-simples-nacional:local}
+    restart: unless-stopped
+    ports:
+      - "8082:8082"
+
+  # Build from https://github.com/ReceitaFederal/calculadora-rtc-gerador-danfse (Go)
+  rtc-danfse:
+    image: ${RTC_DANFSE_IMAGE:-receitafederal/calculadora-rtc-gerador-danfse:local}
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: "8083"
+    ports:
+      - "8083:8083"

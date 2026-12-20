@@ -2,21 +2,26 @@
 
 ## Português (PT-BR)
 
-O **ERP Sidecar** é um projeto **independente, gratuito, open source (licença MIT) e NÃO OFICIAL**, desenvolvido pela comunidade para interoperabilidade técnica com a API v3 pública do sistema Bling.
+O **ERP Sidecar** é um projeto **independente, gratuito, open source (licença MIT) e NÃO OFICIAL**, desenvolvido pela comunidade para interoperabilidade técnica com APIs públicas de ERPs e calculadoras fiscais abertas.
 
-- **Propriedade da Marca:** A marca **Bling** (ERP / sistema de gestão — [https://www.bling.com.br/](https://www.bling.com.br/)) pertence à **LWSA S/A** ([consulta pública empresarial](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)), pessoa jurídica inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
-- **Ausência de Direitos sobre a Marca:** O autor e os contribuidores deste repositório **não detêm quaisquer direitos de propriedade intelectual, licença comercial ou exclusividade** sobre a marca "Bling", seus logotipos, nomes comerciais ou identidade visual.
-- **Ausência de Vínculo:** Este projeto **não é desenvolvido, mantido, patrocinado, homologado ou endossado** pelo Bling ou pela LWSA S/A.
-- **Uso Nominativo:** Todas as menções ao nome "Bling" neste repositório, código-fonte, documentação e exemplos têm caráter exclusivamente **nominativo e descritivo**, com o único objetivo de indicar compatibilidade técnica com a API pública oficial documentada em [https://developer.bling.com.br/](https://developer.bling.com.br/).
-- **Responsabilidade de Uso:** Os usuários são integralmente responsáveis pelo cumprimento dos Termos de Uso, Políticas da API, limites de requisição e requisitos de homologação da LWSA S/A / Bling ao operar este software com contas reais.
+### Marcas e Entidades de Terceiros
+- **Bling (ERP / sistema de gestão):** A marca **[Bling](https://www.bling.com.br/)** pertence à **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, pessoa jurídica inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
+- **Olist ERP (antigo Tiny ERP):** A marca **[Olist ERP](https://erp.olist.com/)** (anteriormente Tiny ERP) pertence à **Olist Serviços Digitais LTDA**, pessoa jurídica inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
+- **Receita Federal do Brasil (Reforma Tributária / RTC):** A integração opcional com as calculadoras da Reforma Tributária do Consumo consome via HTTP os projetos open source oficiais publicados sob licença MIT em [github.com/ReceitaFederal](https://github.com/ReceitaFederal) (Portaria Cotec nº 342/2026).
+
+### Declarações
+- **Ausência de Direitos sobre Marcas:** O autor e os contribuidores deste repositório **não detêm quaisquer direitos de propriedade intelectual, licença comercial ou exclusividade** sobre as marcas "Bling", "Olist", "Tiny", seus logotipos, nomes comerciais ou identidade visual.
+- **Ausência de Vínculo:** Este projeto **não é desenvolvido, mantido, patrocinado, homologado ou endossado** pela LWSA S/A, pela Olist Serviços Digitais LTDA ou pela Receita Federal do Brasil.
+- **Uso Nominativo:** Todas as menções a "Bling", "Olist" / "Tiny" e "Receita Federal" têm caráter exclusivamente **nominativo e descritivo**, com o único objetivo de indicar compatibilidade técnica com as APIs públicas oficiais ([developer.bling.com.br](https://developer.bling.com.br/), [api-docs.erp.olist.com](https://api-docs.erp.olist.com/) e [github.com/ReceitaFederal](https://github.com/ReceitaFederal)).
+- **Aviso Fiscal / Contábil:** Simulações tributárias em modo sandbox são meramente educativas/de teste e **não substituem** validação na calculadora oficial da Receita Federal nem orientação de contador ou consultor tributário habilitado.
 
 ---
 
 ## English (EN)
 
-**ERP Sidecar** is an **independent, community-driven, unofficial open-source project (MIT License)** built for technical interoperability with the public Bling ERP API v3.
+**ERP Sidecar** is an **independent, community-driven, unofficial open-source project (MIT License)** built for technical interoperability with public Brazilian ERP APIs and open-source tax calculators.
 
-- **Trademark Ownership:** **Bling** (ERP / business management system — [https://www.bling.com.br/](https://www.bling.com.br/)) is a trademark and product owned by **LWSA S/A** ([company profile](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)), registered in Brazil under **CNPJ 02.351.877/0011-24**.
-- **No Trademark Rights Claimed:** The author and contributors of this repository **do not own or claim any rights** over the "Bling" trademark, logos, or trade dress.
-- **No Affiliation:** This project is **not affiliated with, endorsed by, sponsored by, or officially connected to** Bling or LWSA S/A.
-- **Nominative Fair Use:** Any references to "Bling" in this codebase, documentation, or integration templates are strictly nominative and descriptive to indicate compatibility with the public API documented at [https://developer.bling.com.br/](https://developer.bling.com.br/).
+- **Bling ERP:** **Bling** ([bling.com.br](https://www.bling.com.br/)) is a trademark owned by **LWSA S/A** (Brazil **CNPJ 02.351.877/0011-24**).
+- **Olist ERP (formerly Tiny ERP):** **Olist ERP / Tiny** ([erp.olist.com](https://erp.olist.com/)) is a trademark owned by **Olist Serviços Digitais LTDA** (Brazil **CNPJ 18.552.346/0001-68**).
+- **Receita Federal do Brasil (RTC):** Optional Brazilian Tax Reform (LC 214/2025) integration connects over HTTP to the MIT-licensed open-source services published at [github.com/ReceitaFederal](https://github.com/ReceitaFederal).
+- **No Affiliation or Trademark Rights Claimed:** The author and contributors **do not own or claim any rights** over third-party trademarks and are **not affiliated with, endorsed by, or sponsored by** LWSA S/A, Olist Serviços Digitais LTDA, or Receita Federal do Brasil. All references are strictly nominative for technical interoperability.

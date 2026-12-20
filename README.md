@@ -1,12 +1,16 @@
 # ERP Sidecar
 
-**Proxy Inteligente, Lock de OAuth 2.0, Rate Limiter, Webhook Fan-Out, Sync SQL/BI e Sandbox Local para a API v3 do Bling ERP — tudo em um único serviço open source (MIT).**
+**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0, Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
 
 > ### Aviso Legal e de Marca / Legal & Trademark Notice
 >
 > Este é um projeto **independente, open source (licença MIT) e NÃO OFICIAL**.
 >
-> A marca **[Bling](https://www.bling.com.br/)** (ERP / sistema de gestão) é de propriedade da **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, inscrita no **CNPJ sob o nº 02.351.877/0011-24**. O autor e os contribuidores deste repositório **não detêm quaisquer direitos sobre a marca Bling** e não possuem vínculo, afiliação, patrocínio ou endosso da LWSA S/A. Todas as referências ao nome "Bling" têm caráter exclusivamente nominativo para indicar compatibilidade técnica com a API pública oficial documentada em [developer.bling.com.br](https://developer.bling.com.br/). Leia o aviso completo em [NOTICE.md](./NOTICE.md).
+> - A marca **[Bling](https://www.bling.com.br/)** (ERP / sistema de gestão) é de propriedade da **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
+> - A marca **[Olist ERP](https://erp.olist.com/)** (antigo Tiny ERP) é de propriedade da **Olist Serviços Digitais LTDA**, inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
+> - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
+>
+> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
 
 ---
 
@@ -61,8 +65,11 @@ git clone https://github.com/asleugim/erp-sidecar.git
 cd erp-sidecar
 npm install
 
-# Sobe o gateway + sandbox local + sync + BI prontos para testar!
+# Sobe com Bling ERP v3 Sandbox (padrão)
 npm run dev:sandbox
+
+# Ou sobe com Olist ERP v3 (antigo Tiny ERP) Sandbox!
+npm run dev:olist
 ```
 
 Com o servidor rodando em `http://localhost:8080`, teste agora mesmo:
@@ -127,7 +134,14 @@ npm run homologate
 | `/_sidecar/oauth/authorize` | `GET` | Inicia fluxo OAuth 2.0 Authorization Code |
 | `/_sidecar/oauth/callback` | `GET` | Recebe `code`, troca por tokens via Basic Auth e persiste com segurança |
 | `/_sidecar/oauth/status` | `GET` | Estado atual do token por tenant (sem expor segredos) |
-| `/_sidecar/webhooks/bling` | `POST` | Receptor oficial com validação `X-Bling-Signature-256`, dedup, invalidação de cache, sync e fan-out |
+| `/_sidecar/webhooks/bling` | `POST` | Receptor oficial Bling (`X-Bling-Signature-256`, ACK `<20ms`, dedup, sync, fan-out e DLQ) |
+| `/_sidecar/webhooks/olist` | `POST` | Receptor Olist ERP / Tiny (ACK HTTP `200`, token opcional `OLIST_WEBHOOK_TOKEN`, sync e fan-out) |
+| `/_sidecar/rtc/status` | `GET` | Status da ponte opcional com as calculadoras da Receita Federal (RTC) |
+| `/_sidecar/rtc/audit-catalog` | `GET` | Auditoria fiscal de NCM do catálogo espelhado (0 chamadas na API do ERP) |
+| `/_sidecar/rtc/simulate` | `POST` | Simulação CBS/IBS/IS (Regime Regular ou Simples Nacional) por pedido ou itens |
+| `/_sidecar/rtc/base-unificada` | `POST` | Base de cálculo unificada NF-e (55) / NFC-e (65) com regras de vigência 2026/2027 |
+| `/_sidecar/rtc/validate-xml` | `POST` | Validação de XML contra XSD oficial da RFB (requer `RTC_REGULAR_URL`) |
+| `/_sidecar/rtc/danfse` | `POST` | Geração de PDF DANFSe via serviço Go oficial da RFB (requer `RTC_DANFSE_URL`) |
 | `/_sidecar/webhooks/dlq` | `GET` | Lista entregas de fan-out que falharam (Dead-Letter Queue) |
 | `/_sidecar/webhooks/dlq/:id/replay` | `POST` | Reenvia um evento específico da DLQ |
 | `/_sidecar/sync/run` | `POST` | Dispara sincronização incremental para o espelho SQL local |
@@ -187,6 +201,38 @@ DATABASE_URL=postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabase
 - Compatível com **Supabase Transaction Pooler (Supavisor porta 6543)** e detecção automática de SSL.
 - Cria automaticamente tabelas (`TIMESTAMPTZ`, `NUMERIC(14,2)`, `JSONB`, índices parciais) e views BI (`vw_sales_daily`, `vw_low_stock_products`, `vw_order_fulfillment`) no startup.
 - Para aplicar também hardening de **Row-Level Security (RLS)** no Supabase, rode [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql).
+
+---
+
+## Multi-ERP: Bling v3 e Olist ERP v3 (antigo Tiny)
+
+Troque de ERP com uma única variável de ambiente (`ERP_PROVIDER`) ou flag `--provider`:
+
+```bash
+# Bling ERP API v3 (padrão)
+ERP_PROVIDER=bling-v3 npm run dev:sandbox
+
+# Olist ERP API v3 / antigo Tiny (Keycloak OAuth2 4h/24h, paginação limit/offset, X-RateLimit-*)
+ERP_PROVIDER=olist-v3 npm run dev:olist
+```
+
+No modo `olist-v3`, o proxy drop-in aceita `/v3/*` e `/public-api/v3/*`, gerencia automaticamente o OAuth2 via `accounts.tiny.com.br` (credenciais no form body + `scope=openid`), renova o `refresh_token` de 24h com *Single-Flight Lock* e normaliza os dados para as mesmas tabelas SQL/BI, Dashboard e MCP.
+
+---
+
+## Reforma Tributária (RTC — Receita Federal, Opcional)
+
+Conecte o `erp-sidecar` via HTTP (sem exigir Java 25 no processo principal) às calculadoras oficiais open source (MIT) da **[Receita Federal](https://github.com/ReceitaFederal)** usando [docker-compose.rtc.yml](./docker-compose.rtc.yml) ou configurando no `.env`:
+
+```env
+RTC_REGULAR_URL=http://localhost:8081/api/calculadora
+RTC_SIMPLES_URL=http://localhost:8082/api
+RTC_DANFSE_URL=http://localhost:8083
+```
+
+- **Auditoria de Catálogo (`GET /_sidecar/rtc/audit-catalog`):** valida NCM de todos os produtos sincronizados contra `/dados-abertos/ncm` (0 chamadas na API do ERP).
+- **Simulação IBS/CBS (`POST /_sidecar/rtc/simulate`):** monta o payload oficial da LC 214/2025 (respeitando `aliquotasNominais` obrigatório a partir de 2027 e proibido em 2026) para **Regime Regular** e **Simples Nacional**, inclusive direto a partir de um pedido já sincronizado (`orderNumber`).
+- **Base Unificada, Validação XML/XSD e DANFSe PDF** disponíveis via API, **Dashboard `/_sidecar/ui`** (aba *Reforma Tributária*) e **MCP** (`erp_rtc_audit_catalog`, `erp_rtc_simulate`, `erp_rtc_status`).
 
 ---
 

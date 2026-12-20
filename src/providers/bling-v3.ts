@@ -15,7 +15,24 @@ export const blingV3Preset: ErpProviderPreset = {
     "Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). No affiliation or trademark rights claimed.",
   upstreamBaseUrl: "https://api.bling.com.br/Api/v3",
   oauthAuthorizeUrl: "https://www.bling.com.br/Api/v3/oauth/authorize",
+  oauthTokenUrl: "https://api.bling.com.br/Api/v3/oauth/token",
   oauthTokenPath: "/oauth/token",
+  oauthClientAuthMethod: "basic",
+  oauthIncludeRedirectUri: false,
+  tokenLifetimes: {
+    accessTokenSec: 6 * 3600, // 6 hours
+    refreshTokenSec: 30 * 24 * 3600, // 30 days
+  },
+  paginationStyle: "page",
+  hasOneYearDateLimit: true,
+  endpoints: {
+    products: "/produtos",
+    orders: "/pedidos/vendas",
+    contacts: "/contatos",
+    invoices: "/nfe",
+    companyInfo: "/empresas/me/dados-basicos",
+    deposits: "/depositos",
+  },
   rateLimits: {
     officialRps: 3,
     recommendedSafeRps: 2.5,

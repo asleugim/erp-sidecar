@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
+import { blingV3Preset, olistV3Preset, type ErpProviderPreset } from "../providers/index.js";
 import type { StorageAdapter, StoredOAuthToken } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 import type { TenantRateLimiter } from "./rate-limiter.js";
@@ -23,22 +24,24 @@ interface TokenApiResponse {
   access_token: string;
   refresh_token: string;
   expires_in?: number;
+  refresh_expires_in?: number;
   token_type?: string;
   scope?: string;
 }
 
 const PROACTIVE_REFRESH_MARGIN_MS = 5 * 60 * 1000; // 5 minutes before expiration
-const DEFAULT_ACCESS_TTL_SEC = 6 * 3600; // 6 hours
-const DEFAULT_REFRESH_TTL_MS = 30 * 24 * 3600 * 1000; // 30 days
 
 /**
- * Centralized OAuth 2.0 token manager for Bling API v3.
+ * Centralized OAuth 2.0 token manager supporting both:
+ * - Bling ERP API v3 (HTTP Basic Auth, 6h access / 30d refresh)
+ * - Olist ERP API v3 / Tiny (Keycloak form-body client_id+client_secret, 4h access / 1d refresh)
  *
  * Eliminates the classic rotating refresh_token race condition (`invalid_grant`)
- * via an in-process single-flight lock per tenant + OAuth rate guard (<20/min).
+ * via an in-process single-flight lock per tenant + OAuth rate guard.
  */
 export class OAuthManager {
   private readonly inFlightRefreshes = new Map<string, Promise<StoredOAuthToken>>();
+  private readonly preset: ErpProviderPreset;
 
   constructor(
     private readonly config: SidecarConfig,
@@ -46,7 +49,10 @@ export class OAuthManager {
     private readonly rateLimiter: TenantRateLimiter,
     private readonly metrics: MetricsRegistry,
     private readonly transport: UpstreamTransport
-  ) {}
+  ) {
+    this.preset =
+      config.erpProvider === "olist-v3" ? olistV3Preset : blingV3Preset;
+  }
 
   async buildAuthorizationUrl(tenantId = "default"): Promise<{ url: string; state: string }> {
     const state = crypto.randomBytes(24).toString("hex");
@@ -56,6 +62,13 @@ export class OAuthManager {
     url.searchParams.set("response_type", "code");
     url.searchParams.set("client_id", this.config.blingClientId);
     url.searchParams.set("state", state);
+
+    if (this.preset.oauthAuthorizeScope) {
+      url.searchParams.set("scope", this.preset.oauthAuthorizeScope);
+    }
+    if (this.preset.oauthIncludeRedirectUri) {
+      url.searchParams.set("redirect_uri", this.config.blingRedirectUri);
+    }
 
     return { url: url.toString(), state };
   }
@@ -82,6 +95,9 @@ export class OAuthManager {
       grant_type: "authorization_code",
       code,
     });
+    if (this.preset.oauthIncludeRedirectUri) {
+      form.set("redirect_uri", this.config.blingRedirectUri);
+    }
 
     const tokenPayload = await this.callTokenEndpoint(form);
     const stored = this.toStoredToken(tenantId, tokenPayload);
@@ -182,25 +198,55 @@ export class OAuthManager {
   }
 
   private async callTokenEndpoint(form: URLSearchParams): Promise<TokenApiResponse> {
-    const basicCredentials = Buffer.from(
-      `${this.config.blingClientId}:${this.config.blingClientSecret}`,
-      "utf8"
-    ).toString("base64");
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    };
 
-    const response = await this.transport.request({
-      method: "POST",
-      path: "/oauth/token",
-      headers: {
-        Authorization: `Basic ${basicCredentials}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: form.toString(),
-    });
+    if (this.preset.oauthClientAuthMethod === "basic") {
+      const basicCredentials = Buffer.from(
+        `${this.config.blingClientId}:${this.config.blingClientSecret}`,
+        "utf8"
+      ).toString("base64");
+      headers.Authorization = `Basic ${basicCredentials}`;
+    } else {
+      // Olist ERP / Keycloak passes client_id & client_secret in form body
+      form.set("client_id", this.config.blingClientId);
+      form.set("client_secret", this.config.blingClientSecret);
+    }
+
+    let response: UpstreamHttpResponse;
+    const isExternalIdpInLive =
+      this.config.gatewayMode === "live" &&
+      !this.config.oauthTokenUrl.startsWith(this.config.blingUpstreamBaseUrl);
+
+    if (isExternalIdpInLive) {
+      const res = await fetch(this.config.oauthTokenUrl, {
+        method: "POST",
+        headers,
+        body: form.toString(),
+      });
+      const outHeaders: Record<string, string> = {};
+      res.headers.forEach((v, k) => {
+        outHeaders[k.toLowerCase()] = v;
+      });
+      response = {
+        status: res.status,
+        headers: outHeaders,
+        body: await res.text(),
+      };
+    } else {
+      response = await this.transport.request({
+        method: "POST",
+        path: this.preset.oauthTokenPath,
+        headers,
+        body: form.toString(),
+      });
+    }
 
     if (response.status < 200 || response.status >= 300) {
       throw new Error(
-        `OAuth2 /oauth/token failed with HTTP ${response.status}: ${response.body.slice(0, 300)}`
+        `OAuth2 token endpoint failed with HTTP ${response.status}: ${response.body.slice(0, 300)}`
       );
     }
 
@@ -208,12 +254,12 @@ export class OAuthManager {
     try {
       parsed = JSON.parse(response.body) as TokenApiResponse;
     } catch {
-      throw new Error(`OAuth2 /oauth/token returned non-JSON body.`);
+      throw new Error(`OAuth2 token endpoint returned non-JSON body.`);
     }
 
     if (!parsed.access_token || !parsed.refresh_token) {
       throw new Error(
-        `OAuth2 /oauth/token response missing access_token or refresh_token.`
+        `OAuth2 token response missing access_token or refresh_token.`
       );
     }
 
@@ -225,16 +271,20 @@ export class OAuthManager {
     const expiresInSec =
       typeof data.expires_in === "number" && data.expires_in > 0
         ? data.expires_in
-        : DEFAULT_ACCESS_TTL_SEC;
+        : this.preset.tokenLifetimes.accessTokenSec;
+    const refreshExpiresInSec =
+      typeof data.refresh_expires_in === "number" && data.refresh_expires_in > 0
+        ? data.refresh_expires_in
+        : this.preset.tokenLifetimes.refreshTokenSec;
 
     return {
       tenantId,
       accessToken: data.access_token,
       refreshToken: data.refresh_token,
       tokenType: data.token_type ?? "Bearer",
-      scope: data.scope ?? "",
+      scope: data.scope ?? this.preset.oauthAuthorizeScope ?? "",
       expiresAt: now + expiresInSec * 1000,
-      refreshExpiresAt: now + DEFAULT_REFRESH_TTL_MS,
+      refreshExpiresAt: now + refreshExpiresInSec * 1000,
       updatedAt: now,
     };
   }

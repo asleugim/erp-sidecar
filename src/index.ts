@@ -50,6 +50,22 @@ export {
   type McpToolDefinition,
 } from "./modules/mcp-server.js";
 export {
+  OlistSandboxServer,
+  type OlistSandboxOptions,
+} from "./modules/olist-sandbox-server.js";
+export {
+  RtcBridgeService,
+  RtcServiceUnavailableError,
+  type RtcCatalogAuditItem,
+  type RtcCatalogAuditReport,
+  type RtcFetcher,
+  type RtcRegime,
+  type RtcSimulateInput,
+  type RtcSimulationItemInput,
+  type RtcStatusReport,
+  type RtcUnifiedBaseInput,
+} from "./modules/rtc-bridge.js";
+export {
   BlingSandboxServer,
   type BlingSandboxOptions,
 } from "./modules/sandbox-server.js";
@@ -65,6 +81,8 @@ export {
   blingV3Preset,
   getProviderPreset,
   listProviderPresets,
+  olistV3Preset,
+  olistWebhookEventToPrefixes,
   registerProviderPreset,
   type ErpProviderPreset,
 } from "./providers/index.js";
