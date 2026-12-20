@@ -1,0 +1,17 @@
+name: Feature / Provider Request
+description: Sugira uma nova funcionalidade, entidade de sync, view de BI ou novo adaptador de ERP
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Qual dor ou caso de uso isso resolve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solução proposta
+    validations:
+      required: true

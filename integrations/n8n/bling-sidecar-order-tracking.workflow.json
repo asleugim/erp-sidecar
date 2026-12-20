@@ -1,0 +1,73 @@
+{
+  "name": "ERP Sidecar — WhatsApp Pós-Venda & Status de Pedido (Unofficial Bling v3)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-order-lookup",
+        "responseMode": "lastNode"
+      },
+      "id": "webhook-trigger",
+      "name": "WhatsApp / Evolution Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ ($env.ERP_SIDECAR_URL || 'http://erp-sidecar:8080') + '/_sidecar/assist/order-status' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "numero",
+              "value": "={{ $json.body.numero || '' }}"
+            },
+            {
+              "name": "documento",
+              "value": "={{ $json.body.documento || '' }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Sidecar-Key",
+              "value": "={{ $env.SIDECAR_ADMIN_KEY || '' }}"
+            }
+          ]
+        }
+      },
+      "id": "sidecar-lookup",
+      "name": "Consultar ERP Sidecar (0 chamadas na API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const orders = $input.first().json.orders || [];\nif (orders.length === 0) {\n  return [{ json: { reply: 'Nao encontramos nenhum pedido com os dados informados. Verifique o numero ou CPF/CNPJ.' } }];\n}\nconst lines = orders.map(o => o.friendlySummaryPtBr);\nreturn [{ json: { reply: lines.join('\\n'), orders } }];"
+      },
+      "id": "format-reply",
+      "name": "Formatar Resposta Cliente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 300]
+    }
+  ],
+  "connections": {
+    "WhatsApp / Evolution Webhook": {
+      "main": [[{ "node": "Consultar ERP Sidecar (0 chamadas na API)", "type": "main", "index": 0 }]]
+    },
+    "Consultar ERP Sidecar (0 chamadas na API)": {
+      "main": [[{ "node": "Formatar Resposta Cliente", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "notice": "Unofficial community template by ERP Sidecar (MIT). Bling is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24)."
+  }
+}

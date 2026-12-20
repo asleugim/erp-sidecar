@@ -1,0 +1,82 @@
+{
+  "name": "erp-sidecar",
+  "version": "0.1.0",
+  "description": "Unofficial open-source smart proxy gateway, OAuth2 lock, rate limiter, webhook fan-out, SQL/BI sync engine, and local sandbox for Bling ERP API v3 (Bling is a trademark of LWSA S/A).",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YOUR_GITHUB_USERNAME/erp-sidecar.git"
+  },
+  "homepage": "https://github.com/YOUR_GITHUB_USERNAME/erp-sidecar#readme",
+  "bugs": {
+    "url": "https://github.com/YOUR_GITHUB_USERNAME/erp-sidecar/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "bling",
+    "bling-api",
+    "bling-v3",
+    "erp",
+    "gateway",
+    "sidecar",
+    "proxy",
+    "oauth2",
+    "rate-limiter",
+    "webhooks",
+    "sqlite",
+    "bi",
+    "n8n",
+    "sandbox",
+    "brazil"
+  ],
+  "bin": {
+    "erp-sidecar": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./providers": {
+      "types": "./dist/providers/index.d.ts",
+      "import": "./dist/providers/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "integrations",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/cli.ts start",
+    "dev:sandbox": "tsx watch src/cli.ts start --mode sandbox",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js start",
+    "start:sandbox": "node dist/cli.js start --mode sandbox",
+    "homologate": "tsx src/cli.ts homologate",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "hono": "^5.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.18",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

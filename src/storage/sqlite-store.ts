@@ -1,0 +1,848 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { decryptSecret, encryptSecret } from "./crypto.js";
+
+export interface StoredOAuthToken {
+  tenantId: string;
+  accessToken: string;
+  refreshToken: string;
+  tokenType: string;
+  scope: string;
+  expiresAt: number; // epoch ms
+  refreshExpiresAt: number; // epoch ms
+  updatedAt: number; // epoch ms
+}
+
+export interface WebhookEventRecord {
+  eventId: string;
+  tenantId: string;
+  event: string;
+  companyId: string;
+  payloadJson: string;
+  receivedAt: number;
+}
+
+export interface WebhookDlqRecord {
+  id: number;
+  eventId: string;
+  tenantId: string;
+  targetUrl: string;
+  payloadJson: string;
+  signature: string;
+  attempts: number;
+  lastError: string;
+  status: "failed" | "replayed";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SyncedProduct {
+  tenantId: string;
+  id: number;
+  codigo: string;
+  nome: string;
+  preco: number;
+  estoqueSaldo: number;
+  situacao: string;
+  tipo: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedContact {
+  tenantId: string;
+  id: number;
+  nome: string;
+  numeroDocumento: string;
+  email: string;
+  telefone: string;
+  situacao: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedOrder {
+  tenantId: string;
+  id: number;
+  numero: string;
+  dataPedido: string;
+  contatoId: number | null;
+  contatoNome: string;
+  contatoDocumento: string;
+  situacaoId: number | null;
+  situacaoValor: string;
+  total: number;
+  codigoRastreamento: string;
+  nfeChave: string;
+  nfeNumero: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedInvoice {
+  tenantId: string;
+  id: number;
+  numero: string;
+  serie: string;
+  chaveAcesso: string;
+  situacao: string;
+  pedidoId: number | null;
+  valorNota: number;
+  dataEmissao: string;
+  linkDanfe: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncRunRecord {
+  id: number;
+  tenantId: string;
+  resource: string;
+  status: string;
+  itemsSynced: number;
+  startedAt: number;
+  finishedAt: number | null;
+  errorMessage: string | null;
+}
+
+export class SqliteStore {
+  private readonly db: DatabaseSync;
+  private readonly encryptionKey?: string;
+
+  constructor(databasePath: string, encryptionKey?: string) {
+    this.encryptionKey = encryptionKey;
+
+    if (databasePath !== ":memory:") {
+      const dir = path.dirname(path.resolve(databasePath));
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    this.db = new DatabaseSync(databasePath);
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA synchronous = NORMAL;");
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS oauth_tokens (
+        tenant_id TEXT PRIMARY KEY,
+        access_token TEXT NOT NULL,
+        refresh_token TEXT NOT NULL,
+        token_type TEXT NOT NULL DEFAULT 'Bearer',
+        scope TEXT NOT NULL DEFAULT '',
+        expires_at INTEGER NOT NULL,
+        refresh_expires_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS oauth_states (
+        state TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS daily_quotas (
+        tenant_id TEXT NOT NULL,
+        date_key TEXT NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (tenant_id, date_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS webhook_events (
+        event_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        company_id TEXT NOT NULL DEFAULT '',
+        payload_json TEXT NOT NULL,
+        received_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS webhook_dlq (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        target_url TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        last_error TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'failed',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sync_products (
+        tenant_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        codigo TEXT NOT NULL DEFAULT '',
+        nome TEXT NOT NULL DEFAULT '',
+        preco REAL NOT NULL DEFAULT 0,
+        estoque_saldo REAL NOT NULL DEFAULT 0,
+        situacao TEXT NOT NULL DEFAULT 'A',
+        tipo TEXT NOT NULL DEFAULT 'P',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_products_codigo ON sync_products(tenant_id, codigo);
+      CREATE INDEX IF NOT EXISTS idx_sync_products_stock ON sync_products(tenant_id, estoque_saldo);
+
+      CREATE TABLE IF NOT EXISTS sync_contacts (
+        tenant_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        nome TEXT NOT NULL DEFAULT '',
+        numero_documento TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        telefone TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT 'A',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_contacts_doc ON sync_contacts(tenant_id, numero_documento);
+
+      CREATE TABLE IF NOT EXISTS sync_orders (
+        tenant_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        numero TEXT NOT NULL DEFAULT '',
+        data_pedido TEXT NOT NULL DEFAULT '',
+        contato_id INTEGER,
+        contato_nome TEXT NOT NULL DEFAULT '',
+        contato_documento TEXT NOT NULL DEFAULT '',
+        situacao_id INTEGER,
+        situacao_valor TEXT NOT NULL DEFAULT '',
+        total REAL NOT NULL DEFAULT 0,
+        codigo_rastreamento TEXT NOT NULL DEFAULT '',
+        nfe_chave TEXT NOT NULL DEFAULT '',
+        nfe_numero TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_orders_numero ON sync_orders(tenant_id, numero);
+      CREATE INDEX IF NOT EXISTS idx_sync_orders_doc ON sync_orders(tenant_id, contato_documento);
+      CREATE INDEX IF NOT EXISTS idx_sync_orders_date ON sync_orders(tenant_id, data_pedido);
+
+      CREATE TABLE IF NOT EXISTS sync_invoices (
+        tenant_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        numero TEXT NOT NULL DEFAULT '',
+        serie TEXT NOT NULL DEFAULT '',
+        chave_acesso TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT '',
+        pedido_id INTEGER,
+        valor_nota REAL NOT NULL DEFAULT 0,
+        data_emissao TEXT NOT NULL DEFAULT '',
+        link_danfe TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices(tenant_id, pedido_id);
+
+      CREATE TABLE IF NOT EXISTS sync_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        status TEXT NOT NULL,
+        items_synced INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        error_message TEXT
+      );
+
+      CREATE VIEW IF NOT EXISTS vw_sales_daily AS
+      SELECT
+        tenant_id,
+        substr(data_pedido, 1, 10) AS day,
+        COUNT(*) AS orders_count,
+        ROUND(SUM(total), 2) AS gross_revenue,
+        ROUND(AVG(total), 2) AS avg_ticket
+      FROM sync_orders
+      WHERE data_pedido != ''
+      GROUP BY tenant_id, substr(data_pedido, 1, 10)
+      ORDER BY day DESC;
+
+      CREATE VIEW IF NOT EXISTS vw_low_stock_products AS
+      SELECT
+        tenant_id,
+        id,
+        codigo,
+        nome,
+        preco,
+        estoque_saldo,
+        situacao,
+        synced_at
+      FROM sync_products
+      WHERE situacao = 'A' AND estoque_saldo <= 10
+      ORDER BY estoque_saldo ASC, nome ASC;
+
+      CREATE VIEW IF NOT EXISTS vw_order_fulfillment AS
+      SELECT
+        o.tenant_id,
+        o.id AS order_id,
+        o.numero AS order_number,
+        o.data_pedido,
+        o.contato_nome,
+        o.contato_documento,
+        o.situacao_valor,
+        o.total,
+        o.codigo_rastreamento,
+        COALESCE(NULLIF(o.nfe_numero, ''), i.numero, '') AS nfe_numero,
+        COALESCE(NULLIF(o.nfe_chave, ''), i.chave_acesso, '') AS nfe_chave,
+        COALESCE(i.link_danfe, '') AS link_danfe
+      FROM sync_orders o
+      LEFT JOIN sync_invoices i
+        ON i.tenant_id = o.tenant_id AND i.pedido_id = o.id;
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // --- OAuth Tokens ---
+
+  saveToken(token: StoredOAuthToken): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO oauth_tokens (
+        tenant_id, access_token, refresh_token, token_type, scope,
+        expires_at, refresh_expires_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(tenant_id) DO UPDATE SET
+        access_token = excluded.access_token,
+        refresh_token = excluded.refresh_token,
+        token_type = excluded.token_type,
+        scope = excluded.scope,
+        expires_at = excluded.expires_at,
+        refresh_expires_at = excluded.refresh_expires_at,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      token.tenantId,
+      encryptSecret(token.accessToken, this.encryptionKey),
+      encryptSecret(token.refreshToken, this.encryptionKey),
+      token.tokenType,
+      token.scope,
+      token.expiresAt,
+      token.refreshExpiresAt,
+      token.updatedAt
+    );
+  }
+
+  getToken(tenantId: string): StoredOAuthToken | null {
+    const stmt = this.db.prepare(`SELECT * FROM oauth_tokens WHERE tenant_id = ?`);
+    const row = stmt.get(tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+
+    return {
+      tenantId: String(row.tenant_id),
+      accessToken: decryptSecret(String(row.access_token), this.encryptionKey),
+      refreshToken: decryptSecret(String(row.refresh_token), this.encryptionKey),
+      tokenType: String(row.token_type),
+      scope: String(row.scope),
+      expiresAt: Number(row.expires_at),
+      refreshExpiresAt: Number(row.refresh_expires_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  listTokenStatuses(): Array<{
+    tenantId: string;
+    expiresAt: number;
+    refreshExpiresAt: number;
+    updatedAt: number;
+    expired: boolean;
+  }> {
+    const now = Date.now();
+    const rows = this.db
+      .prepare(
+        `SELECT tenant_id, expires_at, refresh_expires_at, updated_at FROM oauth_tokens ORDER BY tenant_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    return rows.map((row) => ({
+      tenantId: String(row.tenant_id),
+      expiresAt: Number(row.expires_at),
+      refreshExpiresAt: Number(row.refresh_expires_at),
+      updatedAt: Number(row.updated_at),
+      expired: Number(row.expires_at) <= now,
+    }));
+  }
+
+  // --- OAuth States ---
+
+  saveOAuthState(state: string, tenantId: string, ttlMs = 10 * 60 * 1000): void {
+    const expiresAt = Date.now() + ttlMs;
+    this.db
+      .prepare(`DELETE FROM oauth_states WHERE expires_at < ?`)
+      .run(Date.now());
+    this.db
+      .prepare(`INSERT INTO oauth_states (state, tenant_id, expires_at) VALUES (?, ?, ?)`)
+      .run(state, tenantId, expiresAt);
+  }
+
+  consumeOAuthState(state: string): string | null {
+    const row = this.db
+      .prepare(`SELECT tenant_id, expires_at FROM oauth_states WHERE state = ?`)
+      .get(state) as Record<string, unknown> | undefined;
+
+    if (!row) return null;
+    this.db.prepare(`DELETE FROM oauth_states WHERE state = ?`).run(state);
+
+    if (Number(row.expires_at) < Date.now()) {
+      return null;
+    }
+    return String(row.tenant_id);
+  }
+
+  // --- Daily Quotas ---
+
+  incrementDailyQuota(tenantId: string, dateKey: string): number {
+    this.db
+      .prepare(`
+        INSERT INTO daily_quotas (tenant_id, date_key, request_count)
+        VALUES (?, ?, 1)
+        ON CONFLICT(tenant_id, date_key) DO UPDATE SET
+          request_count = request_count + 1
+      `)
+      .run(tenantId, dateKey);
+
+    return this.getDailyQuota(tenantId, dateKey);
+  }
+
+  getDailyQuota(tenantId: string, dateKey: string): number {
+    const row = this.db
+      .prepare(`SELECT request_count FROM daily_quotas WHERE tenant_id = ? AND date_key = ?`)
+      .get(tenantId, dateKey) as Record<string, unknown> | undefined;
+    return row ? Number(row.request_count) : 0;
+  }
+
+  // --- Webhooks & DLQ ---
+
+  recordWebhookEventIfNew(record: WebhookEventRecord): boolean {
+    const existing = this.db
+      .prepare(`SELECT event_id FROM webhook_events WHERE event_id = ?`)
+      .get(record.eventId);
+    if (existing) return false;
+
+    this.db
+      .prepare(`
+        INSERT INTO webhook_events (event_id, tenant_id, event, company_id, payload_json, received_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        record.eventId,
+        record.tenantId,
+        record.event,
+        record.companyId,
+        record.payloadJson,
+        record.receivedAt
+      );
+    return true;
+  }
+
+  listRecentWebhooks(limit = 50): WebhookEventRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM webhook_events ORDER BY received_at DESC LIMIT ?`)
+      .all(limit) as Array<Record<string, unknown>>;
+
+    return rows.map((row) => ({
+      eventId: String(row.event_id),
+      tenantId: String(row.tenant_id),
+      event: String(row.event),
+      companyId: String(row.company_id),
+      payloadJson: String(row.payload_json),
+      receivedAt: Number(row.received_at),
+    }));
+  }
+
+  insertWebhookDlq(entry: Omit<WebhookDlqRecord, "id">): number {
+    const result = this.db
+      .prepare(`
+        INSERT INTO webhook_dlq (
+          event_id, tenant_id, target_url, payload_json, signature,
+          attempts, last_error, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        entry.eventId,
+        entry.tenantId,
+        entry.targetUrl,
+        entry.payloadJson,
+        entry.signature,
+        entry.attempts,
+        entry.lastError,
+        entry.status,
+        entry.createdAt,
+        entry.updatedAt
+      );
+    return Number(result.lastInsertRowid);
+  }
+
+  listWebhookDlq(status?: "failed" | "replayed", limit = 100): WebhookDlqRecord[] {
+    const rows = (
+      status
+        ? this.db
+            .prepare(`SELECT * FROM webhook_dlq WHERE status = ? ORDER BY created_at DESC LIMIT ?`)
+            .all(status, limit)
+        : this.db
+            .prepare(`SELECT * FROM webhook_dlq ORDER BY created_at DESC LIMIT ?`)
+            .all(limit)
+    ) as Array<Record<string, unknown>>;
+
+    return rows.map(mapDlqRow);
+  }
+
+  getWebhookDlqById(id: number): WebhookDlqRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM webhook_dlq WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? mapDlqRow(row) : null;
+  }
+
+  updateWebhookDlqStatus(
+    id: number,
+    status: "failed" | "replayed",
+    attempts: number,
+    lastError: string
+  ): void {
+    this.db
+      .prepare(`
+        UPDATE webhook_dlq
+        SET status = ?, attempts = ?, last_error = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(status, attempts, lastError, Date.now(), id);
+  }
+
+  // --- SQL / BI Sync Mirror ---
+
+  upsertProduct(p: SyncedProduct): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_products (
+          tenant_id, id, codigo, nome, preco, estoque_saldo, situacao, tipo, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          codigo = excluded.codigo,
+          nome = excluded.nome,
+          preco = excluded.preco,
+          estoque_saldo = excluded.estoque_saldo,
+          situacao = excluded.situacao,
+          tipo = excluded.tipo,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        p.tenantId,
+        p.id,
+        p.codigo,
+        p.nome,
+        p.preco,
+        p.estoqueSaldo,
+        p.situacao,
+        p.tipo,
+        p.rawJson,
+        p.syncedAt
+      );
+  }
+
+  updateProductStock(tenantId: string, productId: number, saldo: number): void {
+    this.db
+      .prepare(`
+        UPDATE sync_products
+        SET estoque_saldo = ?, synced_at = ?
+        WHERE tenant_id = ? AND id = ?
+      `)
+      .run(saldo, Date.now(), tenantId, productId);
+  }
+
+  upsertContact(c: SyncedContact): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_contacts (
+          tenant_id, id, nome, numero_documento, email, telefone, situacao, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          nome = excluded.nome,
+          numero_documento = excluded.numero_documento,
+          email = excluded.email,
+          telefone = excluded.telefone,
+          situacao = excluded.situacao,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        c.tenantId,
+        c.id,
+        c.nome,
+        c.numeroDocumento,
+        c.email,
+        c.telefone,
+        c.situacao,
+        c.rawJson,
+        c.syncedAt
+      );
+  }
+
+  upsertOrder(o: SyncedOrder): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_orders (
+          tenant_id, id, numero, data_pedido, contato_id, contato_nome, contato_documento,
+          situacao_id, situacao_valor, total, codigo_rastreamento, nfe_chave, nfe_numero,
+          raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          numero = excluded.numero,
+          data_pedido = excluded.data_pedido,
+          contato_id = excluded.contato_id,
+          contato_nome = excluded.contato_nome,
+          contato_documento = excluded.contato_documento,
+          situacao_id = excluded.situacao_id,
+          situacao_valor = excluded.situacao_valor,
+          total = excluded.total,
+          codigo_rastreamento = excluded.codigo_rastreamento,
+          nfe_chave = excluded.nfe_chave,
+          nfe_numero = excluded.nfe_numero,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        o.tenantId,
+        o.id,
+        o.numero,
+        o.dataPedido,
+        o.contatoId,
+        o.contatoNome,
+        o.contatoDocumento,
+        o.situacaoId,
+        o.situacaoValor,
+        o.total,
+        o.codigoRastreamento,
+        o.nfeChave,
+        o.nfeNumero,
+        o.rawJson,
+        o.syncedAt
+      );
+  }
+
+  upsertInvoice(i: SyncedInvoice): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_invoices (
+          tenant_id, id, numero, serie, chave_acesso, situacao, pedido_id,
+          valor_nota, data_emissao, link_danfe, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          numero = excluded.numero,
+          serie = excluded.serie,
+          chave_acesso = excluded.chave_acesso,
+          situacao = excluded.situacao,
+          pedido_id = excluded.pedido_id,
+          valor_nota = excluded.valor_nota,
+          data_emissao = excluded.data_emissao,
+          link_danfe = excluded.link_danfe,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        i.tenantId,
+        i.id,
+        i.numero,
+        i.serie,
+        i.chaveAcesso,
+        i.situacao,
+        i.pedidoId,
+        i.valorNota,
+        i.dataEmissao,
+        i.linkDanfe,
+        i.rawJson,
+        i.syncedAt
+      );
+  }
+
+  startSyncRun(tenantId: string, resource: string): number {
+    const res = this.db
+      .prepare(`
+        INSERT INTO sync_runs (tenant_id, resource, status, items_synced, started_at)
+        VALUES (?, ?, 'running', 0, ?)
+      `)
+      .run(tenantId, resource, Date.now());
+    return Number(res.lastInsertRowid);
+  }
+
+  finishSyncRun(
+    id: number,
+    status: "completed" | "failed",
+    itemsSynced: number,
+    errorMessage?: string
+  ): void {
+    this.db
+      .prepare(`
+        UPDATE sync_runs
+        SET status = ?, items_synced = ?, finished_at = ?, error_message = ?
+        WHERE id = ?
+      `)
+      .run(status, itemsSynced, Date.now(), errorMessage ?? null, id);
+  }
+
+  listSyncRuns(tenantId: string, limit = 20): SyncRunRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM sync_runs WHERE tenant_id = ? ORDER BY started_at DESC LIMIT ?`)
+      .all(tenantId, limit) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: Number(r.id),
+      tenantId: String(r.tenant_id),
+      resource: String(r.resource),
+      status: String(r.status),
+      itemsSynced: Number(r.items_synced),
+      startedAt: Number(r.started_at),
+      finishedAt: r.finished_at === null ? null : Number(r.finished_at),
+      errorMessage: r.error_message === null ? null : String(r.error_message),
+    }));
+  }
+
+  // --- BI & Assist Queries ---
+
+  getSyncCounts(tenantId: string): {
+    products: number;
+    contacts: number;
+    orders: number;
+    invoices: number;
+  } {
+    const count = (table: string) => {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE tenant_id = ?`)
+        .get(tenantId) as Record<string, unknown>;
+      return Number(row.cnt ?? 0);
+    };
+    return {
+      products: count("sync_products"),
+      contacts: count("sync_contacts"),
+      orders: count("sync_orders"),
+      invoices: count("sync_invoices"),
+    };
+  }
+
+  getBiSummary(tenantId: string): {
+    counts: { products: number; contacts: number; orders: number; invoices: number };
+    revenueTotal: number;
+    averageTicket: number;
+    lowStockCount: number;
+    recentDailySales: Array<Record<string, unknown>>;
+  } {
+    const counts = this.getSyncCounts(tenantId);
+    const revRow = this.db
+      .prepare(
+        `SELECT COALESCE(ROUND(SUM(total), 2), 0) AS rev, COALESCE(ROUND(AVG(total), 2), 0) AS avg_ticket FROM sync_orders WHERE tenant_id = ?`
+      )
+      .get(tenantId) as Record<string, unknown>;
+    const lowRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM vw_low_stock_products WHERE tenant_id = ?`)
+      .get(tenantId) as Record<string, unknown>;
+    const recentDailySales = this.getSalesDaily(tenantId, 14);
+
+    return {
+      counts,
+      revenueTotal: Number(revRow.rev ?? 0),
+      averageTicket: Number(revRow.avg_ticket ?? 0),
+      lowStockCount: Number(lowRow.cnt ?? 0),
+      recentDailySales,
+    };
+  }
+
+  getSalesDaily(tenantId: string, limit = 30): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT day, orders_count, gross_revenue, avg_ticket FROM vw_sales_daily WHERE tenant_id = ? LIMIT ?`)
+      .all(tenantId, limit) as Array<Record<string, unknown>>;
+  }
+
+  getLowStockProducts(tenantId: string, threshold = 10, limit = 50): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`
+        SELECT id, codigo, nome, preco, estoque_saldo, situacao, synced_at
+        FROM sync_products
+        WHERE tenant_id = ? AND situacao = 'A' AND estoque_saldo <= ?
+        ORDER BY estoque_saldo ASC, nome ASC
+        LIMIT ?
+      `)
+      .all(tenantId, threshold, limit) as Array<Record<string, unknown>>;
+  }
+
+  searchOrders(
+    tenantId: string,
+    filters: { numero?: string; documento?: string; status?: string; limit?: number }
+  ): Array<Record<string, unknown>> {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.numero) {
+      clauses.push("order_number = ?");
+      params.push(filters.numero.trim());
+    }
+    if (filters.documento) {
+      const cleanDoc = filters.documento.replace(/\D/g, "");
+      clauses.push("REPLACE(REPLACE(REPLACE(contato_documento, '.', ''), '-', ''), '/', '') = ?");
+      params.push(cleanDoc);
+    }
+    if (filters.status) {
+      clauses.push("LOWER(situacao_valor) LIKE ?");
+      params.push(`%${filters.status.toLowerCase()}%`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    return this.db
+      .prepare(`
+        SELECT * FROM vw_order_fulfillment
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY data_pedido DESC, order_id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+  }
+
+  searchProducts(
+    tenantId: string,
+    query: string,
+    limit = 20
+  ): Array<Record<string, unknown>> {
+    const term = `%${query.trim().toLowerCase()}%`;
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
+    return this.db
+      .prepare(`
+        SELECT id, codigo, nome, preco, estoque_saldo, situacao, synced_at
+        FROM sync_products
+        WHERE tenant_id = ? AND (LOWER(nome) LIKE ? OR LOWER(codigo) LIKE ?)
+        ORDER BY estoque_saldo DESC, nome ASC
+        LIMIT ?
+      `)
+      .all(tenantId, term, term, safeLimit) as Array<Record<string, unknown>>;
+  }
+}
+
+function mapDlqRow(row: Record<string, unknown>): WebhookDlqRecord {
+  return {
+    id: Number(row.id),
+    eventId: String(row.event_id),
+    tenantId: String(row.tenant_id),
+    targetUrl: String(row.target_url),
+    payloadJson: String(row.payload_json),
+    signature: String(row.signature),
+    attempts: Number(row.attempts),
+    lastError: String(row.last_error),
+    status: String(row.status) === "replayed" ? "replayed" : "failed",
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}

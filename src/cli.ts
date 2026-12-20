@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+import { serve } from "@hono/node-server";
+import fs from "node:fs";
+import path from "node:path";
+import { loadConfig, type SidecarConfig } from "./config.js";
+import { runHomologationFlow } from "./modules/homologation-runner.js";
+import { createSidecarApp } from "./server.js";
+
+function loadDotEnvIfPresent(): void {
+  const envPath = path.resolve(process.cwd(), ".env");
+  if (!fs.existsSync(envPath)) return;
+
+  const content = fs.readFileSync(envPath, "utf8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[key] === undefined) {
+      process.env[key] = value;
+    }
+  }
+}
+
+function parseCliArgs(argv: string[]): {
+  command: string;
+  overrides: Partial<SidecarConfig>;
+  tenantId: string;
+} {
+  const command = argv[0] && !argv[0].startsWith("--") ? argv[0] : "start";
+  const overrides: Partial<SidecarConfig> = {};
+  let tenantId = "default";
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (arg === "--mode" && (next === "sandbox" || next === "live")) {
+      overrides.gatewayMode = next;
+      i++;
+    } else if (arg === "--port" && next) {
+      overrides.port = Number(next);
+      i++;
+    } else if (arg === "--host" && next) {
+      overrides.host = next;
+      i++;
+    } else if (arg === "--db" && next) {
+      overrides.databasePath = next;
+      i++;
+    } else if (arg === "--tenant" && next) {
+      tenantId = next;
+      i++;
+    }
+  }
+
+  return { command, overrides, tenantId };
+}
+
+function printBanner(config: SidecarConfig): void {
+  console.log("");
+  console.log("=======================================================================");
+  console.log("  ERP SIDECAR v0.1.0 — Smart Proxy, OAuth2 Lock, SQL Sync & Sandbox");
+  console.log("-----------------------------------------------------------------------");
+  console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
+  console.log("  Bling (https://www.bling.com.br/) e marca da LWSA S/A");
+  console.log("  (CNPJ 02.351.877/0011-24). Sem vinculo ou direitos sobre a marca.");
+  console.log("=======================================================================");
+  console.log(`  Mode:        ${config.gatewayMode.toUpperCase()}`);
+  console.log(`  Listen:      http://${config.host}:${config.port}`);
+  console.log(`  Rate Limit:  ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
+  console.log(`  GET Cache:   ${config.cacheGetTtlSeconds}s TTL`);
+  console.log(`  Database:    ${config.databasePath}`);
+  console.log(`  Fan-Out:     ${config.webhookFanoutTargets.length} target(s)`);
+  console.log("=======================================================================");
+  console.log("");
+}
+
+async function main(): Promise<void> {
+  loadDotEnvIfPresent();
+  const { command, overrides, tenantId } = parseCliArgs(process.argv.slice(2));
+  const config = loadConfig(process.env, overrides);
+
+  if (command === "help" || command === "--help" || command === "-h") {
+    console.log(`Usage: erp-sidecar <command> [options]
+
+Commands:
+  start        Start the HTTP gateway, webhook hub, SQL/BI mirror and sandbox
+  homologate   Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
+  sync         Run one-shot incremental sync into the local SQLite BI mirror
+
+Options:
+  --mode <sandbox|live>   Override GATEWAY_MODE
+  --port <number>         Override PORT (default 8080)
+  --host <address>        Override HOST (default 0.0.0.0)
+  --db <path>             Override DATABASE_PATH
+  --tenant <id>           Tenant identifier (default "default")`);
+    return;
+  }
+
+  const runtime = createSidecarApp(config);
+
+  if (command === "homologate") {
+    console.log(`[erp-sidecar] Running Bling v3 homologation flow (${config.gatewayMode} mode, tenant="${tenantId}")...`);
+    const report = await runHomologationFlow(runtime.proxy, tenantId);
+    for (const step of report.steps) {
+      console.log(`  [${step.status}] ${step.step} (${step.method} ${step.path})`);
+    }
+    runtime.close();
+    if (!report.success) {
+      console.error(`[erp-sidecar] Homologation FAILED: ${report.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log("[erp-sidecar] Homologation completed successfully!");
+    return;
+  }
+
+  if (command === "sync") {
+    console.log(`[erp-sidecar] Running SQL/BI sync (${config.gatewayMode} mode, tenant="${tenantId}")...`);
+    const report = await runtime.syncEngine.syncAll(tenantId, "all");
+    console.log(JSON.stringify(report, null, 2));
+    runtime.close();
+    if (report.errors.length > 0) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  // Default: "start"
+  if (config.gatewayMode === "sandbox") {
+    // Seed local SQL/BI mirror immediately in sandbox mode so BI & Assist endpoints work out of the box
+    const initialSync = await runtime.syncEngine.syncAll("default", "all");
+    console.log(
+      `[erp-sidecar] Sandbox mirror hydrated: ${initialSync.synced.products} products, ${initialSync.synced.orders} orders, ${initialSync.synced.contacts} contacts, ${initialSync.synced.invoices} invoices.`
+    );
+  }
+
+  printBanner(config);
+
+  const server = serve({
+    fetch: runtime.app.fetch,
+    hostname: config.host,
+    port: config.port,
+  });
+
+  const shutdown = () => {
+    console.log("\n[erp-sidecar] Shutting down gracefully...");
+    server.close();
+    runtime.close();
+    process.exit(0);
+  };
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+main().catch((err) => {
+  console.error("[erp-sidecar] Fatal error:", err);
+  process.exit(1);
+});

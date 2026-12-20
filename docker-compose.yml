@@ -1,0 +1,18 @@
+services:
+  erp-sidecar:
+    build: .
+    container_name: erp-sidecar
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      DATABASE_PATH: "/data/erp-sidecar.db"
+    volumes:
+      - erp_sidecar_data:/data
+
+volumes:
+  erp_sidecar_data:

@@ -1,0 +1,242 @@
+import type { SidecarConfig } from "../config.js";
+import type { MetricsRegistry } from "./metrics.js";
+import type {
+  OAuthManager,
+  UpstreamHttpResponse,
+  UpstreamTransport,
+} from "./oauth-manager.js";
+import { sleep, type TenantRateLimiter } from "./rate-limiter.js";
+import type { ResponseCache } from "./response-cache.js";
+
+export class LiveUpstreamTransport implements UpstreamTransport {
+  private readonly baseUrl: string;
+
+  constructor(baseUrl: string) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  async request(req: {
+    method: string;
+    path: string;
+    headers?: Record<string, string>;
+    body?: string;
+  }): Promise<UpstreamHttpResponse> {
+    const normalizedPath = req.path.startsWith("/") ? req.path : `/${req.path}`;
+    const url = `${this.baseUrl}${normalizedPath}`;
+
+    const response = await fetch(url, {
+      method: req.method,
+      headers: req.headers,
+      body:
+        req.body !== undefined && req.method !== "GET" && req.method !== "HEAD"
+          ? req.body
+          : undefined,
+    });
+
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+
+    const body = await response.text();
+    return {
+      status: response.status,
+      headers,
+      body,
+    };
+  }
+}
+
+export interface ProxyRequestInput {
+  tenantId: string;
+  method: string;
+  pathWithQuery: string; // e.g. "/produtos?pagina=1"
+  headers?: Record<string, string>;
+  body?: string;
+  bypassCache?: boolean;
+  maxRetries?: number;
+}
+
+export interface ProxyResult {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+  cacheStatus: "HIT" | "MISS" | "BYPASS";
+  queueWaitMs: number;
+  attempts: number;
+}
+
+const PASS_THROUGH_REQUEST_HEADERS = [
+  "accept",
+  "content-type",
+  "x-bling-homologacao",
+  "idempotency-key",
+];
+
+const PASS_THROUGH_RESPONSE_HEADERS = [
+  "content-type",
+  "x-bling-homologacao",
+  "retry-after",
+  "x-ratelimit-remaining",
+  "x-ratelimit-limit",
+];
+
+/**
+ * Smart Reverse Proxy for Bling API v3:
+ * - Injects centralized OAuth2 Bearer tokens per tenant
+ * - Serializes requests through per-tenant FIFO pacing queue (default 2.5 req/s)
+ * - Serves GET cache hits without consuming Bling API quota
+ * - Automatically retries 401 (with single-flight token refresh) and 429/5xx (exponential backoff + jitter)
+ */
+export class BlingGatewayProxy {
+  constructor(
+    private readonly config: SidecarConfig,
+    private readonly oauth: OAuthManager,
+    private readonly rateLimiter: TenantRateLimiter,
+    private readonly cache: ResponseCache,
+    private readonly metrics: MetricsRegistry,
+    private readonly transport: UpstreamTransport
+  ) {}
+
+  async forward(input: ProxyRequestInput): Promise<ProxyResult> {
+    this.metrics.inc("proxyRequestsTotal");
+
+    const method = input.method.toUpperCase();
+    const isCacheableGet = method === "GET" && this.cache.isEnabled && !input.bypassCache;
+
+    if (isCacheableGet) {
+      const cached = this.cache.get(input.tenantId, input.pathWithQuery);
+      if (cached) {
+        this.metrics.inc("proxyCacheHits");
+        return {
+          status: cached.status,
+          headers: {
+            "content-type": cached.contentType,
+            "x-sidecar-cache": "HIT",
+            "x-sidecar-tenant": input.tenantId,
+            "x-sidecar-mode": this.config.gatewayMode,
+            "x-sidecar-queue-wait-ms": "0",
+          },
+          body: cached.body,
+          cacheStatus: "HIT",
+          queueWaitMs: 0,
+          attempts: 0,
+        };
+      }
+      this.metrics.inc("proxyCacheMisses");
+    }
+
+    const maxRetries = input.maxRetries ?? 3;
+    let totalQueueWaitMs = 0;
+    let attempts = 0;
+    let didForceRefresh401 = false;
+
+    while (true) {
+      attempts += 1;
+      const accessToken = await this.oauth.getValidAccessToken(input.tenantId, {
+        forceRefresh: false,
+      });
+
+      const { waitMs } = await this.rateLimiter.acquireApiSlot(input.tenantId);
+      totalQueueWaitMs += waitMs;
+
+      const forwardHeaders: Record<string, string> = {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+      };
+
+      if (input.headers) {
+        for (const [k, v] of Object.entries(input.headers)) {
+          const lower = k.toLowerCase();
+          if (PASS_THROUGH_REQUEST_HEADERS.includes(lower) && v) {
+            forwardHeaders[lower] = v;
+          }
+        }
+      }
+
+      this.metrics.inc("proxyUpstreamCalls");
+      const upstream = await this.transport.request({
+        method,
+        path: input.pathWithQuery,
+        headers: forwardHeaders,
+        body: input.body,
+      });
+
+      // Handle 401 Unauthorized once via single-flight refresh lock
+      if (upstream.status === 401 && !didForceRefresh401) {
+        didForceRefresh401 = true;
+        this.metrics.inc("proxy401Refreshes");
+        await this.oauth.getValidAccessToken(input.tenantId, { forceRefresh: true });
+        continue;
+      }
+
+      // Handle 429 Too Many Requests & transient 5xx with exponential backoff + jitter
+      const isRetryable =
+        upstream.status === 429 ||
+        upstream.status === 502 ||
+        upstream.status === 503 ||
+        upstream.status === 504;
+
+      if (upstream.status >= 400) {
+        this.rateLimiter.recordUpstreamError(input.tenantId);
+      }
+
+      if (isRetryable && attempts <= maxRetries) {
+        if (upstream.status === 429) {
+          this.metrics.inc("proxy429Retries");
+        }
+        const retryAfterSec = Number(upstream.headers["retry-after"]);
+        const baseDelayMs =
+          !Number.isNaN(retryAfterSec) && retryAfterSec > 0
+            ? retryAfterSec * 1000
+            : Math.min(8000, 400 * 2 ** (attempts - 1));
+        const jitterMs = Math.floor(Math.random() * 150);
+        await sleep(baseDelayMs + jitterMs);
+        continue;
+      }
+
+      if (upstream.status >= 400) {
+        this.metrics.inc("proxyErrorsTotal");
+      }
+
+      const outHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(upstream.headers)) {
+        if (PASS_THROUGH_RESPONSE_HEADERS.includes(k.toLowerCase())) {
+          outHeaders[k.toLowerCase()] = v;
+        }
+      }
+
+      const contentType = outHeaders["content-type"] ?? "application/json; charset=utf-8";
+      outHeaders["content-type"] = contentType;
+      outHeaders["x-sidecar-cache"] = isCacheableGet ? "MISS" : "BYPASS";
+      outHeaders["x-sidecar-tenant"] = input.tenantId;
+      outHeaders["x-sidecar-mode"] = this.config.gatewayMode;
+      outHeaders["x-sidecar-queue-wait-ms"] = String(totalQueueWaitMs);
+      outHeaders["x-sidecar-attempts"] = String(attempts);
+
+      if (isCacheableGet && upstream.status >= 200 && upstream.status < 300) {
+        this.cache.set(input.tenantId, input.pathWithQuery, {
+          status: upstream.status,
+          contentType,
+          body: upstream.body,
+        });
+      } else if (method !== "GET" && upstream.status >= 200 && upstream.status < 300) {
+        // Write operations invalidate cached GETs for the mutated resource prefix
+        const pathname = input.pathWithQuery.split("?")[0] ?? "/";
+        const firstSeg = pathname.split("/").filter(Boolean)[0];
+        if (firstSeg) {
+          this.cache.invalidateByResource(input.tenantId, `/${firstSeg}`);
+        }
+      }
+
+      return {
+        status: upstream.status,
+        headers: outHeaders,
+        body: upstream.body,
+        cacheStatus: isCacheableGet ? "MISS" : "BYPASS",
+        queueWaitMs: totalQueueWaitMs,
+        attempts,
+      };
+    }
+  }
+}

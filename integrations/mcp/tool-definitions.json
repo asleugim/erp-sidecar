@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "1.0",
+  "notice": "Unofficial community AI/MCP tool schemas for ERP Sidecar (MIT). Bling is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24).",
+  "baseUrlEnv": "ERP_SIDECAR_URL",
+  "defaultBaseUrl": "http://localhost:8080",
+  "tools": [
+    {
+      "name": "erp_lookup_order_status",
+      "description": "Looks up sanitized order status, tracking code, and NF-e info from the local ERP Sidecar mirror without hitting Bling API rate limits.",
+      "http": {
+        "method": "GET",
+        "path": "/_sidecar/assist/order-status"
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "numero": {
+            "type": "string",
+            "description": "Order number (e.g. '10042')"
+          },
+          "documento": {
+            "type": "string",
+            "description": "Customer CPF or CNPJ digits"
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_lookup_product_stock",
+      "description": "Checks product price and available stock in real time from the local ERP Sidecar SQL mirror.",
+      "http": {
+        "method": "GET",
+        "path": "/_sidecar/assist/product-stock"
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Product name or SKU keyword"
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_bi_summary",
+      "description": "Returns high-level ERP business metrics (total revenue, average ticket, low-stock count, recent daily sales).",
+      "http": {
+        "method": "GET",
+        "path": "/_sidecar/bi/summary"
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

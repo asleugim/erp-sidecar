@@ -1,0 +1,28 @@
+name: Bug Report
+description: Relate um erro no proxy, OAuth2, webhooks, sync SQL ou sandbox
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: O que aconteceu?
+      placeholder: Descreva o comportamento observado e o esperado.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Modo de execução
+      options:
+        - sandbox
+        - live
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passos para reproduzir
+      placeholder: "1. Rodar ...\n2. Chamar ...\n3. Ver erro ..."
+    validations:
+      required: true

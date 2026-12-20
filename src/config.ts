@@ -1,0 +1,119 @@
+import { z } from "zod";
+
+const numberFromEnv = (fallback: number) =>
+  z.preprocess((val) => {
+    if (val === undefined || val === null || val === "") return fallback;
+    const parsed = Number(val);
+    return Number.isNaN(parsed) ? val : parsed;
+  }, z.number());
+
+const configSchema = z.object({
+  gatewayMode: z.enum(["sandbox", "live"]).default("sandbox"),
+  host: z.string().min(1).default("0.0.0.0"),
+  port: numberFromEnv(8080).pipe(z.number().int().min(1).max(65535)),
+  databasePath: z.string().min(1).default("./data/erp-sidecar.db"),
+
+  blingClientId: z.string().min(1).default("sandbox-client-id"),
+  blingClientSecret: z.string().min(1).default("sandbox-client-secret"),
+  blingRedirectUri: z
+    .string()
+    .url()
+    .default("http://localhost:8080/_sidecar/oauth/callback"),
+  blingUpstreamBaseUrl: z
+    .string()
+    .url()
+    .default("https://api.bling.com.br/Api/v3"),
+  blingAuthorizeUrl: z
+    .string()
+    .url()
+    .default("https://www.bling.com.br/Api/v3/oauth/authorize"),
+
+  adminKey: z.string().optional(),
+  encryptionKey: z.string().optional(),
+
+  rateLimitRps: numberFromEnv(2.5).pipe(z.number().positive().max(100)),
+  rateLimitDaily: numberFromEnv(120000).pipe(z.number().int().positive()),
+  rateLimitAuthPerMin: numberFromEnv(10).pipe(z.number().int().positive().max(20)),
+  circuitBreakerErrorThreshold: numberFromEnv(40).pipe(z.number().int().positive()),
+  circuitBreakerWindowMs: numberFromEnv(10000).pipe(z.number().int().positive()),
+  circuitBreakerCooldownMs: numberFromEnv(30000).pipe(z.number().int().positive()),
+
+  cacheGetTtlSeconds: numberFromEnv(60).pipe(z.number().int().min(0)),
+  cacheMaxEntries: numberFromEnv(2000).pipe(z.number().int().positive()),
+
+  webhookFanoutTargets: z.array(z.string().url()).default([]),
+  webhookFanoutTimeoutMs: numberFromEnv(8000).pipe(z.number().int().positive()),
+  webhookFanoutMaxAttempts: numberFromEnv(3).pipe(z.number().int().min(1).max(10)),
+
+  syncIntervalMinutes: numberFromEnv(0).pipe(z.number().int().min(0)),
+  sandboxRateLimitRps: numberFromEnv(3).pipe(z.number().positive().max(1000)),
+});
+
+export type SidecarConfig = z.infer<typeof configSchema>;
+
+export function loadConfig(
+  env: Record<string, string | undefined> = process.env,
+  overrides: Partial<SidecarConfig> = {}
+): SidecarConfig {
+  const fanoutRaw = env.WEBHOOK_FANOUT_TARGETS ?? "";
+  const fanoutList = fanoutRaw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+
+  const raw = {
+    gatewayMode: overrides.gatewayMode ?? env.GATEWAY_MODE ?? "sandbox",
+    host: overrides.host ?? env.HOST ?? "0.0.0.0",
+    port: overrides.port ?? env.PORT,
+    databasePath: overrides.databasePath ?? env.DATABASE_PATH ?? "./data/erp-sidecar.db",
+
+    blingClientId: overrides.blingClientId ?? env.BLING_CLIENT_ID ?? "sandbox-client-id",
+    blingClientSecret:
+      overrides.blingClientSecret ?? env.BLING_CLIENT_SECRET ?? "sandbox-client-secret",
+    blingRedirectUri:
+      overrides.blingRedirectUri ??
+      env.BLING_REDIRECT_URI ??
+      "http://localhost:8080/_sidecar/oauth/callback",
+    blingUpstreamBaseUrl:
+      overrides.blingUpstreamBaseUrl ??
+      env.BLING_UPSTREAM_BASE_URL ??
+      "https://api.bling.com.br/Api/v3",
+    blingAuthorizeUrl:
+      overrides.blingAuthorizeUrl ??
+      env.BLING_AUTHORIZE_URL ??
+      "https://www.bling.com.br/Api/v3/oauth/authorize",
+
+    adminKey:
+      overrides.adminKey !== undefined
+        ? overrides.adminKey
+        : env.SIDECAR_ADMIN_KEY || undefined,
+    encryptionKey:
+      overrides.encryptionKey !== undefined
+        ? overrides.encryptionKey
+        : env.SIDECAR_ENCRYPTION_KEY || undefined,
+
+    rateLimitRps: overrides.rateLimitRps ?? env.RATE_LIMIT_RPS,
+    rateLimitDaily: overrides.rateLimitDaily ?? env.RATE_LIMIT_DAILY,
+    rateLimitAuthPerMin: overrides.rateLimitAuthPerMin ?? env.RATE_LIMIT_AUTH_PER_MIN,
+    circuitBreakerErrorThreshold:
+      overrides.circuitBreakerErrorThreshold ?? env.CIRCUIT_BREAKER_ERROR_THRESHOLD,
+    circuitBreakerWindowMs:
+      overrides.circuitBreakerWindowMs ?? env.CIRCUIT_BREAKER_WINDOW_MS,
+    circuitBreakerCooldownMs:
+      overrides.circuitBreakerCooldownMs ?? env.CIRCUIT_BREAKER_COOLDOWN_MS,
+
+    cacheGetTtlSeconds: overrides.cacheGetTtlSeconds ?? env.CACHE_GET_TTL_SECONDS,
+    cacheMaxEntries: overrides.cacheMaxEntries ?? env.CACHE_MAX_ENTRIES,
+
+    webhookFanoutTargets: overrides.webhookFanoutTargets ?? fanoutList,
+    webhookFanoutTimeoutMs:
+      overrides.webhookFanoutTimeoutMs ?? env.WEBHOOK_FANOUT_TIMEOUT_MS,
+    webhookFanoutMaxAttempts:
+      overrides.webhookFanoutMaxAttempts ?? env.WEBHOOK_FANOUT_MAX_ATTEMPTS,
+
+    syncIntervalMinutes: overrides.syncIntervalMinutes ?? env.SYNC_INTERVAL_MINUTES,
+    sandboxRateLimitRps: overrides.sandboxRateLimitRps ?? env.SANDBOX_RATE_LIMIT_RPS,
+  };
+
+  return configSchema.parse(raw);
+}

@@ -1,0 +1,62 @@
+export { loadConfig, type SidecarConfig } from "./config.js";
+export { MetricsRegistry } from "./core/metrics.js";
+export {
+  OAuthManager,
+  type UpstreamHttpResponse,
+  type UpstreamTransport,
+} from "./core/oauth-manager.js";
+export {
+  BlingGatewayProxy,
+  LiveUpstreamTransport,
+  type ProxyRequestInput,
+  type ProxyResult,
+} from "./core/proxy.js";
+export {
+  CircuitBreakerOpenError,
+  QuotaExceededError,
+  TenantRateLimiter,
+  type RateLimiterOptions,
+} from "./core/rate-limiter.js";
+export {
+  ResponseCache,
+  webhookEventToResourcePrefixes,
+} from "./core/response-cache.js";
+export {
+  WebhookHub,
+  WebhookSignatureError,
+  type BlingWebhookPayload,
+  type WebhookProcessResult,
+} from "./core/webhook-hub.js";
+export {
+  AssistService,
+  type SanitizedOrderStatus,
+  type SanitizedProductStock,
+} from "./modules/assist-service.js";
+export {
+  runHomologationFlow,
+  type HomologationReport,
+} from "./modules/homologation-runner.js";
+export {
+  BlingSandboxServer,
+  type BlingSandboxOptions,
+} from "./modules/sandbox-server.js";
+export {
+  BlingSyncEngine,
+  type SyncExecutionReport,
+  type SyncResource,
+} from "./modules/sync-engine.js";
+export {
+  blingV3Preset,
+  getProviderPreset,
+  listProviderPresets,
+  registerProviderPreset,
+  type ErpProviderPreset,
+} from "./providers/index.js";
+export { createSidecarApp, type SidecarRuntime } from "./server.js";
+export {
+  decryptSecret,
+  encryptSecret,
+  signBlingWebhook,
+  verifyBlingWebhookSignature,
+} from "./storage/crypto.js";
+export { SqliteStore } from "./storage/sqlite-store.js";
