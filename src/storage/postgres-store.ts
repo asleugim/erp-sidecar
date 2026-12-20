@@ -93,6 +93,11 @@ export class PostgresStore implements StorageAdapter {
         expires_at TIMESTAMPTZ NOT NULL
       )`,
       `CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states (expires_at)`,
+      `CREATE TABLE IF NOT EXISTS company_tenants (
+        company_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
       `CREATE TABLE IF NOT EXISTS daily_quotas (
         tenant_id TEXT NOT NULL,
         date_key DATE NOT NULL,
@@ -347,6 +352,29 @@ export class PostgresStore implements StorageAdapter {
     return row ? String(row.tenant_id) : null;
   }
 
+  // --- Company ID -> Tenant mapping ---
+
+  async mapCompanyToTenant(companyId: string, tenantId: string): Promise<void> {
+    if (!companyId) return;
+    await this.pool.query(
+      `INSERT INTO company_tenants (company_id, tenant_id, updated_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (company_id) DO UPDATE SET
+         tenant_id = EXCLUDED.tenant_id,
+         updated_at = NOW()`,
+      [companyId, tenantId]
+    );
+  }
+
+  async getTenantByCompanyId(companyId: string): Promise<string | null> {
+    if (!companyId) return null;
+    const res = await this.pool.query(
+      `SELECT tenant_id FROM company_tenants WHERE company_id = $1`,
+      [companyId]
+    );
+    return res.rows[0] ? String(res.rows[0].tenant_id) : null;
+  }
+
   // --- Daily Quotas ---
 
   async incrementDailyQuota(tenantId: string, dateKey: string): Promise<number> {
@@ -503,6 +531,13 @@ export class PostgresStore implements StorageAdapter {
     );
   }
 
+  async deleteProduct(tenantId: string, productId: number): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sync_products WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, productId]
+    );
+  }
+
   async updateProductStock(
     tenantId: string,
     productId: number,
@@ -584,6 +619,13 @@ export class PostgresStore implements StorageAdapter {
     );
   }
 
+  async deleteOrder(tenantId: string, orderId: number): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sync_orders WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, orderId]
+    );
+  }
+
   async upsertInvoice(i: SyncedInvoice): Promise<void> {
     await this.pool.query(
       `INSERT INTO sync_invoices (
@@ -615,6 +657,13 @@ export class PostgresStore implements StorageAdapter {
         i.rawJson,
         new Date(i.syncedAt).toISOString(),
       ]
+    );
+  }
+
+  async deleteInvoice(tenantId: string, invoiceId: number): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sync_invoices WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, invoiceId]
     );
   }
 
@@ -658,6 +707,20 @@ export class PostgresStore implements StorageAdapter {
       finishedAt: r.finished_at == null ? null : toEpochMs(r.finished_at),
       errorMessage: r.error_message == null ? null : String(r.error_message),
     }));
+  }
+
+  async getLastCompletedSyncAt(
+    tenantId: string,
+    resource: string
+  ): Promise<number | null> {
+    const res = await this.pool.query(
+      `SELECT MAX(finished_at) AS last_at
+       FROM sync_runs
+       WHERE tenant_id = $1 AND status = 'completed' AND (resource = $2 OR resource = 'all')`,
+      [tenantId, resource]
+    );
+    const val = res.rows[0]?.last_at;
+    return val == null ? null : toEpochMs(val);
   }
 
   // --- BI & Assist Queries ---

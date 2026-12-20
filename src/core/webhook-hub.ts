@@ -21,6 +21,8 @@ export interface BlingWebhookPayload {
 export interface WebhookProcessResult {
   accepted: boolean;
   deduplicated: boolean;
+  asyncFanout: boolean;
+  resolvedTenantId: string;
   eventId: string;
   event: string;
   cacheInvalidatedEntries: number;
@@ -46,14 +48,16 @@ export type FanoutFetcher = (
 /**
  * Bling API v3 Webhook Hub:
  * 1. Verifies X-Bling-Signature-256 (HMAC-SHA256 using client_secret, timing-safe)
- * 2. Deduplicates by eventId in SQLite (idempotent against Bling retries)
- * 3. Automatically invalidates affected GET cache entries
- * 4. Feeds real-time updates to the integrated SQL/BI Sync Engine
- * 5. Fans out verified events to N downstream URLs (n8n, WhatsApp, CRM) with retry + DLQ
+ * 2. Auto-resolves multi-tenant routing from payload.companyId when no X-Tenant-Id header is sent
+ * 3. Deduplicates by eventId in SQL/DB (idempotent against Bling's 3-day retries)
+ * 4. Automatically invalidates affected GET cache entries (all 7 official Bling webhook resources)
+ * 5. Feeds real-time updates to the integrated SQL/BI Sync Engine
+ * 6. Responds 2xx well under Bling's strict 5-second timeout via async fan-out + DLQ retries
  */
 export class WebhookHub {
   private readonly syncHandlers: WebhookSyncHandler[] = [];
   private readonly fetcher: FanoutFetcher;
+  private readonly pendingFanouts = new Set<Promise<void>>();
 
   constructor(
     private readonly config: SidecarConfig,
@@ -69,10 +73,20 @@ export class WebhookHub {
     this.syncHandlers.push(handler);
   }
 
+  /**
+   * Waits for any in-flight background fan-out deliveries to finish (useful in tests & shutdown).
+   */
+  async flushPendingFanouts(): Promise<void> {
+    if (this.pendingFanouts.size === 0) return;
+    await Promise.allSettled(Array.from(this.pendingFanouts));
+  }
+
   async ingest(params: {
-    tenantId: string;
+    tenantId?: string;
+    explicitTenantHeader?: boolean;
     rawBody: string;
     signatureHeader: string | undefined;
+    awaitFanout?: boolean;
   }): Promise<WebhookProcessResult> {
     this.metrics.inc("webhooksReceived");
 
@@ -100,6 +114,15 @@ export class WebhookHub {
       throw new Error("Webhook JSON payload missing required 'event' field.");
     }
 
+    // Resolve tenant automatically from Bling's companyId when no explicit tenant header was sent
+    let resolvedTenantId = params.tenantId ?? "default";
+    if (!params.explicitTenantHeader && payload.companyId) {
+      const mapped = await this.store.getTenantByCompanyId(payload.companyId);
+      if (mapped) {
+        resolvedTenantId = mapped;
+      }
+    }
+
     const eventId =
       payload.eventId && payload.eventId.trim().length > 0
         ? payload.eventId
@@ -107,18 +130,25 @@ export class WebhookHub {
 
     const isNew = await this.store.recordWebhookEventIfNew({
       eventId,
-      tenantId: params.tenantId,
+      tenantId: resolvedTenantId,
       event: payload.event,
       companyId: payload.companyId ?? "",
       payloadJson: params.rawBody,
       receivedAt: Date.now(),
     });
 
+    const shouldRunAsync =
+      params.awaitFanout !== undefined
+        ? !params.awaitFanout
+        : this.config.webhookAsyncFanout;
+
     if (!isNew) {
       this.metrics.inc("webhooksDeduplicated");
       return {
         accepted: true,
         deduplicated: true,
+        asyncFanout: shouldRunAsync,
+        resolvedTenantId,
         eventId,
         event: payload.event,
         cacheInvalidatedEntries: 0,
@@ -126,64 +156,92 @@ export class WebhookHub {
       };
     }
 
-    // 1. Invalidate related GET cache entries
+    // 1. Invalidate related GET cache entries immediately (<1ms)
     let invalidated = 0;
     for (const prefix of webhookEventToResourcePrefixes(payload.event)) {
-      invalidated += this.cache.invalidateByResource(params.tenantId, prefix);
+      invalidated += this.cache.invalidateByResource(resolvedTenantId, prefix);
     }
 
     // 2. Apply real-time update to integrated Sync Engine / local SQL mirror
     for (const handler of this.syncHandlers) {
-      await handler(params.tenantId, payload);
+      await handler(resolvedTenantId, payload);
     }
 
     // 3. Fan-out verified event to configured targets (n8n, WhatsApp bot, CRM, etc.)
-    const fanoutResults: WebhookProcessResult["fanoutResults"] = [];
+    // Bling enforces a strict 5-second HTTP timeout (disabling webhooks after 3 days of failures),
+    // so async fan-out lets ERP Sidecar return HTTP 2xx in <20ms while retrying downstream targets.
     const signature = params.signatureHeader ?? "";
 
-    for (const targetUrl of this.config.webhookFanoutTargets) {
-      const delivery = await this.deliverWithRetry(targetUrl, params.rawBody, signature, {
-        tenantId: params.tenantId,
-        eventId,
-        event: payload.event,
+    const executeFanout = async (): Promise<WebhookProcessResult["fanoutResults"]> => {
+      const results: WebhookProcessResult["fanoutResults"] = [];
+      for (const targetUrl of this.config.webhookFanoutTargets) {
+        const delivery = await this.deliverWithRetry(targetUrl, params.rawBody, signature, {
+          tenantId: resolvedTenantId,
+          eventId,
+          event: payload.event,
+        });
+
+        if (delivery.ok) {
+          this.metrics.inc("webhooksFanoutSucceeded");
+          results.push({
+            targetUrl,
+            ok: true,
+            attempts: delivery.attempts,
+          });
+        } else {
+          this.metrics.inc("webhooksFanoutFailed");
+          const now = Date.now();
+          const dlqId = await this.store.insertWebhookDlq({
+            eventId,
+            tenantId: resolvedTenantId,
+            targetUrl,
+            payloadJson: params.rawBody,
+            signature,
+            attempts: delivery.attempts,
+            lastError: delivery.error ?? "Unknown delivery error",
+            status: "failed",
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          results.push({
+            targetUrl,
+            ok: false,
+            attempts: delivery.attempts,
+            error: delivery.error,
+            dlqId,
+          });
+        }
+      }
+      return results;
+    };
+
+    if (shouldRunAsync && this.config.webhookFanoutTargets.length > 0) {
+      const bgTask = executeFanout().then(() => undefined);
+      this.pendingFanouts.add(bgTask);
+      void bgTask.finally(() => {
+        this.pendingFanouts.delete(bgTask);
       });
 
-      if (delivery.ok) {
-        this.metrics.inc("webhooksFanoutSucceeded");
-        fanoutResults.push({
-          targetUrl,
-          ok: true,
-          attempts: delivery.attempts,
-        });
-      } else {
-        this.metrics.inc("webhooksFanoutFailed");
-        const now = Date.now();
-        const dlqId = await this.store.insertWebhookDlq({
-          eventId,
-          tenantId: params.tenantId,
-          targetUrl,
-          payloadJson: params.rawBody,
-          signature,
-          attempts: delivery.attempts,
-          lastError: delivery.error ?? "Unknown delivery error",
-          status: "failed",
-          createdAt: now,
-          updatedAt: now,
-        });
-
-        fanoutResults.push({
-          targetUrl,
-          ok: false,
-          attempts: delivery.attempts,
-          error: delivery.error,
-          dlqId,
-        });
-      }
+      return {
+        accepted: true,
+        deduplicated: false,
+        asyncFanout: true,
+        resolvedTenantId,
+        eventId,
+        event: payload.event,
+        cacheInvalidatedEntries: invalidated,
+        fanoutResults: [],
+      };
     }
+
+    const fanoutResults = await executeFanout();
 
     return {
       accepted: true,
       deduplicated: false,
+      asyncFanout: false,
+      resolvedTenantId,
       eventId,
       event: payload.event,
       cacheInvalidatedEntries: invalidated,

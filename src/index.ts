@@ -6,8 +6,10 @@ export {
   type UpstreamTransport,
 } from "./core/oauth-manager.js";
 export {
+  BlingDateRangeError,
   BlingGatewayProxy,
   LiveUpstreamTransport,
+  validateBlingDateRangeParams,
   type ProxyRequestInput,
   type ProxyResult,
 } from "./core/proxy.js";
@@ -53,7 +55,10 @@ export {
 } from "./modules/sandbox-server.js";
 export {
   BlingSyncEngine,
+  splitDateRangeIntoYearlyChunks,
   type SyncExecutionReport,
+  type SyncMode,
+  type SyncOptions,
   type SyncResource,
 } from "./modules/sync-engine.js";
 export {

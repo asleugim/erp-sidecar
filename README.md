@@ -14,10 +14,10 @@
 
 Quem integra a **API v3 do Bling** em produção com mais de um sistema (e-commerce, n8n, BI, CRM, bot de WhatsApp ou agentes de IA) esbarra sempre nas mesmas 4 dores:
 
-1. **Limite global de 3 req/s e 120k/dia por conta:** se dois sistemas consultarem a mesma conta ao mesmo tempo, ambos tomam `429 Too Many Requests` — e insistir gera **bloqueio de IP** (10 min por excesso de erros/requisições).
-2. **Corrida de Refresh Token OAuth 2.0 (`invalid_grant`):** quando o *access token* expira e dois workers tentam renovar juntos, um invalida o token do outro; ultrapassar **20 req/min em `/oauth/token`** gera **bloqueio de IP por 1 hora**.
-3. **Webhooks difíceis de validar e distribuir:** falta validação HMAC (`X-Bling-Signature-256`), deduplicação por `eventId`, retentativa e envio simultâneo (*fan-out*) para múltiplos destinos (n8n + WhatsApp + banco).
-4. **Relatórios/BI e testes locais travados:** não dá para plugar Power BI/Metabase/IA direto na API sem estourar o limite, e não existe um sandbox local completo com homologação automatizada.
+1. **Limite global de 3 req/s, 120k/dia e janela máxima de 1 ano em filtros:** se dois sistemas consultarem a mesma conta ao mesmo tempo, ambos tomam `429 Too Many Requests` (insistir gera **bloqueio de IP**), e filtros GET `*Inicial`/`*Final` > 1 ano retornam `400`. O Sidecar aplica fila por conta (`2.5 req/s`), circuit breaker anti-ban e validação preventiva de datas.
+2. **Corrida de Refresh Token OAuth 2.0 (`invalid_grant`) e aprovação pública:** quando o *access token* expira e dois workers tentam renovar juntos, um invalida o token do outro (>20 req/min em `/oauth/token` = **bloqueio de IP por 1 hora**). O Sidecar centraliza o refresh com *Single-Flight Lock* e já entrega página HTML amigável no callback OAuth exigida pela revisão de apps públicos.
+3. **Timeout rígido de 5s em Webhooks + multi-tenant via `companyId`:** se o receptor demorar >5s para retornar `2xx`, o Bling entra em retry por 3 dias e depois **desabilita o webhook**. O Sidecar valida `X-Bling-Signature-256`, deduplica por `eventId`, roteia automaticamente pelo `companyId` (descoberto em `/empresas/me/dados-basicos`), suporta todos os **7 recursos oficiais** (`order`, `product`, `stock`, `virtual_stock` com `vinculoComplexo`, `product_supplier`, `invoice`, `consumer_invoice`) e responde `202` em <20ms enquanto o fan-out + DLQ rodam em segundo plano.
+4. **Relatórios/BI, sync incremental e homologação oficial:** sincronização incremental real via `dataAlteracaoInicial` / `dataEmissaoInicial` (com fatiamento automático <=360 dias) e Sandbox local com simulação do `401` proposital de homologação + auditoria do SLA (`<=10s` total / `<=2s` entre etapas).
 
 **A solução:** coloque o **ERP Sidecar** na frente da API v3 do Bling. Seus sistemas apenas trocam `https://api.bling.com.br/Api/v3` por `http://localhost:8080/v3` — sem reescrever seus SDKs ou fluxos no n8n.
 

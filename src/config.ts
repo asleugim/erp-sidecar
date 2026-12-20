@@ -58,6 +58,9 @@ const configSchema = z.object({
   webhookFanoutTargets: z.array(z.string().url()).default([]),
   webhookFanoutTimeoutMs: numberFromEnv(8000).pipe(z.number().int().positive()),
   webhookFanoutMaxAttempts: numberFromEnv(3).pipe(z.number().int().min(1).max(10)),
+  webhookAsyncFanout: z.boolean().default(true),
+
+  validateDateRangeLimit: z.boolean().default(true),
 
   syncIntervalMinutes: numberFromEnv(0).pipe(z.number().int().min(0)),
   sandboxRateLimitRps: numberFromEnv(3).pipe(z.number().positive().max(1000)),
@@ -139,6 +142,18 @@ export function loadConfig(
       overrides.webhookFanoutTimeoutMs ?? env.WEBHOOK_FANOUT_TIMEOUT_MS,
     webhookFanoutMaxAttempts:
       overrides.webhookFanoutMaxAttempts ?? env.WEBHOOK_FANOUT_MAX_ATTEMPTS,
+    webhookAsyncFanout:
+      overrides.webhookAsyncFanout ??
+      (env.WEBHOOK_ASYNC_FANOUT !== undefined
+        ? env.WEBHOOK_ASYNC_FANOUT !== "false" && env.WEBHOOK_ASYNC_FANOUT !== "0"
+        : true),
+
+    validateDateRangeLimit:
+      overrides.validateDateRangeLimit ??
+      (env.VALIDATE_DATE_RANGE_LIMIT !== undefined
+        ? env.VALIDATE_DATE_RANGE_LIMIT !== "false" &&
+          env.VALIDATE_DATE_RANGE_LIMIT !== "0"
+        : true),
 
     syncIntervalMinutes: overrides.syncIntervalMinutes ?? env.SYNC_INTERVAL_MINUTES,
     sandboxRateLimitRps: overrides.sandboxRateLimitRps ?? env.SANDBOX_RATE_LIMIT_RPS,

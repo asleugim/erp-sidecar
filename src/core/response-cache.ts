@@ -95,14 +95,22 @@ export class ResponseCache {
 }
 
 /**
- * Maps Bling API v3 webhook event names to affected REST path prefixes for cache invalidation.
+ * Maps all 7 official Bling API v3 webhook resource names to affected REST path prefixes:
+ * - order, product, stock, virtual_stock, product_supplier, invoice, consumer_invoice
  */
 export function webhookEventToResourcePrefixes(eventName: string): string[] {
   const lower = eventName.toLowerCase();
+  if (lower.startsWith("product_supplier")) {
+    return ["/produtos", "/fornecedores"];
+  }
   if (lower.startsWith("product") || lower.startsWith("produto")) {
     return ["/produtos", "/estoques"];
   }
-  if (lower.startsWith("stock") || lower.startsWith("estoque")) {
+  if (
+    lower.startsWith("virtual_stock") ||
+    lower.startsWith("stock") ||
+    lower.startsWith("estoque")
+  ) {
     return ["/estoques", "/produtos"];
   }
   if (lower.startsWith("order") || lower.startsWith("pedido")) {
@@ -111,8 +119,11 @@ export function webhookEventToResourcePrefixes(eventName: string): string[] {
   if (lower.startsWith("contact") || lower.startsWith("contato")) {
     return ["/contatos"];
   }
-  if (lower.startsWith("invoice") || lower.startsWith("nfe") || lower.startsWith("nfce")) {
-    return ["/nfe", "/nfce", "/pedidos"];
+  if (lower.startsWith("consumer_invoice") || lower.startsWith("nfce")) {
+    return ["/nfce", "/pedidos"];
+  }
+  if (lower.startsWith("invoice") || lower.startsWith("nfe")) {
+    return ["/nfe", "/pedidos"];
   }
   return ["*"];
 }

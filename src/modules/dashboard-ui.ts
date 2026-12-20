@@ -279,7 +279,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       <button id="btnRefreshOauth">Forçar Refresh OAuth2</button>
       ${
         options.mode === "sandbox"
-          ? `<button id="btnSimWebhook">Simular Webhook Assinado (stock.changed)</button>`
+          ? `<button id="btnSimWebhook">Simular Webhook Assinado (stock.updated)</button>`
           : ""
       }
       <div id="toast" class="toast"></div>
@@ -619,11 +619,11 @@ Content-Type: application/json
       simBtn.addEventListener("click", async () => {
         try {
           const randStock = Math.floor(Math.random() * 9) + 1;
-          showToast("Disparando webhook stock.changed (saldo=" + randStock + ")...");
+          showToast("Disparando webhook stock.updated (saldo=" + randStock + ")...");
           await apiFetch("/_sidecar/sandbox/emit-webhook", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ event: "stock.changed", data: { produto: { id: 1001 }, saldoFisicoTotal: randStock } }),
+            body: JSON.stringify({ event: "stock.updated", data: { produto: { id: 1001 }, saldoFisicoTotal: randStock } }),
           });
           showToast("Webhook assinado processado! Estoque do produto #1001 atualizado para " + randStock + ".");
           await refreshAll();

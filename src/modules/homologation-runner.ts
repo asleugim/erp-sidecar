@@ -5,12 +5,18 @@ export interface HomologationStepResult {
   method: string;
   path: string;
   status: number;
+  durationMs: number;
+  attempts: number;
   receivedHash: string | null;
 }
 
 export interface HomologationReport {
   success: boolean;
   tenantId: string;
+  totalDurationMs: number;
+  maxStepGapMs: number;
+  withinOfficialTimeLimits: boolean; // <= 10s total and <= 2s per step per developer.bling.com.br/homologacao
+  tokenRefreshTriggered: boolean;
   steps: HomologationStepResult[];
   error?: string;
 }
@@ -18,31 +24,49 @@ export interface HomologationReport {
 /**
  * Automates the official Bling API v3 public app homologation chain:
  *   1. GET    /homologacao/produtos
- *   2. POST   /homologacao/produtos             (forwards x-bling-homologacao)
- *   3. PUT    /homologacao/produtos/:id         (forwards x-bling-homologacao)
- *   4. PATCH  /homologacao/produtos/:id/situacoes (forwards x-bling-homologacao)
- *   5. DELETE /homologacao/produtos/:id         (forwards x-bling-homologacao)
+ *   2. POST   /homologacao/produtos               (forwards x-bling-homologacao)
+ *   3. PUT    /homologacao/produtos/:id           (updates nome/descricao -> "Copo", forwards hash;
+ *                                                  automatically refreshes token on intentional 401!)
+ *   4. PATCH  /homologacao/produtos/:id/situacoes (situacao: "I", forwards hash)
+ *   5. DELETE /homologacao/produtos/:id           (forwards hash)
  */
 export async function runHomologationFlow(
   proxy: BlingGatewayProxy,
   tenantId = "default"
 ): Promise<HomologationReport> {
   const steps: HomologationStepResult[] = [];
+  const flowStartedAt = Date.now();
+  let lastCompletedAt = flowStartedAt;
+  let maxStepGapMs = 0;
+  let tokenRefreshTriggered = false;
+
+  const recordTiming = (stepStart: number, attempts: number): number => {
+    const now = Date.now();
+    const gap = stepStart - lastCompletedAt;
+    if (gap > maxStepGapMs) maxStepGapMs = gap;
+    lastCompletedAt = now;
+    if (attempts > 1) tokenRefreshTriggered = true;
+    return now - stepStart;
+  };
 
   try {
     // 1. GET initial sample payload + initial x-bling-homologacao hash
+    const t1 = Date.now();
     const step1 = await proxy.forward({
       tenantId,
       method: "GET",
       pathWithQuery: "/homologacao/produtos",
       bypassCache: true,
     });
+    const d1 = recordTiming(t1, step1.attempts);
     const hash1 = step1.headers["x-bling-homologacao"] ?? null;
     steps.push({
       step: "1. Fetch sample product",
       method: "GET",
       path: "/homologacao/produtos",
       status: step1.status,
+      durationMs: d1,
+      attempts: step1.attempts,
       receivedHash: hash1,
     });
     if (step1.status < 200 || step1.status >= 300 || !hash1) {
@@ -53,6 +77,7 @@ export async function runHomologationFlow(
     const sampleData = parsed1.data ?? {};
 
     // 2. POST product using exact sample data + hash1
+    const t2 = Date.now();
     const step2 = await proxy.forward({
       tenantId,
       method: "POST",
@@ -63,12 +88,15 @@ export async function runHomologationFlow(
       },
       body: JSON.stringify(sampleData),
     });
+    const d2 = recordTiming(t2, step2.attempts);
     const hash2 = step2.headers["x-bling-homologacao"] ?? null;
     steps.push({
       step: "2. Create homologation product",
       method: "POST",
       path: "/homologacao/produtos",
       status: step2.status,
+      durationMs: d2,
+      attempts: step2.attempts,
       receivedHash: hash2,
     });
     if (step2.status < 200 || step2.status >= 300 || !hash2) {
@@ -81,7 +109,15 @@ export async function runHomologationFlow(
       throw new Error("Step 2 did not return created product id.");
     }
 
-    // 3. PUT updated product name ("Copo" requirement in Bling homologation)
+    // 3. PUT updated product ("Copo"): dynamically matches `nome` (OpenAPI 3.0) or `descricao` (legacy docs)
+    const updatedPayload: Record<string, unknown> = { ...sampleData };
+    if ("descricao" in sampleData && !("nome" in sampleData)) {
+      updatedPayload.descricao = "Copo";
+    } else {
+      updatedPayload.nome = "Copo";
+    }
+
+    const t3 = Date.now();
     const step3 = await proxy.forward({
       tenantId,
       method: "PUT",
@@ -90,17 +126,17 @@ export async function runHomologationFlow(
         "content-type": "application/json",
         "x-bling-homologacao": hash2,
       },
-      body: JSON.stringify({
-        ...sampleData,
-        nome: "Copo",
-      }),
+      body: JSON.stringify(updatedPayload),
     });
+    const d3 = recordTiming(t3, step3.attempts);
     const hash3 = step3.headers["x-bling-homologacao"] ?? null;
     steps.push({
-      step: "3. Update homologation product",
+      step: '3. Update product to "Copo" (handles mid-flow 401 refresh)',
       method: "PUT",
       path: `/homologacao/produtos/${productId}`,
       status: step3.status,
+      durationMs: d3,
+      attempts: step3.attempts,
       receivedHash: hash3,
     });
     if (step3.status < 200 || step3.status >= 300 || !hash3) {
@@ -108,6 +144,7 @@ export async function runHomologationFlow(
     }
 
     // 4. PATCH product status to Inactive ("I")
+    const t4 = Date.now();
     const step4 = await proxy.forward({
       tenantId,
       method: "PATCH",
@@ -118,12 +155,15 @@ export async function runHomologationFlow(
       },
       body: JSON.stringify({ situacao: "I" }),
     });
+    const d4 = recordTiming(t4, step4.attempts);
     const hash4 = step4.headers["x-bling-homologacao"] ?? null;
     steps.push({
-      step: "4. Patch homologation product status",
+      step: '4. Patch product status to "I"',
       method: "PATCH",
       path: `/homologacao/produtos/${productId}/situacoes`,
       status: step4.status,
+      durationMs: d4,
+      attempts: step4.attempts,
       receivedHash: hash4,
     });
     if (step4.status < 200 || step4.status >= 300 || !hash4) {
@@ -131,6 +171,7 @@ export async function runHomologationFlow(
     }
 
     // 5. DELETE homologation product
+    const t5 = Date.now();
     const step5 = await proxy.forward({
       tenantId,
       method: "DELETE",
@@ -139,27 +180,40 @@ export async function runHomologationFlow(
         "x-bling-homologacao": hash4,
       },
     });
+    const d5 = recordTiming(t5, step5.attempts);
     const hash5 = step5.headers["x-bling-homologacao"] ?? null;
     steps.push({
       step: "5. Delete homologation product",
       method: "DELETE",
       path: `/homologacao/produtos/${productId}`,
       status: step5.status,
+      durationMs: d5,
+      attempts: step5.attempts,
       receivedHash: hash5,
     });
     if (step5.status < 200 || step5.status >= 300) {
       throw new Error(`Step 5 failed (HTTP ${step5.status})`);
     }
 
+    const totalDurationMs = Date.now() - flowStartedAt;
     return {
       success: true,
       tenantId,
+      totalDurationMs,
+      maxStepGapMs,
+      withinOfficialTimeLimits: totalDurationMs <= 10_000 && maxStepGapMs <= 2_000,
+      tokenRefreshTriggered,
       steps,
     };
   } catch (err) {
+    const totalDurationMs = Date.now() - flowStartedAt;
     return {
       success: false,
       tenantId,
+      totalDurationMs,
+      maxStepGapMs,
+      withinOfficialTimeLimits: totalDurationMs <= 10_000 && maxStepGapMs <= 2_000,
+      tokenRefreshTriggered,
       steps,
       error: err instanceof Error ? err.message : String(err),
     };

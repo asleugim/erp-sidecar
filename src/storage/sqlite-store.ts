@@ -70,6 +70,12 @@ export class SqliteStore implements StorageAdapter {
         expires_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS company_tenants (
+        company_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS daily_quotas (
         tenant_id TEXT NOT NULL,
         date_key TEXT NOT NULL,
@@ -327,6 +333,29 @@ export class SqliteStore implements StorageAdapter {
     return String(row.tenant_id);
   }
 
+  // --- Company ID -> Tenant mapping ---
+
+  mapCompanyToTenant(companyId: string, tenantId: string): void {
+    if (!companyId) return;
+    this.db
+      .prepare(`
+        INSERT INTO company_tenants (company_id, tenant_id, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(company_id) DO UPDATE SET
+          tenant_id = excluded.tenant_id,
+          updated_at = excluded.updated_at
+      `)
+      .run(companyId, tenantId, Date.now());
+  }
+
+  getTenantByCompanyId(companyId: string): string | null {
+    if (!companyId) return null;
+    const row = this.db
+      .prepare(`SELECT tenant_id FROM company_tenants WHERE company_id = ?`)
+      .get(companyId) as Record<string, unknown> | undefined;
+    return row ? String(row.tenant_id) : null;
+  }
+
   // --- Daily Quotas ---
 
   incrementDailyQuota(tenantId: string, dateKey: string): number {
@@ -479,6 +508,12 @@ export class SqliteStore implements StorageAdapter {
       );
   }
 
+  deleteProduct(tenantId: string, productId: number): void {
+    this.db
+      .prepare(`DELETE FROM sync_products WHERE tenant_id = ? AND id = ?`)
+      .run(tenantId, productId);
+  }
+
   updateProductStock(tenantId: string, productId: number, saldo: number): void {
     this.db
       .prepare(`
@@ -559,6 +594,12 @@ export class SqliteStore implements StorageAdapter {
       );
   }
 
+  deleteOrder(tenantId: string, orderId: number): void {
+    this.db
+      .prepare(`DELETE FROM sync_orders WHERE tenant_id = ? AND id = ?`)
+      .run(tenantId, orderId);
+  }
+
   upsertInvoice(i: SyncedInvoice): void {
     this.db
       .prepare(`
@@ -592,6 +633,12 @@ export class SqliteStore implements StorageAdapter {
         i.rawJson,
         i.syncedAt
       );
+  }
+
+  deleteInvoice(tenantId: string, invoiceId: number): void {
+    this.db
+      .prepare(`DELETE FROM sync_invoices WHERE tenant_id = ? AND id = ?`)
+      .run(tenantId, invoiceId);
   }
 
   startSyncRun(tenantId: string, resource: string): number {
@@ -634,6 +681,18 @@ export class SqliteStore implements StorageAdapter {
       finishedAt: r.finished_at === null ? null : Number(r.finished_at),
       errorMessage: r.error_message === null ? null : String(r.error_message),
     }));
+  }
+
+  getLastCompletedSyncAt(tenantId: string, resource: string): number | null {
+    const row = this.db
+      .prepare(`
+        SELECT MAX(finished_at) AS last_at
+        FROM sync_runs
+        WHERE tenant_id = ? AND status = 'completed' AND (resource = ? OR resource = 'all')
+      `)
+      .get(tenantId, resource) as Record<string, unknown> | undefined;
+    if (!row || row.last_at === null || row.last_at === undefined) return null;
+    return Number(row.last_at);
   }
 
   // --- BI & Assist Queries ---

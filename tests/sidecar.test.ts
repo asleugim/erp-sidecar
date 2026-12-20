@@ -10,6 +10,7 @@ import {
   PostgresStore,
   registerProviderPreset,
   signBlingWebhook,
+  splitDateRangeIntoYearlyChunks,
   verifyBlingWebhookSignature,
   type PgQueryExecutor,
   type SidecarRuntime,
@@ -206,6 +207,7 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
       {
         webhookFanoutTargets: ["https://n8n.local/webhook/bling"],
         webhookFanoutMaxAttempts: 1,
+        webhookAsyncFanout: false,
       },
       {
         fanoutFetcher: async (url) => {
@@ -316,15 +318,25 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
 });
 
 describe("Automated Bling v3 Homologation, Admin Auth & Dashboard UI", () => {
-  it("completes the 5-step chained x-bling-homologacao flow", async () => {
+  it("completes the 5-step chained x-bling-homologacao flow including mid-flow 401 refresh and official timing SLAs", async () => {
     const rt = createTestRuntime();
     await rt.init();
     const res = await rt.app.request("/_sidecar/homologate/run", { method: "POST" });
     expect(res.status).toBe(200);
 
-    const report = (await res.json()) as { success: boolean; steps: unknown[] };
+    const report = (await res.json()) as {
+      success: boolean;
+      tokenRefreshTriggered: boolean;
+      withinOfficialTimeLimits: boolean;
+      steps: Array<{ status: number }>;
+    };
     expect(report.success).toBe(true);
+    expect(report.tokenRefreshTriggered).toBe(true);
+    expect(report.withinOfficialTimeLimits).toBe(true);
     expect(report.steps.length).toBe(5);
+    expect(report.steps[2]?.status).toBe(204);
+    expect(report.steps[3]?.status).toBe(204);
+    expect(report.steps[4]?.status).toBe(204);
   });
 
   it("serves lightweight Dashboard UI at /_sidecar/ui with legal notice while enforcing SIDECAR_ADMIN_KEY on data APIs", async () => {
@@ -604,5 +616,145 @@ describe("Modular Provider Preset Registry", () => {
     });
 
     expect(listProviderPresets().some((p) => p.id === "custom-erp-test")).toBe(true);
+  });
+});
+
+describe("Official Bling API v3 Deep Compliance (developer.bling.com.br)", () => {
+  it("blocks GET date-range filters exceeding 1 year pre-flight without spending API quota", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+
+    const blocked = await rt.app.request(
+      "/v3/pedidos/vendas?dataInicial=2024-01-01&dataFinal=2026-06-01"
+    );
+    expect(blocked.status).toBe(400);
+    const errJson = (await blocked.json()) as { error: { type: string } };
+    expect(errJson.error.type).toBe("BAD_REQUEST");
+
+    const snap = rt.metrics.snapshot() as { counters: Record<string, number> };
+    expect(snap.counters.proxyUpstreamCalls).toBe(0);
+
+    // Valid <= 365 days range passes normally
+    const ok = await rt.app.request(
+      "/v3/pedidos/vendas?dataInicial=2026-01-01&dataFinal=2026-12-20"
+    );
+    expect(ok.status).toBe(200);
+  });
+
+  it("fast-ACKs webhooks in async mode (<5s Bling timeout), auto-routes by companyId, and handles all 7 official webhook types", async () => {
+    let fanoutReceivedTenant = "";
+    const rt = createTestRuntime(
+      {
+        webhookFanoutTargets: ["https://slow-n8n.local/webhook"],
+        webhookAsyncFanout: true,
+      },
+      {
+        fanoutFetcher: async (_url, init) => {
+          await new Promise((r) => setTimeout(r, 80));
+          fanoutReceivedTenant = init.headers["X-Sidecar-Tenant"] ?? "";
+          return { ok: true, status: 200, text: async () => "ok" };
+        },
+      }
+    );
+    await rt.init();
+
+    // Sync tenant "loja-br" -> auto-discovers sandbox-company-001 -> "loja-br"
+    await rt.syncEngine.syncAll("loja-br", "all");
+
+    // 1. Send signed webhook WITHOUT X-Tenant-Id header -> must auto-route to "loja-br" via companyId and fast-ACK 202!
+    const signedDelete = rt.sandbox!.createSignedWebhook({
+      eventId: "evt-del-1004",
+      event: "product.deleted",
+      companyId: "sandbox-company-001",
+      data: { id: 1004 },
+    });
+
+    const t0 = Date.now();
+    const res = await rt.app.request("/_sidecar/webhooks/bling", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": signedDelete.signatureHeader,
+      },
+      body: signedDelete.rawBody,
+    });
+    const elapsedMs = Date.now() - t0;
+    expect(res.status).toBe(202);
+    expect(elapsedMs).toBeLessThan(70); // Returned before slow 80ms fanout!
+
+    const resJson = (await res.json()) as {
+      asyncFanout: boolean;
+      resolvedTenantId: string;
+    };
+    expect(resJson.asyncFanout).toBe(true);
+    expect(resJson.resolvedTenantId).toBe("loja-br");
+
+    await rt.webhookHub.flushPendingFanouts();
+    expect(fanoutReceivedTenant).toBe("loja-br");
+
+    // Product 1004 should be deleted from loja-br SQL mirror
+    const counts = await rt.store.getSyncCounts("loja-br");
+    expect(counts.products).toBe(3);
+
+    // 2. Test consumer_invoice.created (NFC-e) webhook
+    const signedNfce = rt.sandbox!.createSignedWebhook({
+      eventId: "evt-nfce-9001",
+      event: "consumer_invoice.created",
+      companyId: "sandbox-company-001",
+      data: { id: 9001, numero: "009001", serie: "65", valorNota: 120.5, situacao: "Autorizada" },
+    });
+    const nfceRes = await rt.app.request("/_sidecar/webhooks/bling?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": signedNfce.signatureHeader,
+      },
+      body: signedNfce.rawBody,
+    });
+    expect(nfceRes.status).toBe(200);
+    expect((await rt.store.getSyncCounts("loja-br")).invoices).toBe(2);
+  });
+
+  it("supports incremental watermark sync and yearly chunk splitting for multi-year ranges", async () => {
+    const chunks = splitDateRangeIntoYearlyChunks("2024-01-01", "2026-12-20");
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+
+    const rt = createTestRuntime();
+    await rt.init();
+
+    // First run (full) sets watermark
+    const r1 = await rt.syncEngine.syncAll("default", "all", { mode: "full" });
+    expect(r1.mode).toBe("full");
+
+    // Second run (incremental) automatically applies dataAlteracaoInicial watermark
+    const r2 = await rt.syncEngine.syncAll("default", "products", { mode: "incremental" });
+    expect(r2.mode).toBe("incremental");
+    expect(r2.sinceApplied).toBeTruthy();
+  });
+
+  it("renders friendly HTML UI on OAuth2 callback for both success and access_denied errors", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+
+    // Error HTML page when user cancels authorization
+    const denied = await rt.app.request("/_sidecar/oauth/callback?error=access_denied");
+    expect(denied.status).toBe(400);
+    expect(denied.headers.get("content-type")).toContain("text/html");
+    const deniedHtml = await denied.text();
+    expect(deniedHtml).toContain("Nao foi possivel concluir a autorizacao");
+    expect(deniedHtml).toContain("LWSA S/A");
+
+    // Full authorize -> callback HTML success flow
+    const authRes = await rt.app.request("/_sidecar/oauth/authorize?tenant=loja-web&format=json");
+    const { state } = (await authRes.json()) as { state: string };
+
+    const okRes = await rt.app.request(
+      `/_sidecar/oauth/callback?code=sbx-code-1&state=${encodeURIComponent(state)}`
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("content-type")).toContain("text/html");
+    const okHtml = await okRes.text();
+    expect(okHtml).toContain("Autorizacao concluida com sucesso");
+    expect(okHtml).toContain("sandbox-company-001");
   });
 });

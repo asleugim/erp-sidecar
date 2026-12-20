@@ -3,7 +3,11 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SidecarConfig } from "./config.js";
 import { MetricsRegistry } from "./core/metrics.js";
 import { OAuthManager, type UpstreamTransport } from "./core/oauth-manager.js";
-import { BlingGatewayProxy, LiveUpstreamTransport } from "./core/proxy.js";
+import {
+  BlingDateRangeError,
+  BlingGatewayProxy,
+  LiveUpstreamTransport,
+} from "./core/proxy.js";
 import {
   CircuitBreakerOpenError,
   QuotaExceededError,
@@ -20,7 +24,11 @@ import { renderDashboardHtml } from "./modules/dashboard-ui.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { SidecarMcpServer } from "./modules/mcp-server.js";
 import { BlingSandboxServer } from "./modules/sandbox-server.js";
-import { BlingSyncEngine, type SyncResource } from "./modules/sync-engine.js";
+import {
+  BlingSyncEngine,
+  type SyncMode,
+  type SyncResource,
+} from "./modules/sync-engine.js";
 import { timingSafeStringEqual } from "./storage/crypto.js";
 import { PostgresStore } from "./storage/postgres-store.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
@@ -301,25 +309,59 @@ export function createSidecarApp(
   });
 
   app.get("/_sidecar/oauth/callback", async (c) => {
+    const wantsJson =
+      c.req.query("format") === "json" ||
+      (c.req.header("accept") ?? "").includes("application/json");
+    const oauthError = c.req.query("error");
+    const oauthErrorDesc = c.req.query("error_description");
     const code = c.req.query("code");
     const state = c.req.query("state");
+
+    if (oauthError) {
+      const msg = oauthErrorDesc || `Autorizacao recusada pelo usuario (${oauthError}).`;
+      if (wantsJson) {
+        return c.json({ error: oauthError, message: msg }, 400);
+      }
+      return c.html(renderOAuthCallbackHtml({ ok: false, message: msg }), 400);
+    }
+
     if (!code || !state) {
-      return c.json({ error: "Missing required query params: code and state." }, 400);
+      const msg = "Parametros obrigatorios ausentes: code e state.";
+      if (wantsJson) {
+        return c.json({ error: "missing_oauth_params", message: msg }, 400);
+      }
+      return c.html(renderOAuthCallbackHtml({ ok: false, message: msg }), 400);
     }
 
     try {
       const token = await oauth.handleAuthorizationCallback(code, state);
-      return c.json({
-        status: "authorized",
-        tenantId: token.tenantId,
-        expiresAt: new Date(token.expiresAt).toISOString(),
-        refreshExpiresAt: new Date(token.refreshExpiresAt).toISOString(),
-      });
-    } catch (err) {
-      return c.json(
-        { error: "oauth_callback_failed", message: errorMessage(err) },
-        400
+      const companyId = await syncEngine.discoverCompanyBinding(token.tenantId);
+
+      if (wantsJson) {
+        return c.json({
+          status: "authorized",
+          tenantId: token.tenantId,
+          companyId,
+          expiresAt: new Date(token.expiresAt).toISOString(),
+          refreshExpiresAt: new Date(token.refreshExpiresAt).toISOString(),
+        });
+      }
+
+      return c.html(
+        renderOAuthCallbackHtml({
+          ok: true,
+          tenantId: token.tenantId,
+          companyId,
+          expiresAtIso: new Date(token.expiresAt).toISOString(),
+        }),
+        200
       );
+    } catch (err) {
+      const msg = errorMessage(err);
+      if (wantsJson) {
+        return c.json({ error: "oauth_callback_failed", message: msg }, 400);
+      }
+      return c.html(renderOAuthCallbackHtml({ ok: false, message: msg }), 400);
     }
   });
 
@@ -344,19 +386,30 @@ export function createSidecarApp(
     }
   });
 
-  // --- Webhook Hub (Verify HMAC, Dedup, Cache Invalidation, Real-time Sync, Fan-out & DLQ) ---
+  // --- Webhook Hub (Verify HMAC, Dedup, Cache Invalidation, Real-time Sync, Async <5s Fan-out & DLQ) ---
   app.post("/_sidecar/webhooks/bling", async (c) => {
+    const explicitTenantHeader = Boolean(
+      c.req.header("x-tenant-id") || c.req.query("tenant")
+    );
     const tenantId = resolveTenantId(c);
     const rawBody = await c.req.text();
     const signatureHeader = c.req.header("x-bling-signature-256");
+    const awaitFanout =
+      c.req.query("sync") === "true"
+        ? true
+        : c.req.query("sync") === "false"
+          ? false
+          : undefined;
 
     try {
       const result = await webhookHub.ingest({
         tenantId,
+        explicitTenantHeader,
         rawBody,
         signatureHeader,
+        awaitFanout,
       });
-      return c.json(result, 200);
+      return c.json(result, result.asyncFanout ? 202 : 200);
     } catch (err) {
       if (err instanceof WebhookSignatureError) {
         return c.json({ error: "invalid_signature", message: err.message }, 401);
@@ -393,8 +446,14 @@ export function createSidecarApp(
   // --- Integrated SQL / BI Sync Engine ---
   app.post("/_sidecar/sync/run", async (c) => {
     const tenantId = resolveTenantId(c);
-    const body = (await c.req.json().catch(() => ({}))) as { resource?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      resource?: string;
+      mode?: string;
+      since?: string;
+    };
     const resourceParam = body.resource ?? c.req.query("resource") ?? "all";
+    const modeParam = body.mode ?? c.req.query("mode") ?? "full";
+    const sinceParam = body.since ?? c.req.query("since");
     const allowed: SyncResource[] = ["all", "products", "contacts", "orders", "invoices"];
     if (!allowed.includes(resourceParam as SyncResource)) {
       return c.json(
@@ -402,9 +461,15 @@ export function createSidecarApp(
         400
       );
     }
+    if (modeParam !== "full" && modeParam !== "incremental") {
+      return c.json({ error: 'Invalid mode. Allowed: "full", "incremental".' }, 400);
+    }
 
     try {
-      const report = await syncEngine.syncAll(tenantId, resourceParam as SyncResource);
+      const report = await syncEngine.syncAll(tenantId, resourceParam as SyncResource, {
+        mode: modeParam as SyncMode,
+        since: sinceParam,
+      });
       return c.json(report, report.errors.length === 0 ? 200 : 207);
     } catch (err) {
       return c.json({ error: "sync_failed", message: errorMessage(err) }, 409);
@@ -505,7 +570,7 @@ export function createSidecarApp(
       data?: Record<string, unknown>;
     };
 
-    const event = body.event ?? "stock.changed";
+    const event = body.event ?? "stock.updated";
     const data = body.data ?? {
       produto: { id: 1001 },
       saldoFisicoTotal: 5,
@@ -570,6 +635,9 @@ export function createSidecarApp(
 
       return c.body(result.body, status, result.headers);
     } catch (err) {
+      if (err instanceof BlingDateRangeError) {
+        return c.json(err.toBlingErrorResponse(), 400);
+      }
       if (err instanceof QuotaExceededError) {
         return c.json(
           { error: "quota_exceeded", message: err.message },
@@ -613,6 +681,7 @@ export function createSidecarApp(
     },
     async close() {
       syncEngine.stopSchedule();
+      await webhookHub.flushPendingFanouts();
       await store.close();
     },
   };
@@ -626,4 +695,60 @@ function resolveTenantId(c: Context): string {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderOAuthCallbackHtml(params: {
+  ok: boolean;
+  tenantId?: string;
+  companyId?: string | null;
+  expiresAtIso?: string;
+  message?: string;
+}): string {
+  const title = params.ok
+    ? "Autorizacao concluida com sucesso"
+    : "Nao foi possivel concluir a autorizacao";
+  const accent = params.ok ? "#34d399" : "#f87171";
+  const details = params.ok
+    ? `<p>A conta Bling foi conectada ao <strong>ERP Sidecar</strong> com renovacao automatica de token (Single-Flight Lock).</p>
+       <ul>
+         <li><strong>Tenant:</strong> <code>${escapeHtml(params.tenantId ?? "default")}</code></li>
+         ${params.companyId ? `<li><strong>Company ID (Webhooks):</strong> <code>${escapeHtml(params.companyId)}</code></li>` : ""}
+         <li><strong>Access Token valido ate:</strong> <code>${escapeHtml(params.expiresAtIso ?? "")}</code></li>
+       </ul>`
+    : `<p>${escapeHtml(params.message ?? "Erro desconhecido no fluxo OAuth 2.0.")}</p>
+       <p>Tente iniciar a autorizacao novamente a partir do aplicativo ou verifique as credenciais configuradas.</p>`;
+
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ERP Sidecar — ${title}</title>
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0b1020; color:#e6edf7; display:grid; place-items:center; min-height:100vh; padding:20px; }
+    .card { max-width:540px; width:100%; background:#121a2f; border:1px solid #26355a; border-radius:14px; padding:28px; box-shadow:0 20px 50px rgba(0,0,0,.35); }
+    h1 { margin:0 0 12px; font-size:1.3rem; color:${accent}; }
+    p, li { color:#cbd5e1; line-height:1.55; font-size:0.95rem; }
+    code { background:#0b1020; padding:2px 6px; border-radius:6px; font-family:monospace; color:#38bdf8; }
+    a.btn { display:inline-block; margin-top:14px; padding:9px 16px; border-radius:8px; background:#0284c7; color:#fff; text-decoration:none; font-weight:600; }
+    footer { margin-top:20px; padding-top:12px; border-top:1px solid #26355a; font-size:0.75rem; color:#93a4c3; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>${title}</h1>
+    ${details}
+    <a class="btn" href="/_sidecar/ui">Abrir Dashboard ERP Sidecar</a>
+    <footer>Projeto independente, open source (MIT) e nao oficial. Bling e marca da LWSA S/A (CNPJ 02.351.877/0011-24).</footer>
+  </main>
+</body>
+</html>`;
 }

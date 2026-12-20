@@ -142,6 +142,10 @@ export interface StorageAdapter {
   saveOAuthState(state: string, tenantId: string, ttlMs?: number): MaybePromise<void>;
   consumeOAuthState(state: string): MaybePromise<string | null>;
 
+  // Company ID -> Tenant mapping (Bling sends companyId in webhooks across multi-tenant apps)
+  mapCompanyToTenant(companyId: string, tenantId: string): MaybePromise<void>;
+  getTenantByCompanyId(companyId: string): MaybePromise<string | null>;
+
   // Daily quotas
   incrementDailyQuota(tenantId: string, dateKey: string): MaybePromise<number>;
   getDailyQuota(tenantId: string, dateKey: string): MaybePromise<number>;
@@ -164,10 +168,13 @@ export interface StorageAdapter {
 
   // SQL / BI Sync Mirror
   upsertProduct(p: SyncedProduct): MaybePromise<void>;
+  deleteProduct(tenantId: string, productId: number): MaybePromise<void>;
   updateProductStock(tenantId: string, productId: number, saldo: number): MaybePromise<void>;
   upsertContact(c: SyncedContact): MaybePromise<void>;
   upsertOrder(o: SyncedOrder): MaybePromise<void>;
+  deleteOrder(tenantId: string, orderId: number): MaybePromise<void>;
   upsertInvoice(i: SyncedInvoice): MaybePromise<void>;
+  deleteInvoice(tenantId: string, invoiceId: number): MaybePromise<void>;
   startSyncRun(tenantId: string, resource: string): MaybePromise<number>;
   finishSyncRun(
     id: number,
@@ -176,6 +183,7 @@ export interface StorageAdapter {
     errorMessage?: string
   ): MaybePromise<void>;
   listSyncRuns(tenantId: string, limit?: number): MaybePromise<SyncRunRecord[]>;
+  getLastCompletedSyncAt(tenantId: string, resource: string): MaybePromise<number | null>;
 
   // BI & Pós-Venda Assist queries
   getSyncCounts(tenantId: string): MaybePromise<SyncEntityCounts>;

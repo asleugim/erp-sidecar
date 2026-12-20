@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS oauth_states (
 
 CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states (expires_at);
 
+CREATE TABLE IF NOT EXISTS company_tenants (
+  company_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS daily_quotas (
   tenant_id TEXT NOT NULL,
   date_key DATE NOT NULL,
@@ -204,6 +210,7 @@ LEFT JOIN sync_invoices i
 -- while allowing backend/postgres/service_role connections used by ERP Sidecar.
 ALTER TABLE oauth_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE oauth_states ENABLE ROW LEVEL SECURITY;
+ALTER TABLE company_tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE daily_quotas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE webhook_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE webhook_dlq ENABLE ROW LEVEL SECURITY;

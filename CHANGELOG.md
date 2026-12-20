@@ -5,6 +5,17 @@ All notable changes to **ERP Sidecar** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Fast-ACK asynchronous webhook fan-out (`WEBHOOK_ASYNC_FANOUT=true`) guaranteeing HTTP `202` in <20ms to comply with Bling's strict 5-second webhook timeout and prevent 3-day retry disablement.
+- Full support for all 7 official Bling API v3 webhook resources (`order`, `product`, `stock`, `virtual_stock` with `vinculoComplexo` >200-component resync trigger, `product_supplier`, `invoice`, `consumer_invoice`) plus `*.deleted` mirror synchronization.
+- Automatic multi-tenant `companyId -> tenantId` webhook routing discovered via `GET /empresas/me/dados-basicos`.
+- Pre-flight 1-year date-range filter validator (`*Inicial` / `*Final` params) preventing wasted quota and IP-ban error bursts per `developer.bling.com.br/limites`.
+- True incremental sync mode (`mode: "incremental"` using `dataAlteracaoInicial` / `dataEmissaoInicial` watermarks + automatic <=360-day chunking).
+- Public-app compliant friendly HTML UI on `GET /_sidecar/oauth/callback` for both authorization success and error states (while preserving JSON via `?format=json` or `Accept: application/json`).
+- Authentic Bling homologation simulation in Sandbox: intentional mid-flow `401` token revocation (verifying automatic `refresh_token` recovery), OpenAPI `204 No Content` responses, dynamic `nome`/`descricao` -> `"Copo"`, and SLA audit (`<=10s` total / `<=2s` per step).
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

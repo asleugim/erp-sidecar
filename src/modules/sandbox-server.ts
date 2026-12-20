@@ -16,12 +16,17 @@ interface HomologationState {
   expectedHeader: string | null;
   productId: number | null;
   productPayload: Record<string, unknown> | null;
+  startedAt: number | null;
+  lastStepAt: number | null;
+  simulated401Fired: boolean;
 }
 
 export interface BlingSandboxOptions {
   clientId: string;
   clientSecret: string;
   rateLimitRps: number;
+  /** Official Bling homologation revokes access_token once mid-flow to test refresh_token handling. */
+  simulateHomologation401?: boolean;
 }
 
 /**
@@ -42,12 +47,16 @@ export class BlingSandboxServer implements UpstreamTransport {
     expectedHeader: null,
     productId: null,
     productPayload: null,
+    startedAt: null,
+    lastStepAt: null,
+    simulated401Fired: false,
   };
 
   private products: Array<Record<string, unknown>> = [];
   private contacts: Array<Record<string, unknown>> = [];
   private orders: Array<Record<string, unknown>> = [];
   private invoices: Array<Record<string, unknown>> = [];
+  private deposits: Array<Record<string, unknown>> = [];
   private nextId = 5000;
 
   constructor(private readonly options: BlingSandboxOptions) {
@@ -168,6 +177,11 @@ export class BlingSandboxServer implements UpstreamTransport {
         linkDanfe: "https://sandbox.erp-sidecar.local/danfe/000842.pdf",
       },
     ];
+
+    this.deposits = [
+      { id: 1, descricao: "Deposito Principal SP", situacao: 1, padrao: true },
+      { id: 2, descricao: "Fulfillment Sul", situacao: 1, padrao: false },
+    ];
   }
 
   /**
@@ -207,6 +221,9 @@ export class BlingSandboxServer implements UpstreamTransport {
       expectedHeader: null,
       productId: null,
       productPayload: null,
+      startedAt: null,
+      lastStepAt: null,
+      simulated401Fired: false,
     };
   }
 
@@ -252,10 +269,28 @@ export class BlingSandboxServer implements UpstreamTransport {
     if (!bearer || !this.isValidAccessToken(bearer)) {
       return jsonResponse(401, {
         error: {
-          type: "invalid_token",
+          type: "UNAUTHENTICATED",
           message: "Token de acesso invalido ou expirado (Sandbox).",
+          description: "Utilize o refresh_token em /Api/v3/oauth/token para obter um novo token.",
         },
       });
+    }
+
+    // Company basic info (used for multi-tenant companyId -> tenantId webhook auto-routing)
+    if (pathname === "/empresas/me/dados-basicos" && method === "GET") {
+      return jsonResponse(200, {
+        data: {
+          id: "sandbox-company-001",
+          nome: "Empresa Sandbox ERP Sidecar Ltda",
+          cnpj: "00000000000191",
+          email: "sandbox@erp-sidecar.local",
+        },
+      });
+    }
+
+    // Deposits (Warehouses)
+    if (pathname === "/depositos" && method === "GET") {
+      return jsonResponse(200, { data: paginate(this.deposits, url.searchParams) });
     }
 
     // Homologation state machine (/homologacao/produtos)
@@ -424,6 +459,7 @@ export class BlingSandboxServer implements UpstreamTransport {
     // Step 1: GET /homologacao/produtos
     if (method === "GET" && pathname === "/homologacao/produtos") {
       const hash = nextHash();
+      const now = Date.now();
       const samplePayload = {
         nome: "Copo Termico ERP Sidecar",
         preco: 89.9,
@@ -434,17 +470,42 @@ export class BlingSandboxServer implements UpstreamTransport {
         expectedHeader: hash,
         productId: null,
         productPayload: samplePayload,
+        startedAt: now,
+        lastStepAt: now,
+        simulated401Fired: false,
       };
       return jsonResponse(200, { data: samplePayload }, { "x-bling-homologacao": hash });
+    }
+
+    // Official Bling homologation time limits: <= 10s total, <= 2s between requests
+    const now = Date.now();
+    if (this.homologation.startedAt && now - this.homologation.startedAt > 10_000) {
+      return jsonResponse(400, {
+        error: {
+          type: "BAD_REQUEST",
+          message: "Tempo limite total de 10 segundos da homologacao excedido.",
+          description: "Reinicie o fluxo a partir de GET /homologacao/produtos.",
+        },
+      });
+    }
+    if (this.homologation.lastStepAt && now - this.homologation.lastStepAt > 2_000) {
+      return jsonResponse(400, {
+        error: {
+          type: "BAD_REQUEST",
+          message: "Intervalo maximo de 2 segundos entre requisicoes da homologacao excedido.",
+          description: "Revise o pacing entre etapas e reinicie o fluxo.",
+        },
+      });
     }
 
     // All subsequent steps require matching x-bling-homologacao header
     if (!incomingHash || incomingHash !== this.homologation.expectedHeader) {
       return jsonResponse(400, {
         error: {
-          type: "HOMOLOGATION_HEADER_MISMATCH",
+          type: "BAD_REQUEST",
           message:
             "Header x-bling-homologacao ausente ou divergente da etapa anterior.",
+          description: "Informe o hash x-bling-homologacao retornado na resposta anterior.",
         },
       });
     }
@@ -461,23 +522,53 @@ export class BlingSandboxServer implements UpstreamTransport {
       this.homologation.expectedHeader = hash;
       this.homologation.productId = id;
       this.homologation.productPayload = parseJsonSafe(rawBody);
-      return jsonResponse(201, { data: { id } }, { "x-bling-homologacao": hash });
+      this.homologation.lastStepAt = now;
+      return jsonResponse(
+        201,
+        { data: { id, ...this.homologation.productPayload } },
+        { "x-bling-homologacao": hash }
+      );
     }
 
     // Step 3: PUT /homologacao/produtos/:id
+    // Official Bling homologation revokes access_token once mid-flow to validate refresh_token usage!
     if (
       method === "PUT" &&
       pathname === `/homologacao/produtos/${this.homologation.productId}` &&
       this.homologation.expectedStep === "PUT"
     ) {
+      if (
+        this.options.simulateHomologation401 !== false &&
+        !this.homologation.simulated401Fired
+      ) {
+        this.homologation.simulated401Fired = true;
+        this.invalidateAccessTokens();
+        return jsonResponse(401, {
+          error: {
+            type: "UNAUTHENTICATED",
+            message:
+              "Access token invalidado propositalmente durante a homologacao (Sandbox). Renove com refresh_token.",
+            description: "Conforme developer.bling.com.br/homologacao, utilize o refresh_token e repita o passo.",
+          },
+        });
+      }
+
+      const body = parseJsonSafe(rawBody);
+      if (body.nome !== "Copo" && body.descricao !== "Copo") {
+        return jsonResponse(400, {
+          error: {
+            type: "VALIDATION_ERROR",
+            message: 'Passo 3 da homologacao exige alteracao do nome/descricao para "Copo".',
+            description: 'Envie nome: "Copo" (ou descricao: "Copo") no PUT.',
+          },
+        });
+      }
+
       const hash = nextHash();
       this.homologation.expectedStep = "PATCH";
       this.homologation.expectedHeader = hash;
-      return jsonResponse(
-        200,
-        { data: { id: this.homologation.productId } },
-        { "x-bling-homologacao": hash }
-      );
+      this.homologation.lastStepAt = now;
+      return jsonResponse(204, null, { "x-bling-homologacao": hash });
     }
 
     // Step 4: PATCH /homologacao/produtos/:id/situacoes
@@ -489,6 +580,7 @@ export class BlingSandboxServer implements UpstreamTransport {
       const hash = nextHash();
       this.homologation.expectedStep = "DELETE";
       this.homologation.expectedHeader = hash;
+      this.homologation.lastStepAt = now;
       return jsonResponse(204, null, { "x-bling-homologacao": hash });
     }
 
@@ -501,11 +593,8 @@ export class BlingSandboxServer implements UpstreamTransport {
       const hash = nextHash();
       this.homologation.expectedStep = "DONE";
       this.homologation.expectedHeader = hash;
-      return jsonResponse(
-        200,
-        { data: { message: "Homologacao concluida com sucesso (Sandbox)." } },
-        { "x-bling-homologacao": hash }
-      );
+      this.homologation.lastStepAt = now;
+      return jsonResponse(204, null, { "x-bling-homologacao": hash });
     }
 
     return jsonResponse(400, {

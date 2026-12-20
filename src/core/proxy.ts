@@ -81,6 +81,65 @@ const PASS_THROUGH_RESPONSE_HEADERS = [
   "x-ratelimit-limit",
 ];
 
+export class BlingDateRangeError extends Error {
+  readonly status = 400;
+  readonly fieldPair: [string, string];
+
+  constructor(startParam: string, endParam: string, daysSpan: number) {
+    super(
+      `Date filter range (${startParam} -> ${endParam}) spans ${daysSpan} days, exceeding Bling API v3 official maximum of 365 days (1 year).`
+    );
+    this.name = "BlingDateRangeError";
+    this.fieldPair = [startParam, endParam];
+  }
+
+  toBlingErrorResponse(): Record<string, unknown> {
+    return {
+      error: {
+        type: "BAD_REQUEST",
+        message: "Intervalo de datas superior a 1 ano bloqueado preventivamente pelo ERP Sidecar.",
+        description: this.message,
+        fields: [
+          {
+            code: 400,
+            msg: "Requests GET com filtros por periodo superiores a 1 ano retornam HTTP 400 na API v3 do Bling.",
+            element: `${this.fieldPair[0]},${this.fieldPair[1]}`,
+          },
+        ],
+      },
+    };
+  }
+}
+
+const MAX_BLING_DATE_RANGE_DAYS = 365;
+
+/**
+ * Validates Bling API v3 official date-range limit (`developer.bling.com.br/limites`):
+ * Any GET request with `*Inicial` / `*Final` filters spanning > 1 year returns HTTP 400.
+ * Catching this pre-flight avoids burning rate-limit quota and IP-ban error counters.
+ */
+export function validateBlingDateRangeParams(pathWithQuery: string): void {
+  const queryIndex = pathWithQuery.indexOf("?");
+  if (queryIndex === -1) return;
+
+  const params = new URLSearchParams(pathWithQuery.slice(queryIndex + 1));
+  for (const [key, startRaw] of params.entries()) {
+    if (!key.endsWith("Inicial")) continue;
+    const endKey = `${key.slice(0, -"Inicial".length)}Final`;
+    const endRaw = params.get(endKey);
+    if (!endRaw) continue;
+
+    const startMs = Date.parse(startRaw.replace(" ", "T"));
+    const endMs = Date.parse(endRaw.replace(" ", "T"));
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+
+    const diffDays = Math.ceil(Math.abs(endMs - startMs) / 86_400_000);
+    if (diffDays > MAX_BLING_DATE_RANGE_DAYS) {
+      throw new BlingDateRangeError(key, endKey, diffDays);
+    }
+  }
+}
+
 /**
  * Smart Reverse Proxy for Bling API v3:
  * - Injects centralized OAuth2 Bearer tokens per tenant
@@ -102,6 +161,12 @@ export class BlingGatewayProxy {
     this.metrics.inc("proxyRequestsTotal");
 
     const method = input.method.toUpperCase();
+
+    // Official Bling v3 rule: GET period filters (*Inicial/*Final) cannot exceed 1 year
+    if (method === "GET" && this.config.validateDateRangeLimit) {
+      validateBlingDateRangeParams(input.pathWithQuery);
+    }
+
     const isCacheableGet = method === "GET" && this.cache.isEnabled && !input.bypassCache;
 
     if (isCacheableGet) {

@@ -6,7 +6,11 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
-import type { BlingSyncEngine, SyncResource } from "./sync-engine.js";
+import type {
+  BlingSyncEngine,
+  SyncMode,
+  SyncResource,
+} from "./sync-engine.js";
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -133,7 +137,7 @@ const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "erp_sync_now",
     description:
-      "Triggers an incremental SQL/BI sync through the rate-limited gateway (respects 2.5 req/s pacing and OAuth2 lock).",
+      "Triggers a full or incremental (dataAlteracaoInicial) SQL/BI sync through the rate-limited gateway (respects 2.5 req/s pacing, 1-year Bling date-range chunking, and OAuth2 lock).",
     inputSchema: {
       type: "object",
       properties: {
@@ -142,6 +146,15 @@ const MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           enum: ["all", "products", "contacts", "orders", "invoices"],
           description: "Resource to sync (default: 'all').",
+        },
+        mode: {
+          type: "string",
+          enum: ["full", "incremental"],
+          description: "Sync strategy: 'incremental' uses dataAlteracaoInicial watermark (default: 'incremental').",
+        },
+        since: {
+          type: "string",
+          description: "Optional ISO start date/datetime for incremental sync (e.g. '2026-12-01').",
         },
       },
     },
@@ -417,6 +430,11 @@ export class SidecarMcpServer {
 
         case "erp_sync_now": {
           const rawRes = typeof args.resource === "string" ? args.resource : "all";
+          const rawMode =
+            args.mode === "full" || args.mode === "incremental"
+              ? args.mode
+              : "incremental";
+          const since = typeof args.since === "string" ? args.since : undefined;
           const allowed: SyncResource[] = [
             "all",
             "products",
@@ -429,7 +447,8 @@ export class SidecarMcpServer {
           }
           const report = await this.deps.syncEngine.syncAll(
             tenantId,
-            rawRes as SyncResource
+            rawRes as SyncResource,
+            { mode: rawMode as SyncMode, since }
           );
           return textResult(report);
         }
