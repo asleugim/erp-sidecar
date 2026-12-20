@@ -1,6 +1,8 @@
 # ERP Sidecar
 
 [![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/erp-sidecar.svg)](https://www.npmjs.com/package/erp-sidecar)
+[![npm downloads](https://img.shields.io/npm/dm/erp-sidecar.svg)](https://www.npmjs.com/package/erp-sidecar)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
@@ -67,7 +69,17 @@ Integrating Brazilian SMB ERPs in production breaks quickly as soon as more than
 
 ## 60-Second Quickstart (Zero Accounts Required — Built-in Sandbox!)
 
-### Option 1: Docker (GHCR — `linux/amd64` & `linux/arm64`)
+### Option 1: Instant via `npx` (Node.js 22.5+, no clone needed)
+
+```bash
+# Bling ERP v3 Sandbox (default)
+npx -y erp-sidecar start --mode sandbox
+
+# Or Olist ERP v3 (formerly Tiny ERP) Sandbox
+npx -y erp-sidecar start --provider olist-v3 --mode sandbox
+```
+
+### Option 2: Docker (GHCR — `linux/amd64` & `linux/arm64`)
 
 ```bash
 docker run -p 8080:8080 -e GATEWAY_MODE=sandbox ghcr.io/asleugim/erp-sidecar:latest
@@ -75,7 +87,7 @@ docker run -p 8080:8080 -e GATEWAY_MODE=sandbox ghcr.io/asleugim/erp-sidecar:lat
 
 Open **`http://localhost:8080/_sidecar/ui`** in your browser to explore the live sandbox Dashboard (BI, Low Stock, Mercado Livre Stock Drift & Q&A, Mercado Pago Reconciliation & PIX, WhatsApp Evolution Bot, Tax Reform RTC, Webhooks & DLQ, and MCP).
 
-### Option 2: Local Node.js (22.5+)
+### Option 3: From Source (Node.js 22.5+)
 
 ```bash
 git clone https://github.com/asleugim/erp-sidecar.git

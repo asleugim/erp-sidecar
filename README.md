@@ -1,6 +1,8 @@
 # ERP Sidecar
 
 [![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/erp-sidecar.svg)](https://www.npmjs.com/package/erp-sidecar)
+[![npm downloads](https://img.shields.io/npm/dm/erp-sidecar.svg)](https://www.npmjs.com/package/erp-sidecar)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
@@ -69,7 +71,17 @@ Quem integra a **API v3 do Bling** em produção com mais de um sistema (e-comme
 
 ## Início Rápido (em menos de 1 minuto — sem precisar de conta Bling!)
 
-### Opção 1 — Docker (imagem oficial GHCR `amd64` / `arm64`)
+### Opção 1 — Instantâneo via `npx` (Node.js 22.5+, sem clonar o repositório)
+
+```bash
+# Bling ERP v3 Sandbox (padrão)
+npx -y erp-sidecar start --mode sandbox
+
+# Ou Olist ERP v3 (antigo Tiny ERP) Sandbox
+npx -y erp-sidecar start --provider olist-v3 --mode sandbox
+```
+
+### Opção 2 — Docker (imagem oficial GHCR `amd64` / `arm64`)
 
 ```bash
 docker run -p 8080:8080 -e GATEWAY_MODE=sandbox ghcr.io/asleugim/erp-sidecar:latest
@@ -77,7 +89,7 @@ docker run -p 8080:8080 -e GATEWAY_MODE=sandbox ghcr.io/asleugim/erp-sidecar:lat
 
 Abra **`http://localhost:8080/_sidecar/ui`** no navegador para explorar o Dashboard completo em modo sandbox!
 
-### Opção 2 — Local com Node.js 22.5+ (usa `node:sqlite` nativo, zero compilação C++)
+### Opção 3 — Código-fonte local (Node.js 22.5+, usa `node:sqlite` nativo)
 
 ```bash
 git clone https://github.com/asleugim/erp-sidecar.git
