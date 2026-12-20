@@ -1,10 +1,68 @@
 -- =============================================================================
--- ERP Sidecar — PostgreSQL / Supabase Mirror Schema & BI Views
+-- ERP Sidecar — Native PostgreSQL / Supabase Schema, Indexes, Views & RLS
 -- =============================================================================
 -- Unofficial open-source schema (MIT).
 -- Bling (https://www.bling.com.br/) is a trademark of LWSA S/A
 -- (CNPJ 02.351.877/0011-24). No affiliation or trademark ownership is claimed.
+--
+-- Note: PostgresStore runs this schema automatically on startup (`store.init()`).
+-- Use this file if you prefer explicit migrations or Supabase RLS hardening.
 -- =============================================================================
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  tenant_id TEXT PRIMARY KEY,
+  access_token TEXT NOT NULL,
+  refresh_token TEXT NOT NULL,
+  token_type TEXT NOT NULL DEFAULT 'Bearer',
+  scope TEXT NOT NULL DEFAULT '',
+  expires_at TIMESTAMPTZ NOT NULL,
+  refresh_expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states (expires_at);
+
+CREATE TABLE IF NOT EXISTS daily_quotas (
+  tenant_id TEXT NOT NULL,
+  date_key DATE NOT NULL,
+  request_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, date_key)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+  event_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  company_id TEXT NOT NULL DEFAULT '',
+  payload_json JSONB NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_events_received ON webhook_events (received_at DESC);
+
+CREATE TABLE IF NOT EXISTS webhook_dlq (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  target_url TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
+  signature TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  last_error TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'failed',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_dlq_failed
+  ON webhook_dlq (created_at DESC)
+  WHERE status = 'failed';
 
 CREATE TABLE IF NOT EXISTS sync_products (
   tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -21,7 +79,9 @@ CREATE TABLE IF NOT EXISTS sync_products (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sync_products_codigo ON sync_products (tenant_id, codigo);
-CREATE INDEX IF NOT EXISTS idx_sync_products_stock ON sync_products (tenant_id, estoque_saldo);
+CREATE INDEX IF NOT EXISTS idx_sync_products_low_stock
+  ON sync_products (tenant_id, estoque_saldo ASC)
+  WHERE situacao = 'A' AND estoque_saldo <= 10;
 
 CREATE TABLE IF NOT EXISTS sync_contacts (
   tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -42,7 +102,7 @@ CREATE TABLE IF NOT EXISTS sync_orders (
   tenant_id TEXT NOT NULL DEFAULT 'default',
   id BIGINT NOT NULL,
   numero TEXT NOT NULL DEFAULT '',
-  data_pedido DATE,
+  data_pedido TEXT NOT NULL DEFAULT '',
   contato_id BIGINT,
   contato_nome TEXT NOT NULL DEFAULT '',
   contato_documento TEXT NOT NULL DEFAULT '',
@@ -59,17 +119,19 @@ CREATE TABLE IF NOT EXISTS sync_orders (
 
 CREATE INDEX IF NOT EXISTS idx_sync_orders_numero ON sync_orders (tenant_id, numero);
 CREATE INDEX IF NOT EXISTS idx_sync_orders_date ON sync_orders (tenant_id, data_pedido DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_orders_doc_digits
+  ON sync_orders (tenant_id, regexp_replace(contato_documento, '[^0-9]', '', 'g'));
 
 CREATE TABLE IF NOT EXISTS sync_invoices (
   tenant_id TEXT NOT NULL DEFAULT 'default',
   id BIGINT NOT NULL,
   numero TEXT NOT NULL DEFAULT '',
-  serie TEXT NOT NULL DEFAULT '1',
+  serie TEXT NOT NULL DEFAULT '',
   chave_acesso TEXT NOT NULL DEFAULT '',
   situacao TEXT NOT NULL DEFAULT '',
   pedido_id BIGINT,
   valor_nota NUMERIC(14, 2) NOT NULL DEFAULT 0,
-  data_emissao TIMESTAMPTZ,
+  data_emissao TEXT NOT NULL DEFAULT '',
   link_danfe TEXT NOT NULL DEFAULT '',
   raw_json JSONB NOT NULL,
   synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -78,34 +140,47 @@ CREATE TABLE IF NOT EXISTS sync_invoices (
 
 CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices (tenant_id, pedido_id);
 
--- BI View: Daily Revenue & Ticket Average (ready for Power BI / Metabase / Looker)
+CREATE TABLE IF NOT EXISTS sync_runs (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  status TEXT NOT NULL,
+  items_synced INTEGER NOT NULL DEFAULT 0,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  finished_at TIMESTAMPTZ,
+  error_message TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_runs_tenant_started
+  ON sync_runs (tenant_id, started_at DESC);
+
+-- BI Views (ready for Power BI / Metabase / Looker / Supabase Studio)
 CREATE OR REPLACE VIEW vw_sales_daily AS
 SELECT
   tenant_id,
-  data_pedido AS day,
-  COUNT(*) AS orders_count,
-  ROUND(SUM(total), 2) AS gross_revenue,
-  ROUND(AVG(total), 2) AS avg_ticket
+  LEFT(data_pedido, 10) AS day,
+  COUNT(*)::INTEGER AS orders_count,
+  ROUND(SUM(total), 2)::DOUBLE PRECISION AS gross_revenue,
+  ROUND(AVG(total), 2)::DOUBLE PRECISION AS avg_ticket
 FROM sync_orders
-WHERE data_pedido IS NOT NULL
-GROUP BY tenant_id, data_pedido
+WHERE data_pedido <> ''
+GROUP BY tenant_id, LEFT(data_pedido, 10)
 ORDER BY day DESC;
 
--- BI View: Low-Stock Alert
 CREATE OR REPLACE VIEW vw_low_stock_products AS
 SELECT
   tenant_id,
   id,
   codigo,
   nome,
-  preco,
-  estoque_saldo,
+  preco::DOUBLE PRECISION AS preco,
+  estoque_saldo::DOUBLE PRECISION AS estoque_saldo,
+  situacao,
   synced_at
 FROM sync_products
 WHERE situacao = 'A' AND estoque_saldo <= 10
 ORDER BY estoque_saldo ASC, nome ASC;
 
--- BI View: Order Fulfillment (Order + Tracking + NF-e + DANFE)
 CREATE OR REPLACE VIEW vw_order_fulfillment AS
 SELECT
   o.tenant_id,
@@ -115,7 +190,7 @@ SELECT
   o.contato_nome,
   o.contato_documento,
   o.situacao_valor,
-  o.total,
+  o.total::DOUBLE PRECISION AS total,
   o.codigo_rastreamento,
   COALESCE(NULLIF(o.nfe_numero, ''), i.numero, '') AS nfe_numero,
   COALESCE(NULLIF(o.nfe_chave, ''), i.chave_acesso, '') AS nfe_chave,
@@ -123,3 +198,17 @@ SELECT
 FROM sync_orders o
 LEFT JOIN sync_invoices i
   ON i.tenant_id = o.tenant_id AND i.pedido_id = o.id;
+
+-- Supabase RLS Hardening:
+-- Enabling RLS without anon/authenticated policies blocks public PostgREST access
+-- while allowing backend/postgres/service_role connections used by ERP Sidecar.
+ALTER TABLE oauth_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE oauth_states ENABLE ROW LEVEL SECURITY;
+ALTER TABLE daily_quotas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_dlq ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_contacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

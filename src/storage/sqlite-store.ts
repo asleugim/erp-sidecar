@@ -2,111 +2,38 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { decryptSecret, encryptSecret } from "./crypto.js";
+import type {
+  BiSummaryResult,
+  StorageAdapter,
+  StoredOAuthToken,
+  SyncEntityCounts,
+  SyncedContact,
+  SyncedInvoice,
+  SyncedOrder,
+  SyncedProduct,
+  SyncRunRecord,
+  TokenStatusSummary,
+  WebhookDlqRecord,
+  WebhookEventRecord,
+} from "./types.js";
 
-export interface StoredOAuthToken {
-  tenantId: string;
-  accessToken: string;
-  refreshToken: string;
-  tokenType: string;
-  scope: string;
-  expiresAt: number; // epoch ms
-  refreshExpiresAt: number; // epoch ms
-  updatedAt: number; // epoch ms
-}
+export type {
+  BiSummaryResult,
+  StorageAdapter,
+  StoredOAuthToken,
+  SyncEntityCounts,
+  SyncedContact,
+  SyncedInvoice,
+  SyncedOrder,
+  SyncedProduct,
+  SyncRunRecord,
+  TokenStatusSummary,
+  WebhookDlqRecord,
+  WebhookEventRecord,
+} from "./types.js";
 
-export interface WebhookEventRecord {
-  eventId: string;
-  tenantId: string;
-  event: string;
-  companyId: string;
-  payloadJson: string;
-  receivedAt: number;
-}
-
-export interface WebhookDlqRecord {
-  id: number;
-  eventId: string;
-  tenantId: string;
-  targetUrl: string;
-  payloadJson: string;
-  signature: string;
-  attempts: number;
-  lastError: string;
-  status: "failed" | "replayed";
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface SyncedProduct {
-  tenantId: string;
-  id: number;
-  codigo: string;
-  nome: string;
-  preco: number;
-  estoqueSaldo: number;
-  situacao: string;
-  tipo: string;
-  rawJson: string;
-  syncedAt: number;
-}
-
-export interface SyncedContact {
-  tenantId: string;
-  id: number;
-  nome: string;
-  numeroDocumento: string;
-  email: string;
-  telefone: string;
-  situacao: string;
-  rawJson: string;
-  syncedAt: number;
-}
-
-export interface SyncedOrder {
-  tenantId: string;
-  id: number;
-  numero: string;
-  dataPedido: string;
-  contatoId: number | null;
-  contatoNome: string;
-  contatoDocumento: string;
-  situacaoId: number | null;
-  situacaoValor: string;
-  total: number;
-  codigoRastreamento: string;
-  nfeChave: string;
-  nfeNumero: string;
-  rawJson: string;
-  syncedAt: number;
-}
-
-export interface SyncedInvoice {
-  tenantId: string;
-  id: number;
-  numero: string;
-  serie: string;
-  chaveAcesso: string;
-  situacao: string;
-  pedidoId: number | null;
-  valorNota: number;
-  dataEmissao: string;
-  linkDanfe: string;
-  rawJson: string;
-  syncedAt: number;
-}
-
-export interface SyncRunRecord {
-  id: number;
-  tenantId: string;
-  resource: string;
-  status: string;
-  itemsSynced: number;
-  startedAt: number;
-  finishedAt: number | null;
-  errorMessage: string | null;
-}
-
-export class SqliteStore {
+export class SqliteStore implements StorageAdapter {
+  readonly driver = "sqlite" as const;
   private readonly db: DatabaseSync;
   private readonly encryptionKey?: string;
 
@@ -303,6 +230,10 @@ export class SqliteStore {
     `);
   }
 
+  init(): void {
+    // Schema already initialized synchronously in constructor
+  }
+
   close(): void {
     this.db.close();
   }
@@ -353,13 +284,7 @@ export class SqliteStore {
     };
   }
 
-  listTokenStatuses(): Array<{
-    tenantId: string;
-    expiresAt: number;
-    refreshExpiresAt: number;
-    updatedAt: number;
-    expired: boolean;
-  }> {
+  listTokenStatuses(): TokenStatusSummary[] {
     const now = Date.now();
     const rows = this.db
       .prepare(
@@ -713,12 +638,7 @@ export class SqliteStore {
 
   // --- BI & Assist Queries ---
 
-  getSyncCounts(tenantId: string): {
-    products: number;
-    contacts: number;
-    orders: number;
-    invoices: number;
-  } {
+  getSyncCounts(tenantId: string): SyncEntityCounts {
     const count = (table: string) => {
       const row = this.db
         .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE tenant_id = ?`)
@@ -733,13 +653,7 @@ export class SqliteStore {
     };
   }
 
-  getBiSummary(tenantId: string): {
-    counts: { products: number; contacts: number; orders: number; invoices: number };
-    revenueTotal: number;
-    averageTicket: number;
-    lowStockCount: number;
-    recentDailySales: Array<Record<string, unknown>>;
-  } {
+  getBiSummary(tenantId: string): BiSummaryResult {
     const counts = this.getSyncCounts(tenantId);
     const revRow = this.db
       .prepare(

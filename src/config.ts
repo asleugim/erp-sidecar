@@ -7,11 +7,25 @@ const numberFromEnv = (fallback: number) =>
     return Number.isNaN(parsed) ? val : parsed;
   }, z.number());
 
+const booleanFromEnv = (fallback: boolean | undefined) =>
+  z.preprocess((val) => {
+    if (val === undefined || val === null || val === "") return fallback;
+    if (typeof val === "boolean") return val;
+    if (val === "true" || val === "1") return true;
+    if (val === "false" || val === "0") return false;
+    return val;
+  }, z.boolean().optional());
+
 const configSchema = z.object({
   gatewayMode: z.enum(["sandbox", "live"]).default("sandbox"),
   host: z.string().min(1).default("0.0.0.0"),
   port: numberFromEnv(8080).pipe(z.number().int().min(1).max(65535)),
+
+  storageDriver: z.enum(["sqlite", "postgres"]).default("sqlite"),
   databasePath: z.string().min(1).default("./data/erp-sidecar.db"),
+  databaseUrl: z.string().url().optional(),
+  databaseSsl: booleanFromEnv(undefined),
+  databasePoolMax: numberFromEnv(10).pipe(z.number().int().min(1).max(100)),
 
   blingClientId: z.string().min(1).default("sandbox-client-id"),
   blingClientSecret: z.string().min(1).default("sandbox-client-secret"),
@@ -61,11 +75,26 @@ export function loadConfig(
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
 
+  const resolvedDatabaseUrl =
+    overrides.databaseUrl !== undefined
+      ? overrides.databaseUrl
+      : env.DATABASE_URL || undefined;
+
+  const resolvedStorageDriver =
+    overrides.storageDriver ??
+    (env.STORAGE_DRIVER as "sqlite" | "postgres" | undefined) ??
+    (resolvedDatabaseUrl ? "postgres" : "sqlite");
+
   const raw = {
     gatewayMode: overrides.gatewayMode ?? env.GATEWAY_MODE ?? "sandbox",
     host: overrides.host ?? env.HOST ?? "0.0.0.0",
     port: overrides.port ?? env.PORT,
+
+    storageDriver: resolvedStorageDriver,
     databasePath: overrides.databasePath ?? env.DATABASE_PATH ?? "./data/erp-sidecar.db",
+    databaseUrl: resolvedDatabaseUrl,
+    databaseSsl: overrides.databaseSsl ?? env.DATABASE_SSL,
+    databasePoolMax: overrides.databasePoolMax ?? env.DATABASE_POOL_MAX,
 
     blingClientId: overrides.blingClientId ?? env.BLING_CLIENT_ID ?? "sandbox-client-id",
     blingClientSecret:

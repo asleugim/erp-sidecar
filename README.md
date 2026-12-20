@@ -57,7 +57,7 @@ Quem integra a **API v3 do Bling** em produção com mais de um sistema (e-comme
 Requisitos: **Node.js 22.5+** (usa `node:sqlite` nativo, zero compilação C++).
 
 ```bash
-git clone https://github.com/SEU-USUARIO/erp-sidecar.git
+git clone https://github.com/asleugim/erp-sidecar.git
 cd erp-sidecar
 npm install
 
@@ -119,6 +119,8 @@ npm run homologate
 
 | Rota | Método | Descrição |
 | :--- | :--- | :--- |
+| `/_sidecar/ui` | `GET` | **Dashboard Web leve** (fila, cota diária, circuit breaker, BI, pós-venda, DLQ com replay e guia MCP) |
+| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 9 tools e 3 resources) |
 | `/v3/*` ou `/Api/v3/*` | `ALL` | Proxy transparente com OAuth2 automático, fila `2.5 req/s`, retry `429/401` e cache de `GET` |
 | `/_sidecar/health` | `GET` | Status, modo (`sandbox`/`live`) e uptime |
 | `/_sidecar/metrics` | `GET` | Métricas JSON (ou Prometheus com `?format=prometheus`) |
@@ -169,6 +171,39 @@ const res = await sidecar.proxy.forward({
 });
 
 console.log(res.status, res.cacheStatus);
+```
+
+---
+
+## PostgreSQL / Supabase Nativo
+
+Por padrão o ERP Sidecar usa **SQLite embutido (`node:sqlite`)** sem precisar configurar banco externo. Para produção multi-instância, Power BI/Metabase ou **Supabase**, basta informar `DATABASE_URL` no `.env`:
+
+```env
+STORAGE_DRIVER=postgres
+DATABASE_URL=postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabase.com:6543/postgres
+```
+
+- Compatível com **Supabase Transaction Pooler (Supavisor porta 6543)** e detecção automática de SSL.
+- Cria automaticamente tabelas (`TIMESTAMPTZ`, `NUMERIC(14,2)`, `JSONB`, índices parciais) e views BI (`vw_sales_daily`, `vw_low_stock_products`, `vw_order_fulfillment`) no startup.
+- Para aplicar também hardening de **Row-Level Security (RLS)** no Supabase, rode [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql).
+
+---
+
+## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor & Antigravity)
+
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com 9 ferramentas seguras contra rate limit (`erp_bi_summary`, `erp_sales_daily`, `erp_low_stock_products`, `erp_lookup_order_status`, `erp_lookup_product_stock`, `erp_gateway_metrics`, `erp_sync_now`, `erp_list_webhook_dlq`, `erp_api_get`) e 3 resources.
+
+Configuração via `stdio`:
+```json
+{
+  "mcpServers": {
+    "erp-sidecar": {
+      "command": "npx",
+      "args": ["-y", "erp-sidecar", "mcp", "--mode", "sandbox"]
+    }
+  }
+}
 ```
 
 ---

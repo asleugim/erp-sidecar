@@ -1,0 +1,818 @@
+import pg from "pg";
+import { decryptSecret, encryptSecret } from "./crypto.js";
+import type {
+  BiSummaryResult,
+  StorageAdapter,
+  StoredOAuthToken,
+  SyncEntityCounts,
+  SyncedContact,
+  SyncedInvoice,
+  SyncedOrder,
+  SyncedProduct,
+  SyncRunRecord,
+  TokenStatusSummary,
+  WebhookDlqRecord,
+  WebhookEventRecord,
+} from "./types.js";
+
+const { Pool } = pg;
+
+export interface PgQueryResult {
+  rows: Array<Record<string, unknown>>;
+  rowCount: number | null;
+}
+
+export interface PgQueryExecutor {
+  query(text: string, params?: unknown[]): Promise<PgQueryResult>;
+  end(): Promise<void>;
+}
+
+export interface PostgresStoreOptions {
+  connectionString: string;
+  ssl?: boolean;
+  maxPoolSize?: number;
+  encryptionKey?: string;
+  executor?: PgQueryExecutor;
+}
+
+/**
+ * Native PostgreSQL / Supabase storage adapter for ERP Sidecar.
+ *
+ * Follows Postgres & Supabase best practices:
+ * - Compatible with Supabase Supavisor Transaction Pooler (port 6543)
+ * - Uses BIGINT GENERATED ALWAYS AS IDENTITY, TIMESTAMPTZ, NUMERIC(14,2), and JSONB
+ * - Composite tenant-first B-Tree & partial indexes for low-stock and failed DLQ lookups
+ * - Atomic ON CONFLICT upserts for multi-replica rate quotas and webhook idempotency
+ */
+export class PostgresStore implements StorageAdapter {
+  readonly driver = "postgres" as const;
+  private readonly pool: PgQueryExecutor;
+  private readonly encryptionKey?: string;
+  private initialized = false;
+
+  constructor(options: PostgresStoreOptions) {
+    this.encryptionKey = options.encryptionKey;
+
+    if (options.executor) {
+      this.pool = options.executor;
+    } else {
+      const shouldUseSsl =
+        options.ssl ??
+        (options.connectionString.includes("supabase.co") ||
+          options.connectionString.includes("supabase.com") ||
+          options.connectionString.includes("sslmode=require"));
+
+      this.pool = new Pool({
+        connectionString: options.connectionString,
+        max: options.maxPoolSize ?? 10,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 10_000,
+        allowExitOnIdle: true,
+        ssl: shouldUseSsl ? { rejectUnauthorized: false } : undefined,
+      }) as unknown as PgQueryExecutor;
+    }
+  }
+
+  async init(): Promise<void> {
+    if (this.initialized) return;
+
+    const statements = [
+      `CREATE TABLE IF NOT EXISTS oauth_tokens (
+        tenant_id TEXT PRIMARY KEY,
+        access_token TEXT NOT NULL,
+        refresh_token TEXT NOT NULL,
+        token_type TEXT NOT NULL DEFAULT 'Bearer',
+        scope TEXT NOT NULL DEFAULT '',
+        expires_at TIMESTAMPTZ NOT NULL,
+        refresh_expires_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS oauth_states (
+        state TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_oauth_states_expires ON oauth_states (expires_at)`,
+      `CREATE TABLE IF NOT EXISTS daily_quotas (
+        tenant_id TEXT NOT NULL,
+        date_key DATE NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (tenant_id, date_key)
+      )`,
+      `CREATE TABLE IF NOT EXISTS webhook_events (
+        event_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        company_id TEXT NOT NULL DEFAULT '',
+        payload_json JSONB NOT NULL,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_webhook_events_received ON webhook_events (received_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS webhook_dlq (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        event_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        target_url TEXT NOT NULL,
+        payload_json JSONB NOT NULL,
+        signature TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        last_error TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'failed',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_webhook_dlq_failed ON webhook_dlq (created_at DESC) WHERE status = 'failed'`,
+      `CREATE TABLE IF NOT EXISTS sync_products (
+        tenant_id TEXT NOT NULL,
+        id BIGINT NOT NULL,
+        codigo TEXT NOT NULL DEFAULT '',
+        nome TEXT NOT NULL DEFAULT '',
+        preco NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        estoque_saldo NUMERIC(14, 4) NOT NULL DEFAULT 0,
+        situacao TEXT NOT NULL DEFAULT 'A',
+        tipo TEXT NOT NULL DEFAULT 'P',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_products_codigo ON sync_products (tenant_id, codigo)`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_products_low_stock ON sync_products (tenant_id, estoque_saldo ASC) WHERE situacao = 'A' AND estoque_saldo <= 10`,
+      `CREATE TABLE IF NOT EXISTS sync_contacts (
+        tenant_id TEXT NOT NULL,
+        id BIGINT NOT NULL,
+        nome TEXT NOT NULL DEFAULT '',
+        numero_documento TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        telefone TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT 'A',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_contacts_doc ON sync_contacts (tenant_id, numero_documento)`,
+      `CREATE TABLE IF NOT EXISTS sync_orders (
+        tenant_id TEXT NOT NULL,
+        id BIGINT NOT NULL,
+        numero TEXT NOT NULL DEFAULT '',
+        data_pedido TEXT NOT NULL DEFAULT '',
+        contato_id BIGINT,
+        contato_nome TEXT NOT NULL DEFAULT '',
+        contato_documento TEXT NOT NULL DEFAULT '',
+        situacao_id BIGINT,
+        situacao_valor TEXT NOT NULL DEFAULT '',
+        total NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        codigo_rastreamento TEXT NOT NULL DEFAULT '',
+        nfe_chave TEXT NOT NULL DEFAULT '',
+        nfe_numero TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_orders_numero ON sync_orders (tenant_id, numero)`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_orders_date ON sync_orders (tenant_id, data_pedido DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_orders_doc_digits ON sync_orders (tenant_id, regexp_replace(contato_documento, '[^0-9]', '', 'g'))`,
+      `CREATE TABLE IF NOT EXISTS sync_invoices (
+        tenant_id TEXT NOT NULL,
+        id BIGINT NOT NULL,
+        numero TEXT NOT NULL DEFAULT '',
+        serie TEXT NOT NULL DEFAULT '',
+        chave_acesso TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT '',
+        pedido_id BIGINT,
+        valor_nota NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        data_emissao TEXT NOT NULL DEFAULT '',
+        link_danfe TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices (tenant_id, pedido_id)`,
+      `CREATE TABLE IF NOT EXISTS sync_runs (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        status TEXT NOT NULL,
+        items_synced INTEGER NOT NULL DEFAULT 0,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        finished_at TIMESTAMPTZ,
+        error_message TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_runs_tenant_started ON sync_runs (tenant_id, started_at DESC)`,
+      `CREATE OR REPLACE VIEW vw_sales_daily AS
+       SELECT
+         tenant_id,
+         LEFT(data_pedido, 10) AS day,
+         COUNT(*)::INTEGER AS orders_count,
+         ROUND(SUM(total), 2)::DOUBLE PRECISION AS gross_revenue,
+         ROUND(AVG(total), 2)::DOUBLE PRECISION AS avg_ticket
+       FROM sync_orders
+       WHERE data_pedido <> ''
+       GROUP BY tenant_id, LEFT(data_pedido, 10)
+       ORDER BY day DESC`,
+      `CREATE OR REPLACE VIEW vw_low_stock_products AS
+       SELECT
+         tenant_id,
+         id,
+         codigo,
+         nome,
+         preco::DOUBLE PRECISION AS preco,
+         estoque_saldo::DOUBLE PRECISION AS estoque_saldo,
+         situacao,
+         synced_at
+       FROM sync_products
+       WHERE situacao = 'A' AND estoque_saldo <= 10
+       ORDER BY estoque_saldo ASC, nome ASC`,
+      `CREATE OR REPLACE VIEW vw_order_fulfillment AS
+       SELECT
+         o.tenant_id,
+         o.id AS order_id,
+         o.numero AS order_number,
+         o.data_pedido,
+         o.contato_nome,
+         o.contato_documento,
+         o.situacao_valor,
+         o.total::DOUBLE PRECISION AS total,
+         o.codigo_rastreamento,
+         COALESCE(NULLIF(o.nfe_numero, ''), i.numero, '') AS nfe_numero,
+         COALESCE(NULLIF(o.nfe_chave, ''), i.chave_acesso, '') AS nfe_chave,
+         COALESCE(i.link_danfe, '') AS link_danfe
+       FROM sync_orders o
+       LEFT JOIN sync_invoices i
+         ON i.tenant_id = o.tenant_id AND i.pedido_id = o.id`,
+    ];
+
+    for (const sql of statements) {
+      await this.pool.query(sql);
+    }
+    this.initialized = true;
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+
+  // --- OAuth Tokens ---
+
+  async saveToken(token: StoredOAuthToken): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO oauth_tokens (
+         tenant_id, access_token, refresh_token, token_type, scope,
+         expires_at, refresh_expires_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (tenant_id) DO UPDATE SET
+         access_token = EXCLUDED.access_token,
+         refresh_token = EXCLUDED.refresh_token,
+         token_type = EXCLUDED.token_type,
+         scope = EXCLUDED.scope,
+         expires_at = EXCLUDED.expires_at,
+         refresh_expires_at = EXCLUDED.refresh_expires_at,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        token.tenantId,
+        encryptSecret(token.accessToken, this.encryptionKey),
+        encryptSecret(token.refreshToken, this.encryptionKey),
+        token.tokenType,
+        token.scope,
+        new Date(token.expiresAt).toISOString(),
+        new Date(token.refreshExpiresAt).toISOString(),
+        new Date(token.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getToken(tenantId: string): Promise<StoredOAuthToken | null> {
+    const res = await this.pool.query(
+      `SELECT tenant_id, access_token, refresh_token, token_type, scope,
+              expires_at, refresh_expires_at, updated_at
+       FROM oauth_tokens WHERE tenant_id = $1`,
+      [tenantId]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+
+    return {
+      tenantId: String(row.tenant_id),
+      accessToken: decryptSecret(String(row.access_token), this.encryptionKey),
+      refreshToken: decryptSecret(String(row.refresh_token), this.encryptionKey),
+      tokenType: String(row.token_type),
+      scope: String(row.scope),
+      expiresAt: toEpochMs(row.expires_at),
+      refreshExpiresAt: toEpochMs(row.refresh_expires_at),
+      updatedAt: toEpochMs(row.updated_at),
+    };
+  }
+
+  async listTokenStatuses(): Promise<TokenStatusSummary[]> {
+    const now = Date.now();
+    const res = await this.pool.query(
+      `SELECT tenant_id, expires_at, refresh_expires_at, updated_at
+       FROM oauth_tokens ORDER BY tenant_id`
+    );
+
+    return res.rows.map((row) => {
+      const expiresAt = toEpochMs(row.expires_at);
+      return {
+        tenantId: String(row.tenant_id),
+        expiresAt,
+        refreshExpiresAt: toEpochMs(row.refresh_expires_at),
+        updatedAt: toEpochMs(row.updated_at),
+        expired: expiresAt <= now,
+      };
+    });
+  }
+
+  // --- OAuth States ---
+
+  async saveOAuthState(
+    state: string,
+    tenantId: string,
+    ttlMs = 10 * 60 * 1000
+  ): Promise<void> {
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    await this.pool.query(`DELETE FROM oauth_states WHERE expires_at < NOW()`);
+    await this.pool.query(
+      `INSERT INTO oauth_states (state, tenant_id, expires_at) VALUES ($1, $2, $3)`,
+      [state, tenantId, expiresAt]
+    );
+  }
+
+  async consumeOAuthState(state: string): Promise<string | null> {
+    const res = await this.pool.query(
+      `DELETE FROM oauth_states
+       WHERE state = $1 AND expires_at >= NOW()
+       RETURNING tenant_id`,
+      [state]
+    );
+    const row = res.rows[0];
+    return row ? String(row.tenant_id) : null;
+  }
+
+  // --- Daily Quotas ---
+
+  async incrementDailyQuota(tenantId: string, dateKey: string): Promise<number> {
+    const res = await this.pool.query(
+      `INSERT INTO daily_quotas (tenant_id, date_key, request_count)
+       VALUES ($1, $2::DATE, 1)
+       ON CONFLICT (tenant_id, date_key) DO UPDATE SET
+         request_count = daily_quotas.request_count + 1
+       RETURNING request_count`,
+      [tenantId, dateKey]
+    );
+    return Number(res.rows[0]?.request_count ?? 1);
+  }
+
+  async getDailyQuota(tenantId: string, dateKey: string): Promise<number> {
+    const res = await this.pool.query(
+      `SELECT request_count FROM daily_quotas WHERE tenant_id = $1 AND date_key = $2::DATE`,
+      [tenantId, dateKey]
+    );
+    return Number(res.rows[0]?.request_count ?? 0);
+  }
+
+  // --- Webhooks & DLQ ---
+
+  async recordWebhookEventIfNew(record: WebhookEventRecord): Promise<boolean> {
+    const res = await this.pool.query(
+      `INSERT INTO webhook_events (event_id, tenant_id, event, company_id, payload_json, received_at)
+       VALUES ($1, $2, $3, $4, $5::JSONB, $6)
+       ON CONFLICT (event_id) DO NOTHING
+       RETURNING event_id`,
+      [
+        record.eventId,
+        record.tenantId,
+        record.event,
+        record.companyId,
+        record.payloadJson,
+        new Date(record.receivedAt).toISOString(),
+      ]
+    );
+    return res.rows.length > 0;
+  }
+
+  async listRecentWebhooks(limit = 50): Promise<WebhookEventRecord[]> {
+    const res = await this.pool.query(
+      `SELECT event_id, tenant_id, event, company_id, payload_json::TEXT AS payload_json, received_at
+       FROM webhook_events ORDER BY received_at DESC LIMIT $1`,
+      [limit]
+    );
+    return res.rows.map((row) => ({
+      eventId: String(row.event_id),
+      tenantId: String(row.tenant_id),
+      event: String(row.event),
+      companyId: String(row.company_id),
+      payloadJson: String(row.payload_json),
+      receivedAt: toEpochMs(row.received_at),
+    }));
+  }
+
+  async insertWebhookDlq(entry: Omit<WebhookDlqRecord, "id">): Promise<number> {
+    const res = await this.pool.query(
+      `INSERT INTO webhook_dlq (
+         event_id, tenant_id, target_url, payload_json, signature,
+         attempts, last_error, status, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4::JSONB, $5, $6, $7, $8, $9, $10)
+       RETURNING id`,
+      [
+        entry.eventId,
+        entry.tenantId,
+        entry.targetUrl,
+        entry.payloadJson,
+        entry.signature,
+        entry.attempts,
+        entry.lastError,
+        entry.status,
+        new Date(entry.createdAt).toISOString(),
+        new Date(entry.updatedAt).toISOString(),
+      ]
+    );
+    return Number(res.rows[0]?.id ?? 0);
+  }
+
+  async listWebhookDlq(
+    status?: "failed" | "replayed",
+    limit = 100
+  ): Promise<WebhookDlqRecord[]> {
+    const res = status
+      ? await this.pool.query(
+          `SELECT id, event_id, tenant_id, target_url, payload_json::TEXT AS payload_json,
+                  signature, attempts, last_error, status, created_at, updated_at
+           FROM webhook_dlq WHERE status = $1 ORDER BY created_at DESC LIMIT $2`,
+          [status, limit]
+        )
+      : await this.pool.query(
+          `SELECT id, event_id, tenant_id, target_url, payload_json::TEXT AS payload_json,
+                  signature, attempts, last_error, status, created_at, updated_at
+           FROM webhook_dlq ORDER BY created_at DESC LIMIT $1`,
+          [limit]
+        );
+    return res.rows.map(mapPgDlqRow);
+  }
+
+  async getWebhookDlqById(id: number): Promise<WebhookDlqRecord | null> {
+    const res = await this.pool.query(
+      `SELECT id, event_id, tenant_id, target_url, payload_json::TEXT AS payload_json,
+              signature, attempts, last_error, status, created_at, updated_at
+       FROM webhook_dlq WHERE id = $1`,
+      [id]
+    );
+    return res.rows[0] ? mapPgDlqRow(res.rows[0]) : null;
+  }
+
+  async updateWebhookDlqStatus(
+    id: number,
+    status: "failed" | "replayed",
+    attempts: number,
+    lastError: string
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE webhook_dlq
+       SET status = $1, attempts = $2, last_error = $3, updated_at = NOW()
+       WHERE id = $4`,
+      [status, attempts, lastError, id]
+    );
+  }
+
+  // --- SQL / BI Sync Mirror ---
+
+  async upsertProduct(p: SyncedProduct): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_products (
+         tenant_id, id, codigo, nome, preco, estoque_saldo, situacao, tipo, raw_json, synced_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::JSONB, $10)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         codigo = EXCLUDED.codigo,
+         nome = EXCLUDED.nome,
+         preco = EXCLUDED.preco,
+         estoque_saldo = EXCLUDED.estoque_saldo,
+         situacao = EXCLUDED.situacao,
+         tipo = EXCLUDED.tipo,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        p.tenantId,
+        p.id,
+        p.codigo,
+        p.nome,
+        p.preco,
+        p.estoqueSaldo,
+        p.situacao,
+        p.tipo,
+        p.rawJson,
+        new Date(p.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async updateProductStock(
+    tenantId: string,
+    productId: number,
+    saldo: number
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE sync_products
+       SET estoque_saldo = $1, synced_at = NOW()
+       WHERE tenant_id = $2 AND id = $3`,
+      [saldo, tenantId, productId]
+    );
+  }
+
+  async upsertContact(c: SyncedContact): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_contacts (
+         tenant_id, id, nome, numero_documento, email, telefone, situacao, raw_json, synced_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::JSONB, $9)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         nome = EXCLUDED.nome,
+         numero_documento = EXCLUDED.numero_documento,
+         email = EXCLUDED.email,
+         telefone = EXCLUDED.telefone,
+         situacao = EXCLUDED.situacao,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        c.tenantId,
+        c.id,
+        c.nome,
+        c.numeroDocumento,
+        c.email,
+        c.telefone,
+        c.situacao,
+        c.rawJson,
+        new Date(c.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async upsertOrder(o: SyncedOrder): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_orders (
+         tenant_id, id, numero, data_pedido, contato_id, contato_nome, contato_documento,
+         situacao_id, situacao_valor, total, codigo_rastreamento, nfe_chave, nfe_numero,
+         raw_json, synced_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::JSONB, $15)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         numero = EXCLUDED.numero,
+         data_pedido = EXCLUDED.data_pedido,
+         contato_id = EXCLUDED.contato_id,
+         contato_nome = EXCLUDED.contato_nome,
+         contato_documento = EXCLUDED.contato_documento,
+         situacao_id = EXCLUDED.situacao_id,
+         situacao_valor = EXCLUDED.situacao_valor,
+         total = EXCLUDED.total,
+         codigo_rastreamento = EXCLUDED.codigo_rastreamento,
+         nfe_chave = EXCLUDED.nfe_chave,
+         nfe_numero = EXCLUDED.nfe_numero,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        o.tenantId,
+        o.id,
+        o.numero,
+        o.dataPedido,
+        o.contatoId,
+        o.contatoNome,
+        o.contatoDocumento,
+        o.situacaoId,
+        o.situacaoValor,
+        o.total,
+        o.codigoRastreamento,
+        o.nfeChave,
+        o.nfeNumero,
+        o.rawJson,
+        new Date(o.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async upsertInvoice(i: SyncedInvoice): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_invoices (
+         tenant_id, id, numero, serie, chave_acesso, situacao, pedido_id,
+         valor_nota, data_emissao, link_danfe, raw_json, synced_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::JSONB, $12)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         numero = EXCLUDED.numero,
+         serie = EXCLUDED.serie,
+         chave_acesso = EXCLUDED.chave_acesso,
+         situacao = EXCLUDED.situacao,
+         pedido_id = EXCLUDED.pedido_id,
+         valor_nota = EXCLUDED.valor_nota,
+         data_emissao = EXCLUDED.data_emissao,
+         link_danfe = EXCLUDED.link_danfe,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        i.tenantId,
+        i.id,
+        i.numero,
+        i.serie,
+        i.chaveAcesso,
+        i.situacao,
+        i.pedidoId,
+        i.valorNota,
+        i.dataEmissao,
+        i.linkDanfe,
+        i.rawJson,
+        new Date(i.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async startSyncRun(tenantId: string, resource: string): Promise<number> {
+    const res = await this.pool.query(
+      `INSERT INTO sync_runs (tenant_id, resource, status, items_synced, started_at)
+       VALUES ($1, $2, 'running', 0, NOW())
+       RETURNING id`,
+      [tenantId, resource]
+    );
+    return Number(res.rows[0]?.id ?? 0);
+  }
+
+  async finishSyncRun(
+    id: number,
+    status: "completed" | "failed",
+    itemsSynced: number,
+    errorMessage?: string
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE sync_runs
+       SET status = $1, items_synced = $2, finished_at = NOW(), error_message = $3
+       WHERE id = $4`,
+      [status, itemsSynced, errorMessage ?? null, id]
+    );
+  }
+
+  async listSyncRuns(tenantId: string, limit = 20): Promise<SyncRunRecord[]> {
+    const res = await this.pool.query(
+      `SELECT id, tenant_id, resource, status, items_synced, started_at, finished_at, error_message
+       FROM sync_runs WHERE tenant_id = $1 ORDER BY started_at DESC LIMIT $2`,
+      [tenantId, limit]
+    );
+    return res.rows.map((r) => ({
+      id: Number(r.id),
+      tenantId: String(r.tenant_id),
+      resource: String(r.resource),
+      status: String(r.status),
+      itemsSynced: Number(r.items_synced),
+      startedAt: toEpochMs(r.started_at),
+      finishedAt: r.finished_at == null ? null : toEpochMs(r.finished_at),
+      errorMessage: r.error_message == null ? null : String(r.error_message),
+    }));
+  }
+
+  // --- BI & Assist Queries ---
+
+  async getSyncCounts(tenantId: string): Promise<SyncEntityCounts> {
+    const res = await this.pool.query(
+      `SELECT
+         (SELECT COUNT(*)::INTEGER FROM sync_products WHERE tenant_id = $1) AS products,
+         (SELECT COUNT(*)::INTEGER FROM sync_contacts WHERE tenant_id = $1) AS contacts,
+         (SELECT COUNT(*)::INTEGER FROM sync_orders WHERE tenant_id = $1) AS orders,
+         (SELECT COUNT(*)::INTEGER FROM sync_invoices WHERE tenant_id = $1) AS invoices`,
+      [tenantId]
+    );
+    const row = res.rows[0] ?? {};
+    return {
+      products: Number(row.products ?? 0),
+      contacts: Number(row.contacts ?? 0),
+      orders: Number(row.orders ?? 0),
+      invoices: Number(row.invoices ?? 0),
+    };
+  }
+
+  async getBiSummary(tenantId: string): Promise<BiSummaryResult> {
+    const [counts, aggRes, lowRes, recentDailySales] = await Promise.all([
+      this.getSyncCounts(tenantId),
+      this.pool.query(
+        `SELECT
+           COALESCE(ROUND(SUM(total), 2), 0)::DOUBLE PRECISION AS rev,
+           COALESCE(ROUND(AVG(total), 2), 0)::DOUBLE PRECISION AS avg_ticket
+         FROM sync_orders WHERE tenant_id = $1`,
+        [tenantId]
+      ),
+      this.pool.query(
+        `SELECT COUNT(*)::INTEGER AS cnt FROM vw_low_stock_products WHERE tenant_id = $1`,
+        [tenantId]
+      ),
+      this.getSalesDaily(tenantId, 14),
+    ]);
+
+    return {
+      counts,
+      revenueTotal: Number(aggRes.rows[0]?.rev ?? 0),
+      averageTicket: Number(aggRes.rows[0]?.avg_ticket ?? 0),
+      lowStockCount: Number(lowRes.rows[0]?.cnt ?? 0),
+      recentDailySales,
+    };
+  }
+
+  async getSalesDaily(
+    tenantId: string,
+    limit = 30
+  ): Promise<Array<Record<string, unknown>>> {
+    const res = await this.pool.query(
+      `SELECT day, orders_count, gross_revenue, avg_ticket
+       FROM vw_sales_daily WHERE tenant_id = $1 LIMIT $2`,
+      [tenantId, limit]
+    );
+    return res.rows;
+  }
+
+  async getLowStockProducts(
+    tenantId: string,
+    threshold = 10,
+    limit = 50
+  ): Promise<Array<Record<string, unknown>>> {
+    const res = await this.pool.query(
+      `SELECT id, codigo, nome, preco::DOUBLE PRECISION AS preco,
+              estoque_saldo::DOUBLE PRECISION AS estoque_saldo, situacao, synced_at
+       FROM sync_products
+       WHERE tenant_id = $1 AND situacao = 'A' AND estoque_saldo <= $2
+       ORDER BY estoque_saldo ASC, nome ASC
+       LIMIT $3`,
+      [tenantId, threshold, limit]
+    );
+    return res.rows;
+  }
+
+  async searchOrders(
+    tenantId: string,
+    filters: { numero?: string; documento?: string; status?: string; limit?: number }
+  ): Promise<Array<Record<string, unknown>>> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.numero) {
+      params.push(filters.numero.trim());
+      clauses.push(`order_number = $${params.length}`);
+    }
+    if (filters.documento) {
+      const cleanDoc = filters.documento.replace(/\D/g, "");
+      params.push(cleanDoc);
+      clauses.push(
+        `regexp_replace(contato_documento, '[^0-9]', '', 'g') = $${params.length}`
+      );
+    }
+    if (filters.status) {
+      params.push(`%${filters.status.toLowerCase()}%`);
+      clauses.push(`LOWER(situacao_valor) LIKE $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT * FROM vw_order_fulfillment
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY data_pedido DESC, order_id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows;
+  }
+
+  async searchProducts(
+    tenantId: string,
+    query: string,
+    limit = 20
+  ): Promise<Array<Record<string, unknown>>> {
+    const term = `%${query.trim().toLowerCase()}%`;
+    const safeLimit = Math.min(Math.max(limit, 1), 100);
+    const res = await this.pool.query(
+      `SELECT id, codigo, nome, preco::DOUBLE PRECISION AS preco,
+              estoque_saldo::DOUBLE PRECISION AS estoque_saldo, situacao, synced_at
+       FROM sync_products
+       WHERE tenant_id = $1 AND (LOWER(nome) LIKE $2 OR LOWER(codigo) LIKE $2)
+       ORDER BY estoque_saldo DESC, nome ASC
+       LIMIT $3`,
+      [tenantId, term, safeLimit]
+    );
+    return res.rows;
+  }
+}
+
+function toEpochMs(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? Number(value) || 0 : parsed;
+  }
+  return 0;
+}
+
+function mapPgDlqRow(row: Record<string, unknown>): WebhookDlqRecord {
+  return {
+    id: Number(row.id),
+    eventId: String(row.event_id),
+    tenantId: String(row.tenant_id),
+    targetUrl: String(row.target_url),
+    payloadJson: String(row.payload_json),
+    signature: String(row.signature),
+    attempts: Number(row.attempts),
+    lastError: String(row.last_error),
+    status: String(row.status) === "replayed" ? "replayed" : "failed",
+    createdAt: toEpochMs(row.created_at),
+    updatedAt: toEpochMs(row.updated_at),
+  };
+}

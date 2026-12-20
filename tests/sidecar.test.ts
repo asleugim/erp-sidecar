@@ -7,9 +7,11 @@ import {
   getProviderPreset,
   listProviderPresets,
   loadConfig,
+  PostgresStore,
   registerProviderPreset,
   signBlingWebhook,
   verifyBlingWebhookSignature,
+  type PgQueryExecutor,
   type SidecarRuntime,
   type UpstreamTransport,
 } from "../src/index.js";
@@ -25,7 +27,7 @@ function createTestRuntime(
     {
       gatewayMode: "sandbox",
       databasePath: ":memory:",
-      rateLimitRps: 50, // Fast pacing for test suite speed
+      rateLimitRps: 50,
       sandboxRateLimitRps: 100,
       cacheGetTtlSeconds: 60,
       ...overrides,
@@ -36,9 +38,9 @@ function createTestRuntime(
   return rt;
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (runtimes.length > 0) {
-    runtimes.pop()?.close();
+    await runtimes.pop()?.close();
   }
 });
 
@@ -67,16 +69,14 @@ describe("Crypto & HMAC security", () => {
 describe("OAuth 2.0 single-flight refresh lock", () => {
   it("deduplicates 20 concurrent refreshes on rotating refresh_token without invalid_grant", async () => {
     const rt = createTestRuntime({ encryptionKey: "test-aes-key-2026" });
+    await rt.init();
 
-    // Bootstrap initial token in sandbox
     const firstToken = await rt.oauth.getValidAccessToken("loja-a");
     expect(firstToken).toMatch(/^sbx_access_/);
 
-    // Force token expiration in DB
-    const stored = rt.store.getToken("loja-a")!;
-    rt.store.saveToken({ ...stored, expiresAt: Date.now() - 5000 });
+    const stored = (await rt.store.getToken("loja-a"))!;
+    await rt.store.saveToken({ ...stored, expiresAt: Date.now() - 5000 });
 
-    // Fire 20 concurrent calls requiring valid access tokens simultaneously
     const results = await Promise.all(
       Array.from({ length: 20 }, () => rt.oauth.getValidAccessToken("loja-a"))
     );
@@ -94,6 +94,7 @@ describe("OAuth 2.0 single-flight refresh lock", () => {
 describe("Smart Proxy, Cache & 401/429 Resiliency", () => {
   it("caches GET responses and automatically refreshes on upstream 401", async () => {
     const rt = createTestRuntime();
+    await rt.init();
 
     const res1 = await rt.app.request("/v3/produtos");
     expect(res1.status).toBe(200);
@@ -103,7 +104,6 @@ describe("Smart Proxy, Cache & 401/429 Resiliency", () => {
     expect(res2.status).toBe(200);
     expect(res2.headers.get("x-sidecar-cache")).toBe("HIT");
 
-    // Revoke access token in sandbox and bypass cache -> proxy must refresh once on 401 & succeed!
     rt.sandbox!.invalidateAccessTokens();
     const res3 = await rt.app.request("/v3/produtos", {
       headers: { "x-bypass-cache": "true" },
@@ -146,6 +146,7 @@ describe("Smart Proxy, Cache & 401/429 Resiliency", () => {
     };
 
     const rt = createTestRuntime({}, { transport: flakyTransport });
+    await rt.init();
     const res = await rt.app.request("/v3/produtos");
     expect(res.status).toBe(200);
     expect(calls).toBe(2);
@@ -180,6 +181,7 @@ describe("Smart Proxy, Cache & 401/429 Resiliency", () => {
       { circuitBreakerErrorThreshold: 3, circuitBreakerCooldownMs: 60_000 },
       { transport: failingTransport }
     );
+    await rt.init();
 
     for (let i = 0; i < 3; i++) {
       const r = await rt.app.request("/v3/produtos", {
@@ -188,7 +190,6 @@ describe("Smart Proxy, Cache & 401/429 Resiliency", () => {
       expect(r.status).toBe(400);
     }
 
-    // 4th request must be stopped locally by circuit breaker (503) before reaching Bling
     const blocked = await rt.app.request("/v3/produtos", {
       headers: { "x-bypass-cache": "true" },
     });
@@ -217,8 +218,8 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
         },
       }
     );
+    await rt.init();
 
-    // 1. Run full SQL/BI sync
     const syncRes = await rt.app.request("/_sidecar/sync/run", { method: "POST" });
     expect(syncRes.status).toBe(200);
     const syncJson = (await syncRes.json()) as {
@@ -228,14 +229,12 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
     expect(syncJson.synced.orders).toBe(2);
     expect(syncJson.synced.invoices).toBe(1);
 
-    // 2. Check BI summary & low stock
     const biRes = await rt.app.request("/_sidecar/bi/summary");
     expect(biRes.status).toBe(200);
     const biJson = (await biRes.json()) as { revenueTotal: number; lowStockCount: number };
     expect(biJson.revenueTotal).toBeGreaterThan(1000);
     expect(biJson.lowStockCount).toBe(2);
 
-    // 3. Check Pós-Venda Assist endpoint (WhatsApp / n8n / AI Agent ready)
     const assistRes = await rt.app.request("/_sidecar/assist/order-status?numero=10042");
     expect(assistRes.status).toBe(200);
     const assistJson = (await assistRes.json()) as {
@@ -247,13 +246,11 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
     expect(assistJson.orders[0]?.invoice.number).toBe("000842");
     expect(assistJson.orders[0]?.friendlySummaryPtBr).toContain("Pedido #10042");
 
-    // 4. Prime GET /v3/produtos cache
     const cached1 = await rt.app.request("/v3/produtos");
     expect(cached1.headers.get("x-sidecar-cache")).toBe("MISS");
     const cached2 = await rt.app.request("/v3/produtos");
     expect(cached2.headers.get("x-sidecar-cache")).toBe("HIT");
 
-    // 5. Reject unsigned webhook with 401
     const badHook = await rt.app.request("/_sidecar/webhooks/bling", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -261,7 +258,6 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
     });
     expect(badHook.status).toBe(401);
 
-    // 6. Emit signed stock.changed webhook reducing product 1001 stock from 14 -> 1
     const signed = rt.sandbox!.createSignedWebhook({
       eventId: "evt-stock-1001",
       event: "stock.changed",
@@ -288,7 +284,6 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
     const dlqId = hookJson.fanoutResults[0]?.dlqId;
     expect(dlqId).toBeTruthy();
 
-    // 7. Duplicate webhook with same eventId must be deduplicated cleanly
     const dupRes = await rt.app.request("/_sidecar/webhooks/bling", {
       method: "POST",
       headers: {
@@ -300,14 +295,12 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
     const dupJson = (await dupRes.json()) as { deduplicated: boolean };
     expect(dupJson.deduplicated).toBe(true);
 
-    // 8. Verify real-time stock mirror updated to 1 via Assist lookup
     const stockRes = await rt.app.request("/_sidecar/assist/product-stock?query=cafeteira");
     const stockJson = (await stockRes.json()) as {
       products: Array<{ availableStock: number }>;
     };
     expect(stockJson.products[0]?.availableStock).toBe(1);
 
-    // 9. Replay DLQ entry now that downstream n8n recovered
     const replayRes = await rt.app.request(`/_sidecar/webhooks/dlq/${dlqId}/replay`, {
       method: "POST",
     });
@@ -322,9 +315,10 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
   });
 });
 
-describe("Automated Bling v3 Homologation & Admin Auth", () => {
+describe("Automated Bling v3 Homologation, Admin Auth & Dashboard UI", () => {
   it("completes the 5-step chained x-bling-homologacao flow", async () => {
     const rt = createTestRuntime();
+    await rt.init();
     const res = await rt.app.request("/_sidecar/homologate/run", { method: "POST" });
     expect(res.status).toBe(200);
 
@@ -333,19 +327,264 @@ describe("Automated Bling v3 Homologation & Admin Auth", () => {
     expect(report.steps.length).toBe(5);
   });
 
-  it("enforces SIDECAR_ADMIN_KEY on control routes while keeping /_sidecar/health public", async () => {
+  it("serves lightweight Dashboard UI at /_sidecar/ui with legal notice while enforcing SIDECAR_ADMIN_KEY on data APIs", async () => {
     const rt = createTestRuntime({ adminKey: "secret-admin-key" });
+    await rt.init();
 
     const health = await rt.app.request("/_sidecar/health");
     expect(health.status).toBe(200);
 
+    const ui = await rt.app.request("/_sidecar/ui");
+    expect(ui.status).toBe(200);
+    expect(ui.headers.get("content-type")).toContain("text/html");
+    const html = await ui.text();
+    expect(html).toContain("ERP Sidecar");
+    expect(html).toContain("LWSA S/A");
+    expect(html).toContain("02.351.877/0011-24");
+    expect(html).toContain("Dead-Letter Queue");
+
     const unauthorized = await rt.app.request("/_sidecar/metrics");
     expect(unauthorized.status).toBe(401);
+
+    const unauthorizedMcp = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(unauthorizedMcp.status).toBe(401);
 
     const authorized = await rt.app.request("/_sidecar/metrics", {
       headers: { "x-sidecar-key": "secret-admin-key" },
     });
     expect(authorized.status).toBe(200);
+  });
+});
+
+describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
+  it("handles initialize, notifications, tools/list, tools/call, resources/read and path guards", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+
+    // Discovery GET
+    const info = await rt.app.request("/_sidecar/mcp");
+    expect(info.status).toBe(200);
+    const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
+    expect(infoJson.toolsCount).toBe(9);
+    expect(infoJson.resourcesCount).toBe(3);
+
+    const rpc = async (body: unknown) =>
+      rt.app.request("/_sidecar/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // 1. initialize
+    const initRes = await rpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26" },
+    });
+    expect(initRes.status).toBe(200);
+    const initJson = (await initRes.json()) as {
+      result: { serverInfo: { name: string }; protocolVersion: string };
+    };
+    expect(initJson.result.serverInfo.name).toBe("erp-sidecar");
+    expect(initJson.result.protocolVersion).toBe("2025-03-26");
+
+    // 2. Notification returns HTTP 202
+    const notifRes = await rpc({
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    });
+    expect(notifRes.status).toBe(202);
+
+    // 3. tools/call -> erp_sync_now
+    const syncCall = await rpc({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "erp_sync_now", arguments: { resource: "all" } },
+    });
+    const syncPayload = (await syncCall.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(syncPayload.result.content[0]?.text).toContain('"products": 4');
+
+    // 4. tools/call -> erp_lookup_order_status
+    const orderCall = await rpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "erp_lookup_order_status", arguments: { numero: "10042" } },
+    });
+    const orderPayload = (await orderCall.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(orderPayload.result.content[0]?.text).toContain("BR123456789BR");
+
+    // 5. tools/call -> erp_api_get (safe relative path vs blocked path traversal)
+    const apiOk = await rpc({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "erp_api_get", arguments: { path: "/produtos?limite=2" } },
+    });
+    const apiOkJson = (await apiOk.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(apiOkJson.result.isError).toBeUndefined();
+    expect(apiOkJson.result.content[0]?.text).toContain("SKU-CAF-001");
+
+    const apiBlocked = await rpc({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "erp_api_get", arguments: { path: "/../etc/passwd" } },
+    });
+    const apiBlockedJson = (await apiBlocked.json()) as {
+      result: { isError?: boolean };
+    };
+    expect(apiBlockedJson.result.isError).toBe(true);
+
+    // 6. resources/read -> sidecar://legal/notice
+    const legalRes = await rpc({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "resources/read",
+      params: { uri: "sidecar://legal/notice" },
+    });
+    const legalJson = (await legalRes.json()) as {
+      result: { contents: Array<{ text: string }> };
+    };
+    expect(legalJson.result.contents[0]?.text).toContain("LWSA S/A");
+    expect(legalJson.result.contents[0]?.text).toContain("02.351.877/0011-24");
+
+    // 7. Unknown method returns JSON-RPC -32601
+    const unknownRes = await rpc({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "nonexistent/method",
+    });
+    const unknownJson = (await unknownRes.json()) as { error: { code: number } };
+    expect(unknownJson.error.code).toBe(-32601);
+  });
+});
+
+describe("Native PostgreSQL / Supabase Storage Adapter", () => {
+  it("auto-selects postgres driver when DATABASE_URL is configured", () => {
+    const cfg = loadConfig({
+      DATABASE_URL: "postgresql://postgres:secret@aws-0-sa-east-1.pooler.supabase.com:6543/postgres",
+    });
+    expect(cfg.storageDriver).toBe("postgres");
+    expect(cfg.databaseUrl).toContain("supabase.com");
+  });
+
+  it("initializes Supabase-ready schema/views, encrypts tokens at rest, and runs atomic Postgres queries", async () => {
+    const executed: Array<{ sql: string; params: unknown[] | undefined }> = [];
+    let savedTokenRow: Record<string, unknown> | null = null;
+    let webhookInserted = false;
+
+    const mockExecutor: PgQueryExecutor = {
+      async query(sql, params) {
+        executed.push({ sql, params });
+
+        if (sql.includes("INSERT INTO oauth_tokens")) {
+          savedTokenRow = {
+            tenant_id: params?.[0],
+            access_token: params?.[1],
+            refresh_token: params?.[2],
+            token_type: params?.[3],
+            scope: params?.[4],
+            expires_at: params?.[5],
+            refresh_expires_at: params?.[6],
+            updated_at: params?.[7],
+          };
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("FROM oauth_tokens WHERE tenant_id = $1")) {
+          return { rows: savedTokenRow ? [savedTokenRow] : [], rowCount: savedTokenRow ? 1 : 0 };
+        }
+        if (sql.includes("INSERT INTO daily_quotas")) {
+          return { rows: [{ request_count: 42 }], rowCount: 1 };
+        }
+        if (sql.includes("INSERT INTO webhook_events")) {
+          if (webhookInserted) return { rows: [], rowCount: 0 };
+          webhookInserted = true;
+          return { rows: [{ event_id: params?.[0] }], rowCount: 1 };
+        }
+        if (sql.includes("FROM vw_order_fulfillment")) {
+          return { rows: [{ order_number: "10042" }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {},
+    };
+
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://postgres:test@localhost:5432/erp",
+      encryptionKey: "pg-encryption-secret",
+      executor: mockExecutor,
+    });
+
+    await pgStore.init();
+
+    // Verify Supabase/Postgres best-practice DDL statements were issued
+    const allSql = executed.map((e) => e.sql).join("\n");
+    expect(allSql).toContain("BIGINT GENERATED ALWAYS AS IDENTITY");
+    expect(allSql).toContain("JSONB NOT NULL");
+    expect(allSql).toContain("TIMESTAMPTZ NOT NULL");
+    expect(allSql).toContain("WHERE situacao = 'A' AND estoque_saldo <= 10");
+    expect(allSql).toContain("CREATE OR REPLACE VIEW vw_sales_daily");
+
+    // Verify encrypted OAuth2 token persistence
+    await pgStore.saveToken({
+      tenantId: "loja-pg",
+      accessToken: "pg-access-secret",
+      refreshToken: "pg-refresh-secret",
+      tokenType: "Bearer",
+      scope: "produtos",
+      expiresAt: Date.now() + 3600_000,
+      refreshExpiresAt: Date.now() + 86_400_000,
+      updatedAt: Date.now(),
+    });
+    expect(String(savedTokenRow?.access_token)).toMatch(/^enc:v1:/);
+    const loaded = await pgStore.getToken("loja-pg");
+    expect(loaded?.accessToken).toBe("pg-access-secret");
+    expect(loaded?.refreshToken).toBe("pg-refresh-secret");
+
+    // Verify atomic quota increment & webhook deduplication
+    expect(await pgStore.incrementDailyQuota("loja-pg", "2026-12-20")).toBe(42);
+    expect(
+      await pgStore.recordWebhookEventIfNew({
+        eventId: "evt-pg-1",
+        tenantId: "loja-pg",
+        event: "stock.changed",
+        companyId: "comp-1",
+        payloadJson: "{}",
+        receivedAt: Date.now(),
+      })
+    ).toBe(true);
+    expect(
+      await pgStore.recordWebhookEventIfNew({
+        eventId: "evt-pg-1",
+        tenantId: "loja-pg",
+        event: "stock.changed",
+        companyId: "comp-1",
+        payloadJson: "{}",
+        receivedAt: Date.now(),
+      })
+    ).toBe(false);
+
+    // Verify normalized CPF/CNPJ lookup uses regexp_replace
+    const foundOrders = await pgStore.searchOrders("loja-pg", { documento: "123.456.789-01" });
+    expect(foundOrders.length).toBe(1);
+    const lastSearch = executed[executed.length - 1];
+    expect(lastSearch?.sql).toContain("regexp_replace");
+    expect(lastSearch?.params).toContain("12345678901");
+
+    await pgStore.close();
   });
 });
 

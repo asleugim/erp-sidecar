@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
 import { verifyBlingWebhookSignature } from "../storage/crypto.js";
-import type { SqliteStore, WebhookDlqRecord } from "../storage/sqlite-store.js";
+import type { StorageAdapter, WebhookDlqRecord } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 import { sleep } from "./rate-limiter.js";
 import {
@@ -57,7 +57,7 @@ export class WebhookHub {
 
   constructor(
     private readonly config: SidecarConfig,
-    private readonly store: SqliteStore,
+    private readonly store: StorageAdapter,
     private readonly cache: ResponseCache,
     private readonly metrics: MetricsRegistry,
     fetcher?: FanoutFetcher
@@ -105,7 +105,7 @@ export class WebhookHub {
         ? payload.eventId
         : crypto.createHash("sha256").update(params.rawBody).digest("hex");
 
-    const isNew = this.store.recordWebhookEventIfNew({
+    const isNew = await this.store.recordWebhookEventIfNew({
       eventId,
       tenantId: params.tenantId,
       event: payload.event,
@@ -158,7 +158,7 @@ export class WebhookHub {
       } else {
         this.metrics.inc("webhooksFanoutFailed");
         const now = Date.now();
-        const dlqId = this.store.insertWebhookDlq({
+        const dlqId = await this.store.insertWebhookDlq({
           eventId,
           tenantId: params.tenantId,
           targetUrl,
@@ -192,7 +192,7 @@ export class WebhookHub {
   }
 
   async replayDlqEntry(id: number): Promise<{ ok: boolean; entry: WebhookDlqRecord; error?: string }> {
-    const entry = this.store.getWebhookDlqById(id);
+    const entry = await this.store.getWebhookDlqById(id);
     if (!entry) {
       throw new Error(`DLQ entry #${id} not found.`);
     }
@@ -212,10 +212,10 @@ export class WebhookHub {
     const totalAttempts = entry.attempts + delivery.attempts;
     if (delivery.ok) {
       this.metrics.inc("webhooksFanoutSucceeded");
-      this.store.updateWebhookDlqStatus(entry.id, "replayed", totalAttempts, "");
+      await this.store.updateWebhookDlqStatus(entry.id, "replayed", totalAttempts, "");
     } else {
       this.metrics.inc("webhooksFanoutFailed");
-      this.store.updateWebhookDlqStatus(
+      await this.store.updateWebhookDlqStatus(
         entry.id,
         "failed",
         totalAttempts,
@@ -223,7 +223,7 @@ export class WebhookHub {
       );
     }
 
-    const updated = this.store.getWebhookDlqById(id) ?? entry;
+    const updated = (await this.store.getWebhookDlqById(id)) ?? entry;
     return {
       ok: delivery.ok,
       entry: updated,

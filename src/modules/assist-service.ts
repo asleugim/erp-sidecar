@@ -1,4 +1,4 @@
-import type { SqliteStore } from "../storage/sqlite-store.js";
+import type { StorageAdapter } from "../storage/types.js";
 
 export interface SanitizedOrderStatus {
   orderNumber: string;
@@ -31,17 +31,17 @@ export interface SanitizedProductStock {
  * clean, sanitized responses ready for bots without exposing raw ERP fields.
  */
 export class AssistService {
-  constructor(private readonly store: SqliteStore) {}
+  constructor(private readonly store: StorageAdapter) {}
 
-  lookupOrderStatus(
+  async lookupOrderStatus(
     tenantId: string,
     params: { numero?: string; documento?: string }
-  ): SanitizedOrderStatus[] {
+  ): Promise<SanitizedOrderStatus[]> {
     if (!params.numero && !params.documento) {
       return [];
     }
 
-    const rows = this.store.searchOrders(tenantId, {
+    const rows = await this.store.searchOrders(tenantId, {
       numero: params.numero,
       documento: params.documento,
       limit: 10,
@@ -82,13 +82,13 @@ export class AssistService {
     });
   }
 
-  lookupProductStock(
+  async lookupProductStock(
     tenantId: string,
     query: string,
     limit = 10
-  ): SanitizedProductStock[] {
+  ): Promise<SanitizedProductStock[]> {
     if (!query.trim()) return [];
-    const rows = this.store.searchProducts(tenantId, query, limit);
+    const rows = await this.store.searchProducts(tenantId, query, limit);
     return rows.map((row) => {
       const stock = Number(row.estoque_saldo ?? 0);
       return {

@@ -1,0 +1,572 @@
+import readline from "node:readline";
+import type { SidecarConfig } from "../config.js";
+import type { MetricsRegistry } from "../core/metrics.js";
+import type { BlingGatewayProxy } from "../core/proxy.js";
+import type { TenantRateLimiter } from "../core/rate-limiter.js";
+import type { ResponseCache } from "../core/response-cache.js";
+import type { StorageAdapter } from "../storage/types.js";
+import type { AssistService } from "./assist-service.js";
+import type { BlingSyncEngine, SyncResource } from "./sync-engine.js";
+
+export interface JsonRpcRequest {
+  jsonrpc: "2.0";
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface JsonRpcResponse {
+  jsonrpc: "2.0";
+  id: string | number | null;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpResourceDefinition {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+}
+
+export interface McpServerDeps {
+  config: SidecarConfig;
+  store: StorageAdapter;
+  metrics: MetricsRegistry;
+  rateLimiter: TenantRateLimiter;
+  cache: ResponseCache;
+  proxy: BlingGatewayProxy;
+  syncEngine: BlingSyncEngine;
+  assist: AssistService;
+}
+
+const LEGAL_NOTICE_TEXT =
+  "ERP Sidecar is an independent, unofficial open-source project (MIT). " +
+  "Bling (https://www.bling.com.br/) is a trademark and ERP product owned by LWSA S/A " +
+  "(CNPJ 02.351.877/0011-24). No affiliation, endorsement, or trademark rights are claimed.";
+
+const MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "erp_bi_summary",
+    description:
+      "Returns ERP KPI summary (total revenue, average ticket, order/product counts, low-stock count, recent daily sales) directly from the local SQL/BI mirror with zero Bling API calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+      },
+    },
+  },
+  {
+    name: "erp_sales_daily",
+    description:
+      "Returns daily revenue, order count, and average ticket series from vw_sales_daily without consuming Bling API quota.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        limit: { type: "number", description: "Max days to return (default: 30, max: 365)." },
+      },
+    },
+  },
+  {
+    name: "erp_low_stock_products",
+    description:
+      "Lists active products at or below a stock threshold from the local mirror (zero Bling API calls).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        threshold: { type: "number", description: "Max stock balance to flag (default: 10)." },
+        limit: { type: "number", description: "Max rows to return (default: 50)." },
+      },
+    },
+  },
+  {
+    name: "erp_lookup_order_status",
+    description:
+      "Customer-support safe order lookup by order number or customer CPF/CNPJ. Returns status, tracking code, NF-e info, and Portuguese friendly summary.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        numero: { type: "string", description: "Sales order number (e.g. '10042')." },
+        documento: { type: "string", description: "Customer CPF or CNPJ digits." },
+      },
+    },
+  },
+  {
+    name: "erp_lookup_product_stock",
+    description:
+      "Instant product price and stock availability lookup by name or SKU from the local SQL mirror.",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        tenantId: { type: "string" },
+        query: { type: "string", description: "Product name or SKU substring." },
+        limit: { type: "number", description: "Max results (default: 10)." },
+      },
+    },
+  },
+  {
+    name: "erp_gateway_metrics",
+    description:
+      "Returns live gateway telemetry: storage driver, mode, queue depth, daily quota usage, cache hit ratio, 429/401 counters, and circuit breaker state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "erp_sync_now",
+    description:
+      "Triggers an incremental SQL/BI sync through the rate-limited gateway (respects 2.5 req/s pacing and OAuth2 lock).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        resource: {
+          type: "string",
+          enum: ["all", "products", "contacts", "orders", "invoices"],
+          description: "Resource to sync (default: 'all').",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_list_webhook_dlq",
+    description:
+      "Lists webhook fan-out deliveries in the Dead-Letter Queue (DLQ) for troubleshooting.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["failed", "replayed"] },
+        limit: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "erp_api_get",
+    description:
+      "Performs a read-only GET call to any Bling API v3 endpoint through the ERP Sidecar proxy (protected by OAuth2 single-flight lock, 2.5 req/s queue, and GET cache).",
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        tenantId: { type: "string" },
+        path: {
+          type: "string",
+          description: "Bling v3 relative path starting with '/' (e.g. '/produtos?pagina=1&limite=20').",
+        },
+        bypassCache: { type: "boolean", description: "Bypass GET cache if true." },
+      },
+    },
+  },
+];
+
+const MCP_RESOURCES: McpResourceDefinition[] = [
+  {
+    uri: "sidecar://status/overview",
+    name: "ERP Sidecar Live Status",
+    description: "Gateway mode, storage driver, rate-limit quota, cache stats, and synced entity counts.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "sidecar://bi/summary",
+    name: "ERP BI Summary",
+    description: "Aggregated revenue, average ticket, low-stock count, and recent daily sales.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "sidecar://legal/notice",
+    name: "Legal & Trademark Notice",
+    description: "MIT license and non-affiliation disclosure for Bling / LWSA S/A.",
+    mimeType: "text/plain",
+  },
+];
+
+/**
+ * Built-in Model Context Protocol (MCP) server (JSON-RPC 2.0).
+ * Works identically over both Streamable HTTP (`POST /_sidecar/mcp`) and `stdio` (`erp-sidecar mcp`).
+ */
+export class SidecarMcpServer {
+  constructor(private readonly deps: McpServerDeps) {}
+
+  listTools(): McpToolDefinition[] {
+    return MCP_TOOLS;
+  }
+
+  listResources(): McpResourceDefinition[] {
+    return MCP_RESOURCES;
+  }
+
+  async handleJsonRpc(raw: unknown): Promise<JsonRpcResponse | null> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid JSON-RPC Request object." },
+      };
+    }
+
+    const req = raw as Partial<JsonRpcRequest>;
+    const id = req.id !== undefined ? req.id : null;
+    const isNotification = req.id === undefined;
+
+    if (req.jsonrpc !== "2.0" || typeof req.method !== "string") {
+      return isNotification
+        ? null
+        : {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32600, message: "Request must have jsonrpc='2.0' and string method." },
+          };
+    }
+
+    if (req.method === "notifications/initialized" || req.method.startsWith("notifications/")) {
+      return null;
+    }
+
+    try {
+      const result = await this.dispatch(req.method, req.params ?? {});
+      if (isNotification) return null;
+      return { jsonrpc: "2.0", id, result };
+    } catch (err) {
+      if (isNotification) return null;
+      const code = err instanceof McpMethodNotFoundError ? -32601 : -32602;
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
+  }
+
+  /**
+   * Starts newline-delimited JSON-RPC MCP transport over stdin/stdout (`erp-sidecar mcp`).
+   * Never writes diagnostic logs to stdout (stderr only).
+   */
+  startStdio(): void {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      crlfDelay: Infinity,
+    });
+
+    rl.on("line", (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+
+      void (async () => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          const errResp: JsonRpcResponse = {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error: invalid JSON." },
+          };
+          process.stdout.write(`${JSON.stringify(errResp)}\n`);
+          return;
+        }
+
+        const resp = await this.handleJsonRpc(parsed);
+        if (resp !== null) {
+          process.stdout.write(`${JSON.stringify(resp)}\n`);
+        }
+      })();
+    });
+  }
+
+  private async dispatch(
+    method: string,
+    params: Record<string, unknown>
+  ): Promise<unknown> {
+    switch (method) {
+      case "initialize": {
+        const clientVersion =
+          typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26";
+        return {
+          protocolVersion: clientVersion,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+          },
+          serverInfo: {
+            name: "erp-sidecar",
+            version: "0.1.0",
+          },
+          instructions:
+            "Rate-safe MCP server for ERP Sidecar (unofficial Bling API v3 gateway, SQL/BI mirror, and customer-support assistant). Prefer SQL/BI mirror tools (erp_bi_summary, erp_lookup_order_status, erp_lookup_product_stock) before calling erp_api_get to conserve upstream API quota.",
+        };
+      }
+
+      case "ping":
+        return {};
+
+      case "tools/list":
+        return { tools: MCP_TOOLS };
+
+      case "tools/call":
+        return this.callTool(
+          String(params.name ?? ""),
+          (params.arguments as Record<string, unknown> | undefined) ?? {}
+        );
+
+      case "resources/list":
+        return { resources: MCP_RESOURCES };
+
+      case "resources/read":
+        return this.readResource(String(params.uri ?? ""));
+
+      default:
+        throw new McpMethodNotFoundError(`Method not found: ${method}`);
+    }
+  }
+
+  private async callTool(
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+    const tenantId = sanitizeTenant(args.tenantId);
+
+    try {
+      switch (name) {
+        case "erp_bi_summary": {
+          const data = await this.deps.store.getBiSummary(tenantId);
+          return textResult(data);
+        }
+
+        case "erp_sales_daily": {
+          const limit = clampInt(args.limit, 30, 1, 365);
+          const rows = await this.deps.store.getSalesDaily(tenantId, limit);
+          return textResult({ tenantId, rows });
+        }
+
+        case "erp_low_stock_products": {
+          const threshold = Number.isFinite(Number(args.threshold))
+            ? Number(args.threshold)
+            : 10;
+          const limit = clampInt(args.limit, 50, 1, 200);
+          const items = await this.deps.store.getLowStockProducts(
+            tenantId,
+            threshold,
+            limit
+          );
+          return textResult({ tenantId, threshold, items });
+        }
+
+        case "erp_lookup_order_status": {
+          const numero = typeof args.numero === "string" ? args.numero : undefined;
+          const documento = typeof args.documento === "string" ? args.documento : undefined;
+          if (!numero && !documento) {
+            return errorResult("Provide at least 'numero' or 'documento'.");
+          }
+          const orders = await this.deps.assist.lookupOrderStatus(tenantId, {
+            numero,
+            documento,
+          });
+          return textResult({ tenantId, count: orders.length, orders });
+        }
+
+        case "erp_lookup_product_stock": {
+          const query = typeof args.query === "string" ? args.query.trim() : "";
+          if (!query) {
+            return errorResult("Required argument 'query' cannot be empty.");
+          }
+          const limit = clampInt(args.limit, 10, 1, 100);
+          const products = await this.deps.assist.lookupProductStock(
+            tenantId,
+            query,
+            limit
+          );
+          return textResult({ tenantId, count: products.length, products });
+        }
+
+        case "erp_gateway_metrics": {
+          const [tenantRateLimit, syncCounts] = await Promise.all([
+            this.deps.rateLimiter.getTenantStats(tenantId),
+            this.deps.store.getSyncCounts(tenantId),
+          ]);
+          return textResult(
+            this.deps.metrics.snapshot({
+              mode: this.deps.config.gatewayMode,
+              storageDriver: this.deps.store.driver,
+              cacheEntries: this.deps.cache.size(),
+              tenantRateLimit,
+              syncCounts,
+            })
+          );
+        }
+
+        case "erp_sync_now": {
+          const rawRes = typeof args.resource === "string" ? args.resource : "all";
+          const allowed: SyncResource[] = [
+            "all",
+            "products",
+            "contacts",
+            "orders",
+            "invoices",
+          ];
+          if (!allowed.includes(rawRes as SyncResource)) {
+            return errorResult(`Invalid resource '${rawRes}'. Allowed: ${allowed.join(", ")}`);
+          }
+          const report = await this.deps.syncEngine.syncAll(
+            tenantId,
+            rawRes as SyncResource
+          );
+          return textResult(report);
+        }
+
+        case "erp_list_webhook_dlq": {
+          const status =
+            args.status === "failed" || args.status === "replayed"
+              ? args.status
+              : undefined;
+          const limit = clampInt(args.limit, 50, 1, 200);
+          const items = await this.deps.store.listWebhookDlq(status, limit);
+          return textResult({ count: items.length, items });
+        }
+
+        case "erp_api_get": {
+          const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+          if (!rawPath.startsWith("/") || rawPath.startsWith("//") || rawPath.includes("..")) {
+            return errorResult(
+              "Argument 'path' must be a safe relative Bling v3 path starting with '/' (e.g. '/produtos?pagina=1')."
+            );
+          }
+          const result = await this.deps.proxy.forward({
+            tenantId,
+            method: "GET",
+            pathWithQuery: rawPath,
+            bypassCache: args.bypassCache === true,
+          });
+          let parsedBody: unknown = result.body;
+          try {
+            parsedBody = JSON.parse(result.body);
+          } catch {
+            // Keep string body
+          }
+          return textResult({
+            status: result.status,
+            cacheStatus: result.cacheStatus,
+            queueWaitMs: result.queueWaitMs,
+            data: parsedBody,
+          });
+        }
+
+        default:
+          return errorResult(`Unknown MCP tool: ${name}`);
+      }
+    } catch (err) {
+      return errorResult(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async readResource(uri: string): Promise<{
+    contents: Array<{ uri: string; mimeType: string; text: string }>;
+  }> {
+    if (uri === "sidecar://legal/notice") {
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: "text/plain",
+            text: LEGAL_NOTICE_TEXT,
+          },
+        ],
+      };
+    }
+
+    if (uri === "sidecar://status/overview") {
+      const [tenantRateLimit, syncCounts] = await Promise.all([
+        this.deps.rateLimiter.getTenantStats("default"),
+        this.deps.store.getSyncCounts("default"),
+      ]);
+      const data = this.deps.metrics.snapshot({
+        mode: this.deps.config.gatewayMode,
+        storageDriver: this.deps.store.driver,
+        cacheEntries: this.deps.cache.size(),
+        tenantRateLimit,
+        syncCounts,
+      });
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: "application/json",
+            text: JSON.stringify(data, null, 2),
+          },
+        ],
+      };
+    }
+
+    if (uri === "sidecar://bi/summary") {
+      const summary = await this.deps.store.getBiSummary("default");
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: "application/json",
+            text: JSON.stringify(summary, null, 2),
+          },
+        ],
+      };
+    }
+
+    throw new Error(`Unknown MCP resource URI: ${uri}`);
+  }
+}
+
+class McpMethodNotFoundError extends Error {}
+
+function sanitizeTenant(raw: unknown): string {
+  if (typeof raw !== "string") return "default";
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned.length > 0 ? cleaned.slice(0, 64) : "default";
+}
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function textResult(payload: unknown): {
+  content: Array<{ type: "text"; text: string }>;
+} {
+  return {
+    content: [
+      {
+        type: "text",
+        text: typeof payload === "string" ? payload : JSON.stringify(payload, null, 2),
+      },
+    ],
+  };
+}
+
+function errorResult(message: string): {
+  content: Array<{ type: "text"; text: string }>;
+  isError: true;
+} {
+  return {
+    content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+    isError: true,
+  };
+}

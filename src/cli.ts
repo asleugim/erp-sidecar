@@ -54,6 +54,13 @@ function parseCliArgs(argv: string[]): {
     } else if (arg === "--db" && next) {
       overrides.databasePath = next;
       i++;
+    } else if (arg === "--storage" && (next === "sqlite" || next === "postgres")) {
+      overrides.storageDriver = next;
+      i++;
+    } else if (arg === "--database-url" && next) {
+      overrides.databaseUrl = next;
+      overrides.storageDriver = "postgres";
+      i++;
     } else if (arg === "--tenant" && next) {
       tenantId = next;
       i++;
@@ -64,19 +71,25 @@ function parseCliArgs(argv: string[]): {
 }
 
 function printBanner(config: SidecarConfig): void {
+  const hostDisplay = config.host === "0.0.0.0" ? "localhost" : config.host;
+  const storageDisplay =
+    config.storageDriver === "postgres" ? "PostgreSQL / Supabase" : `SQLite (${config.databasePath})`;
+
   console.log("");
   console.log("=======================================================================");
-  console.log("  ERP SIDECAR v0.1.0 — Smart Proxy, OAuth2 Lock, SQL Sync & Sandbox");
+  console.log("  ERP SIDECAR v0.1.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI & MCP");
   console.log("-----------------------------------------------------------------------");
   console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
   console.log("  Bling (https://www.bling.com.br/) e marca da LWSA S/A");
   console.log("  (CNPJ 02.351.877/0011-24). Sem vinculo ou direitos sobre a marca.");
   console.log("=======================================================================");
   console.log(`  Mode:        ${config.gatewayMode.toUpperCase()}`);
-  console.log(`  Listen:      http://${config.host}:${config.port}`);
+  console.log(`  Storage:     ${storageDisplay}`);
+  console.log(`  Dashboard:   http://${hostDisplay}:${config.port}/_sidecar/ui`);
+  console.log(`  Proxy Base:  http://${hostDisplay}:${config.port}/v3`);
+  console.log(`  MCP HTTP:    http://${hostDisplay}:${config.port}/_sidecar/mcp`);
   console.log(`  Rate Limit:  ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
   console.log(`  GET Cache:   ${config.cacheGetTtlSeconds}s TTL`);
-  console.log(`  Database:    ${config.databasePath}`);
   console.log(`  Fan-Out:     ${config.webhookFanoutTargets.length} target(s)`);
   console.log("=======================================================================");
   console.log("");
@@ -91,28 +104,51 @@ async function main(): Promise<void> {
     console.log(`Usage: erp-sidecar <command> [options]
 
 Commands:
-  start        Start the HTTP gateway, webhook hub, SQL/BI mirror and sandbox
+  start        Start the HTTP gateway, Web Dashboard (/_sidecar/ui), MCP HTTP & Sandbox
+  mcp          Run native MCP server over stdio (Claude Desktop / Claude Code / Cursor)
   homologate   Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
-  sync         Run one-shot incremental sync into the local SQLite BI mirror
+  sync         Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
 
 Options:
-  --mode <sandbox|live>   Override GATEWAY_MODE
-  --port <number>         Override PORT (default 8080)
-  --host <address>        Override HOST (default 0.0.0.0)
-  --db <path>             Override DATABASE_PATH
-  --tenant <id>           Tenant identifier (default "default")`);
+  --mode <sandbox|live>       Override GATEWAY_MODE
+  --storage <sqlite|postgres> Override STORAGE_DRIVER
+  --db <path>                 Override DATABASE_PATH (SQLite)
+  --database-url <url>        PostgreSQL / Supabase connection URL
+  --port <number>             Override PORT (default 8080)
+  --host <address>            Override HOST (default 0.0.0.0)
+  --tenant <id>               Tenant identifier (default "default")`);
     return;
   }
 
   const runtime = createSidecarApp(config);
+  await runtime.init();
+
+  if (command === "mcp") {
+    if (config.gatewayMode === "sandbox") {
+      await runtime.syncEngine.syncAll(tenantId, "all");
+    }
+    console.error(
+      `[erp-sidecar] Native MCP stdio server ready (mode=${config.gatewayMode}, storage=${runtime.store.driver}).`
+    );
+    runtime.mcp.startStdio();
+    process.on("SIGINT", () => {
+      void runtime.close().finally(() => process.exit(0));
+    });
+    process.on("SIGTERM", () => {
+      void runtime.close().finally(() => process.exit(0));
+    });
+    return;
+  }
 
   if (command === "homologate") {
-    console.log(`[erp-sidecar] Running Bling v3 homologation flow (${config.gatewayMode} mode, tenant="${tenantId}")...`);
+    console.log(
+      `[erp-sidecar] Running Bling v3 homologation flow (${config.gatewayMode} mode, tenant="${tenantId}")...`
+    );
     const report = await runHomologationFlow(runtime.proxy, tenantId);
     for (const step of report.steps) {
       console.log(`  [${step.status}] ${step.step} (${step.method} ${step.path})`);
     }
-    runtime.close();
+    await runtime.close();
     if (!report.success) {
       console.error(`[erp-sidecar] Homologation FAILED: ${report.error}`);
       process.exitCode = 1;
@@ -123,10 +159,12 @@ Options:
   }
 
   if (command === "sync") {
-    console.log(`[erp-sidecar] Running SQL/BI sync (${config.gatewayMode} mode, tenant="${tenantId}")...`);
+    console.log(
+      `[erp-sidecar] Running SQL/BI sync (${config.gatewayMode} mode, storage=${runtime.store.driver}, tenant="${tenantId}")...`
+    );
     const report = await runtime.syncEngine.syncAll(tenantId, "all");
     console.log(JSON.stringify(report, null, 2));
-    runtime.close();
+    await runtime.close();
     if (report.errors.length > 0) {
       process.exitCode = 1;
     }
@@ -135,7 +173,6 @@ Options:
 
   // Default: "start"
   if (config.gatewayMode === "sandbox") {
-    // Seed local SQL/BI mirror immediately in sandbox mode so BI & Assist endpoints work out of the box
     const initialSync = await runtime.syncEngine.syncAll("default", "all");
     console.log(
       `[erp-sidecar] Sandbox mirror hydrated: ${initialSync.synced.products} products, ${initialSync.synced.orders} orders, ${initialSync.synced.contacts} contacts, ${initialSync.synced.invoices} invoices.`
@@ -153,8 +190,7 @@ Options:
   const shutdown = () => {
     console.log("\n[erp-sidecar] Shutting down gracefully...");
     server.close();
-    runtime.close();
-    process.exit(0);
+    void runtime.close().finally(() => process.exit(0));
   };
 
   process.on("SIGINT", shutdown);

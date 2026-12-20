@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
-import type { SqliteStore, StoredOAuthToken } from "../storage/sqlite-store.js";
+import type { StorageAdapter, StoredOAuthToken } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 import type { TenantRateLimiter } from "./rate-limiter.js";
 
@@ -42,15 +42,15 @@ export class OAuthManager {
 
   constructor(
     private readonly config: SidecarConfig,
-    private readonly store: SqliteStore,
+    private readonly store: StorageAdapter,
     private readonly rateLimiter: TenantRateLimiter,
     private readonly metrics: MetricsRegistry,
     private readonly transport: UpstreamTransport
   ) {}
 
-  buildAuthorizationUrl(tenantId = "default"): { url: string; state: string } {
+  async buildAuthorizationUrl(tenantId = "default"): Promise<{ url: string; state: string }> {
     const state = crypto.randomBytes(24).toString("hex");
-    this.store.saveOAuthState(state, tenantId);
+    await this.store.saveOAuthState(state, tenantId);
 
     const url = new URL(this.config.blingAuthorizeUrl);
     url.searchParams.set("response_type", "code");
@@ -64,7 +64,7 @@ export class OAuthManager {
     code: string,
     state: string
   ): Promise<StoredOAuthToken> {
-    const tenantId = this.store.consumeOAuthState(state);
+    const tenantId = await this.store.consumeOAuthState(state);
     if (!tenantId) {
       throw new Error("Invalid or expired OAuth state parameter.");
     }
@@ -85,15 +85,15 @@ export class OAuthManager {
 
     const tokenPayload = await this.callTokenEndpoint(form);
     const stored = this.toStoredToken(tenantId, tokenPayload);
-    this.store.saveToken(stored);
+    await this.store.saveToken(stored);
     return stored;
   }
 
   /**
    * Manually seeds credentials (useful for CLI bootstrap, migration, or sandbox).
    */
-  seedToken(token: StoredOAuthToken): void {
-    this.store.saveToken(token);
+  async seedToken(token: StoredOAuthToken): Promise<void> {
+    await this.store.saveToken(token);
   }
 
   /**
@@ -104,7 +104,7 @@ export class OAuthManager {
     tenantId = "default",
     options: { forceRefresh?: boolean } = {}
   ): Promise<string> {
-    const existing = this.store.getToken(tenantId);
+    const existing = await this.store.getToken(tenantId);
     if (!existing) {
       if (this.config.gatewayMode === "sandbox") {
         const bootstrapped = await this.exchangeCodeForToken(
@@ -146,7 +146,7 @@ export class OAuthManager {
 
     const refreshPromise = (async () => {
       // Double-check DB in case another refresh completed just before acquiring
-      const latest = this.store.getToken(tenantId) ?? snapshot;
+      const latest = (await this.store.getToken(tenantId)) ?? snapshot;
       if (!latest) {
         throw new Error(`No refresh token available for tenant "${tenantId}".`);
       }
@@ -169,7 +169,7 @@ export class OAuthManager {
 
       const tokenPayload = await this.callTokenEndpoint(form);
       const updated = this.toStoredToken(tenantId, tokenPayload);
-      this.store.saveToken(updated);
+      await this.store.saveToken(updated);
       return updated;
     })();
 

@@ -1,7 +1,7 @@
 import type { MetricsRegistry } from "../core/metrics.js";
 import type { BlingGatewayProxy } from "../core/proxy.js";
 import type { BlingWebhookPayload } from "../core/webhook-hub.js";
-import type { SqliteStore } from "../storage/sqlite-store.js";
+import type { StorageAdapter } from "../storage/types.js";
 
 export type SyncResource = "products" | "contacts" | "orders" | "invoices" | "all";
 
@@ -35,7 +35,7 @@ export class BlingSyncEngine {
 
   constructor(
     private readonly proxy: BlingGatewayProxy,
-    private readonly store: SqliteStore,
+    private readonly store: StorageAdapter,
     private readonly metrics: MetricsRegistry
   ) {}
 
@@ -66,7 +66,7 @@ export class BlingSyncEngine {
     this.runningTenants.add(tenantId);
     this.metrics.inc("syncRunsTotal");
 
-    const runId = this.store.startSyncRun(tenantId, resource);
+    const runId = await this.store.startSyncRun(tenantId, resource);
     const startedAt = Date.now();
     const synced = { products: 0, contacts: 0, orders: 0, invoices: 0 };
     const errors: string[] = [];
@@ -107,7 +107,7 @@ export class BlingSyncEngine {
       const totalItems =
         synced.products + synced.contacts + synced.orders + synced.invoices;
 
-      this.store.finishSyncRun(
+      await this.store.finishSyncRun(
         runId,
         errors.length === 0 ? "completed" : "failed",
         totalItems,
@@ -131,13 +131,13 @@ export class BlingSyncEngine {
    * Real-time handler connected to WebhookHub so verified Bling events immediately
    * update the local SQL mirror without waiting for scheduled polling.
    */
-  applyWebhookEvent(tenantId: string, payload: BlingWebhookPayload): void {
+  async applyWebhookEvent(tenantId: string, payload: BlingWebhookPayload): Promise<void> {
     const event = payload.event.toLowerCase();
     const data = payload.data;
     if (!data || typeof data !== "object") return;
 
     if (event.startsWith("product.") || event.startsWith("produto.")) {
-      this.upsertProductFromApi(tenantId, data);
+      await this.upsertProductFromApi(tenantId, data);
       this.metrics.inc("syncItemsUpserted");
       return;
     }
@@ -149,26 +149,26 @@ export class BlingSyncEngine {
         data.saldoFisicoTotal ?? data.saldoVirtualTotal ?? data.saldo ?? NaN
       );
       if (productId > 0 && !Number.isNaN(saldo)) {
-        this.store.updateProductStock(tenantId, productId, saldo);
+        await this.store.updateProductStock(tenantId, productId, saldo);
         this.metrics.inc("syncItemsUpserted");
       }
       return;
     }
 
     if (event.startsWith("order.") || event.startsWith("pedido.")) {
-      this.upsertOrderFromApi(tenantId, data);
+      await this.upsertOrderFromApi(tenantId, data);
       this.metrics.inc("syncItemsUpserted");
       return;
     }
 
     if (event.startsWith("contact.") || event.startsWith("contato.")) {
-      this.upsertContactFromApi(tenantId, data);
+      await this.upsertContactFromApi(tenantId, data);
       this.metrics.inc("syncItemsUpserted");
       return;
     }
 
     if (event.startsWith("invoice.") || event.startsWith("nfe.")) {
-      this.upsertInvoiceFromApi(tenantId, data);
+      await this.upsertInvoiceFromApi(tenantId, data);
       this.metrics.inc("syncItemsUpserted");
     }
   }
@@ -208,7 +208,7 @@ export class BlingSyncEngine {
   private async syncProducts(tenantId: string, maxPages: number): Promise<number> {
     const items = await this.fetchPaginated(tenantId, "/produtos", maxPages);
     for (const item of items) {
-      this.upsertProductFromApi(tenantId, item);
+      await this.upsertProductFromApi(tenantId, item);
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
@@ -217,7 +217,7 @@ export class BlingSyncEngine {
   private async syncContacts(tenantId: string, maxPages: number): Promise<number> {
     const items = await this.fetchPaginated(tenantId, "/contatos", maxPages);
     for (const item of items) {
-      this.upsertContactFromApi(tenantId, item);
+      await this.upsertContactFromApi(tenantId, item);
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
@@ -226,7 +226,7 @@ export class BlingSyncEngine {
   private async syncOrders(tenantId: string, maxPages: number): Promise<number> {
     const items = await this.fetchPaginated(tenantId, "/pedidos/vendas", maxPages);
     for (const item of items) {
-      this.upsertOrderFromApi(tenantId, item);
+      await this.upsertOrderFromApi(tenantId, item);
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
@@ -235,13 +235,16 @@ export class BlingSyncEngine {
   private async syncInvoices(tenantId: string, maxPages: number): Promise<number> {
     const items = await this.fetchPaginated(tenantId, "/nfe", maxPages);
     for (const item of items) {
-      this.upsertInvoiceFromApi(tenantId, item);
+      await this.upsertInvoiceFromApi(tenantId, item);
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
   }
 
-  private upsertProductFromApi(tenantId: string, raw: Record<string, unknown>): void {
+  private async upsertProductFromApi(
+    tenantId: string,
+    raw: Record<string, unknown>
+  ): Promise<void> {
     const id = Number(raw.id ?? 0);
     if (!id) return;
 
@@ -254,7 +257,7 @@ export class BlingSyncEngine {
         0
     );
 
-    this.store.upsertProduct({
+    await this.store.upsertProduct({
       tenantId,
       id,
       codigo: String(raw.codigo ?? ""),
@@ -268,11 +271,14 @@ export class BlingSyncEngine {
     });
   }
 
-  private upsertContactFromApi(tenantId: string, raw: Record<string, unknown>): void {
+  private async upsertContactFromApi(
+    tenantId: string,
+    raw: Record<string, unknown>
+  ): Promise<void> {
     const id = Number(raw.id ?? 0);
     if (!id) return;
 
-    this.store.upsertContact({
+    await this.store.upsertContact({
       tenantId,
       id,
       nome: String(raw.nome ?? ""),
@@ -285,7 +291,10 @@ export class BlingSyncEngine {
     });
   }
 
-  private upsertOrderFromApi(tenantId: string, raw: Record<string, unknown>): void {
+  private async upsertOrderFromApi(
+    tenantId: string,
+    raw: Record<string, unknown>
+  ): Promise<void> {
     const id = Number(raw.id ?? 0);
     if (!id) return;
 
@@ -304,7 +313,7 @@ export class BlingSyncEngine {
         ""
     );
 
-    this.store.upsertOrder({
+    await this.store.upsertOrder({
       tenantId,
       id,
       numero: String(raw.numero ?? ""),
@@ -323,12 +332,15 @@ export class BlingSyncEngine {
     });
   }
 
-  private upsertInvoiceFromApi(tenantId: string, raw: Record<string, unknown>): void {
+  private async upsertInvoiceFromApi(
+    tenantId: string,
+    raw: Record<string, unknown>
+  ): Promise<void> {
     const id = Number(raw.id ?? 0);
     if (!id) return;
 
     const pedido = raw.pedido as Record<string, unknown> | undefined;
-    this.store.upsertInvoice({
+    await this.store.upsertInvoice({
       tenantId,
       id,
       numero: String(raw.numero ?? ""),

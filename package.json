@@ -7,11 +7,11 @@
   "sideEffects": false,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/YOUR_GITHUB_USERNAME/erp-sidecar.git"
+    "url": "git+https://github.com/asleugim/erp-sidecar.git"
   },
-  "homepage": "https://github.com/YOUR_GITHUB_USERNAME/erp-sidecar#readme",
+  "homepage": "https://github.com/asleugim/erp-sidecar#readme",
   "bugs": {
-    "url": "https://github.com/YOUR_GITHUB_USERNAME/erp-sidecar/issues"
+    "url": "https://github.com/asleugim/erp-sidecar/issues"
   },
   "publishConfig": {
     "access": "public"
@@ -63,6 +63,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/cli.js start",
     "start:sandbox": "node dist/cli.js start --mode sandbox",
+    "mcp": "tsx src/cli.ts mcp",
+    "mcp:sandbox": "tsx src/cli.ts mcp --mode sandbox",
     "homologate": "tsx src/cli.ts homologate",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -71,10 +73,12 @@
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "hono": "^5.0.3",
+    "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.15.18",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vitest": "^5.1.2"

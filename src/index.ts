@@ -33,9 +33,20 @@ export {
   type SanitizedProductStock,
 } from "./modules/assist-service.js";
 export {
+  renderDashboardHtml,
+  type DashboardUiOptions,
+} from "./modules/dashboard-ui.js";
+export {
   runHomologationFlow,
   type HomologationReport,
 } from "./modules/homologation-runner.js";
+export {
+  SidecarMcpServer,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type McpResourceDefinition,
+  type McpToolDefinition,
+} from "./modules/mcp-server.js";
 export {
   BlingSandboxServer,
   type BlingSandboxOptions,
@@ -59,4 +70,24 @@ export {
   signBlingWebhook,
   verifyBlingWebhookSignature,
 } from "./storage/crypto.js";
+export {
+  PostgresStore,
+  type PgQueryExecutor,
+  type PgQueryResult,
+  type PostgresStoreOptions,
+} from "./storage/postgres-store.js";
 export { SqliteStore } from "./storage/sqlite-store.js";
+export type {
+  BiSummaryResult,
+  StorageAdapter,
+  StoredOAuthToken,
+  SyncEntityCounts,
+  SyncedContact,
+  SyncedInvoice,
+  SyncedOrder,
+  SyncedProduct,
+  SyncRunRecord,
+  TokenStatusSummary,
+  WebhookDlqRecord,
+  WebhookEventRecord,
+} from "./storage/types.js";

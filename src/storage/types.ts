@@ -1,0 +1,198 @@
+export interface StoredOAuthToken {
+  tenantId: string;
+  accessToken: string;
+  refreshToken: string;
+  tokenType: string;
+  scope: string;
+  expiresAt: number; // epoch ms
+  refreshExpiresAt: number; // epoch ms
+  updatedAt: number; // epoch ms
+}
+
+export interface TokenStatusSummary {
+  tenantId: string;
+  expiresAt: number;
+  refreshExpiresAt: number;
+  updatedAt: number;
+  expired: boolean;
+}
+
+export interface WebhookEventRecord {
+  eventId: string;
+  tenantId: string;
+  event: string;
+  companyId: string;
+  payloadJson: string;
+  receivedAt: number;
+}
+
+export interface WebhookDlqRecord {
+  id: number;
+  eventId: string;
+  tenantId: string;
+  targetUrl: string;
+  payloadJson: string;
+  signature: string;
+  attempts: number;
+  lastError: string;
+  status: "failed" | "replayed";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SyncedProduct {
+  tenantId: string;
+  id: number;
+  codigo: string;
+  nome: string;
+  preco: number;
+  estoqueSaldo: number;
+  situacao: string;
+  tipo: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedContact {
+  tenantId: string;
+  id: number;
+  nome: string;
+  numeroDocumento: string;
+  email: string;
+  telefone: string;
+  situacao: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedOrder {
+  tenantId: string;
+  id: number;
+  numero: string;
+  dataPedido: string;
+  contatoId: number | null;
+  contatoNome: string;
+  contatoDocumento: string;
+  situacaoId: number | null;
+  situacaoValor: string;
+  total: number;
+  codigoRastreamento: string;
+  nfeChave: string;
+  nfeNumero: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedInvoice {
+  tenantId: string;
+  id: number;
+  numero: string;
+  serie: string;
+  chaveAcesso: string;
+  situacao: string;
+  pedidoId: number | null;
+  valorNota: number;
+  dataEmissao: string;
+  linkDanfe: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncRunRecord {
+  id: number;
+  tenantId: string;
+  resource: string;
+  status: string;
+  itemsSynced: number;
+  startedAt: number;
+  finishedAt: number | null;
+  errorMessage: string | null;
+}
+
+export interface SyncEntityCounts {
+  products: number;
+  contacts: number;
+  orders: number;
+  invoices: number;
+}
+
+export interface BiSummaryResult {
+  counts: SyncEntityCounts;
+  revenueTotal: number;
+  averageTicket: number;
+  lowStockCount: number;
+  recentDailySales: Array<Record<string, unknown>>;
+}
+
+export type MaybePromise<T> = T | Promise<T>;
+
+/**
+ * Unified storage contract implemented by both SqliteStore (default embedded)
+ * and PostgresStore (native PostgreSQL / Supabase).
+ */
+export interface StorageAdapter {
+  readonly driver: "sqlite" | "postgres";
+  init(): MaybePromise<void>;
+  close(): MaybePromise<void>;
+
+  // OAuth tokens & CSRF states
+  saveToken(token: StoredOAuthToken): MaybePromise<void>;
+  getToken(tenantId: string): MaybePromise<StoredOAuthToken | null>;
+  listTokenStatuses(): MaybePromise<TokenStatusSummary[]>;
+  saveOAuthState(state: string, tenantId: string, ttlMs?: number): MaybePromise<void>;
+  consumeOAuthState(state: string): MaybePromise<string | null>;
+
+  // Daily quotas
+  incrementDailyQuota(tenantId: string, dateKey: string): MaybePromise<number>;
+  getDailyQuota(tenantId: string, dateKey: string): MaybePromise<number>;
+
+  // Webhooks & Dead-Letter Queue
+  recordWebhookEventIfNew(record: WebhookEventRecord): MaybePromise<boolean>;
+  listRecentWebhooks(limit?: number): MaybePromise<WebhookEventRecord[]>;
+  insertWebhookDlq(entry: Omit<WebhookDlqRecord, "id">): MaybePromise<number>;
+  listWebhookDlq(
+    status?: "failed" | "replayed",
+    limit?: number
+  ): MaybePromise<WebhookDlqRecord[]>;
+  getWebhookDlqById(id: number): MaybePromise<WebhookDlqRecord | null>;
+  updateWebhookDlqStatus(
+    id: number,
+    status: "failed" | "replayed",
+    attempts: number,
+    lastError: string
+  ): MaybePromise<void>;
+
+  // SQL / BI Sync Mirror
+  upsertProduct(p: SyncedProduct): MaybePromise<void>;
+  updateProductStock(tenantId: string, productId: number, saldo: number): MaybePromise<void>;
+  upsertContact(c: SyncedContact): MaybePromise<void>;
+  upsertOrder(o: SyncedOrder): MaybePromise<void>;
+  upsertInvoice(i: SyncedInvoice): MaybePromise<void>;
+  startSyncRun(tenantId: string, resource: string): MaybePromise<number>;
+  finishSyncRun(
+    id: number,
+    status: "completed" | "failed",
+    itemsSynced: number,
+    errorMessage?: string
+  ): MaybePromise<void>;
+  listSyncRuns(tenantId: string, limit?: number): MaybePromise<SyncRunRecord[]>;
+
+  // BI & Pós-Venda Assist queries
+  getSyncCounts(tenantId: string): MaybePromise<SyncEntityCounts>;
+  getBiSummary(tenantId: string): MaybePromise<BiSummaryResult>;
+  getSalesDaily(tenantId: string, limit?: number): MaybePromise<Array<Record<string, unknown>>>;
+  getLowStockProducts(
+    tenantId: string,
+    threshold?: number,
+    limit?: number
+  ): MaybePromise<Array<Record<string, unknown>>>;
+  searchOrders(
+    tenantId: string,
+    filters: { numero?: string; documento?: string; status?: string; limit?: number }
+  ): MaybePromise<Array<Record<string, unknown>>>;
+  searchProducts(
+    tenantId: string,
+    query: string,
+    limit?: number
+  ): MaybePromise<Array<Record<string, unknown>>>;
+}

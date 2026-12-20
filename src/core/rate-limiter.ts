@@ -1,4 +1,4 @@
-import type { SqliteStore } from "../storage/sqlite-store.js";
+import type { StorageAdapter } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 
 export class QuotaExceededError extends Error {
@@ -55,7 +55,7 @@ export class TenantRateLimiter {
 
   constructor(
     private readonly options: RateLimiterOptions,
-    private readonly store: SqliteStore,
+    private readonly store: StorageAdapter,
     private readonly metrics: MetricsRegistry
   ) {
     this.minIntervalMs = Math.ceil(1000 / options.rps);
@@ -98,7 +98,7 @@ export class TenantRateLimiter {
     }
 
     const dateKey = this.todayKey();
-    const currentDaily = this.store.getDailyQuota(tenantId, dateKey);
+    const currentDaily = await this.store.getDailyQuota(tenantId, dateKey);
     if (currentDaily >= this.options.dailyLimit) {
       throw new QuotaExceededError(
         `Daily API quota (${this.options.dailyLimit}) reached for tenant "${tenantId}".`,
@@ -138,7 +138,7 @@ export class TenantRateLimiter {
     state.tail = releasePromise.catch(() => {});
     await releasePromise;
 
-    const dailyUsed = this.store.incrementDailyQuota(tenantId, dateKey);
+    const dailyUsed = await this.store.incrementDailyQuota(tenantId, dateKey);
     return {
       waitMs: Math.max(0, Date.now() - enqueuedAt),
       dailyUsed,
@@ -186,14 +186,14 @@ export class TenantRateLimiter {
     }
   }
 
-  getTenantStats(tenantId: string): {
+  async getTenantStats(tenantId: string): Promise<{
     queueDepth: number;
     dailyUsed: number;
     dailyLimit: number;
     rpsLimit: number;
     circuitOpen: boolean;
     recentErrorsInWindow: number;
-  } {
+  }> {
     const state = this.getState(tenantId);
     const now = Date.now();
     const cutoff = now - this.options.circuitBreakerWindowMs;
@@ -201,7 +201,7 @@ export class TenantRateLimiter {
 
     return {
       queueDepth: state.queueDepth,
-      dailyUsed: this.store.getDailyQuota(tenantId, this.todayKey()),
+      dailyUsed: await this.store.getDailyQuota(tenantId, this.todayKey()),
       dailyLimit: this.options.dailyLimit,
       rpsLimit: this.options.rps,
       circuitOpen: state.circuitOpenUntil > now,
