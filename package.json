@@ -1,6 +1,6 @@
 {
   "name": "erp-sidecar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial open-source smart proxy gateway, OAuth2+PKCE lock, rate limiter, webhook fan-out, SQL/BI sync, Web UI, MCP server, Mercado Pago, Mercado Livre, Evolution API (WhatsApp) & Receita Federal RTC bridge for Bling v3 and Olist/Tiny ERP.",
   "type": "module",
   "license": "MIT",
@@ -65,7 +65,8 @@
     "CHANGELOG.md",
     "LICENSE",
     "NOTICE.md",
-    "README.md"
+    "README.md",
+    "README.en.md"
   ],
   "engines": {
     "node": ">=22.5.0"

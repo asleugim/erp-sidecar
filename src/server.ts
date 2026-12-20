@@ -273,7 +273,7 @@ export function createSidecarApp(
   app.get("/", (c) =>
     c.json({
       service: "erp-sidecar",
-      version: "0.1.0",
+      version: "0.2.0",
       provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
@@ -324,7 +324,7 @@ export function createSidecarApp(
   app.get("/_sidecar/mcp", (c) =>
     c.json({
       name: "erp-sidecar",
-      version: "0.1.0",
+      version: "0.2.0",
       transport: ["streamable-http", "stdio"],
       stdioCommand: "erp-sidecar mcp",
       toolsCount: mcp.listTools().length,

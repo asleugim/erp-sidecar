@@ -23,6 +23,12 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npm publish --provenance --access public
+      - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN secret is not configured yet. Skipping automated npm publish — add NPM_TOKEN in repository Settings > Secrets or run 'npm publish --access public' locally."
+            exit 0
+          fi
+          npm publish --provenance --access public

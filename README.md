@@ -1,5 +1,13 @@
 # ERP Sidecar
 
+[![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
+[![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
+[![MCP Server](https://img.shields.io/badge/MCP-23%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor--antigravity)
+
+> 🇧🇷 **Português** | [🇺🇸 Read in English (README.en.md)](./README.en.md)
+
 **Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
 
 > ### Aviso Legal e de Marca / Legal & Trademark Notice
@@ -61,7 +69,15 @@ Quem integra a **API v3 do Bling** em produção com mais de um sistema (e-comme
 
 ## Início Rápido (em menos de 1 minuto — sem precisar de conta Bling!)
 
-Requisitos: **Node.js 22.5+** (usa `node:sqlite` nativo, zero compilação C++).
+### Opção 1 — Docker (imagem oficial GHCR `amd64` / `arm64`)
+
+```bash
+docker run -p 8080:8080 -e GATEWAY_MODE=sandbox ghcr.io/asleugim/erp-sidecar:latest
+```
+
+Abra **`http://localhost:8080/_sidecar/ui`** no navegador para explorar o Dashboard completo em modo sandbox!
+
+### Opção 2 — Local com Node.js 22.5+ (usa `node:sqlite` nativo, zero compilação C++)
 
 ```bash
 git clone https://github.com/asleugim/erp-sidecar.git
