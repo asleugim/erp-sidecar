@@ -6,6 +6,7 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
+import type { MercadoPagoService } from "./mercadopago-service.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
   BlingSyncEngine,
@@ -54,12 +55,14 @@ export interface McpServerDeps {
   syncEngine: BlingSyncEngine;
   assist: AssistService;
   rtc: RtcBridgeService;
+  mercadoPago: MercadoPagoService;
 }
 
 const LEGAL_NOTICE_TEXT =
   "ERP Sidecar is an independent, unofficial open-source project (MIT). " +
   "Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). " +
   "Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). " +
+  "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
   "Optional Tax Reform (RTC) integration connects to official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
   "No affiliation, endorsement, or trademark rights are claimed.";
 
@@ -235,6 +238,59 @@ const MCP_TOOLS: McpToolDefinition[] = [
           description: "Optional explicit items array if not simulating by orderNumber.",
           items: { type: "object" },
         },
+      },
+    },
+  },
+  {
+    name: "erp_mp_reconciliation",
+    description:
+      "Reconciles synced ERP orders (Bling/Olist) against Mercado Pago payments (vw_payment_reconciliation): shows MATCHED_PAID, PAYMENT_PENDING, UNPAID_IN_GATEWAY, AMOUNT_MISMATCH, fees, and net received.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        status: {
+          type: "string",
+          enum: [
+            "MATCHED_PAID",
+            "PAYMENT_PENDING",
+            "UNPAID_IN_GATEWAY",
+            "AMOUNT_MISMATCH",
+            "REFUNDED_OR_CHARGEBACK",
+            "PAYMENT_FAILED",
+          ],
+          description: "Optional reconciliation status filter.",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_mp_sync_payments",
+    description:
+      "Syncs Mercado Pago payments into the local SQL mirror (sync_payments) for ERP reconciliation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        limit: { type: "number", description: "Max recent payments to sync (default: 50)." },
+      },
+    },
+  },
+  {
+    name: "erp_mp_create_pix",
+    description:
+      "Creates an idempotent PIX charge via Mercado Pago (auto X-Idempotency-Key) linked to an ERP order externalReference, returning the PIX copy-paste QR code.",
+    inputSchema: {
+      type: "object",
+      required: ["transactionAmount", "payerEmail"],
+      properties: {
+        tenantId: { type: "string" },
+        transactionAmount: { type: "number", description: "Amount in BRL (e.g. 249.50)." },
+        description: { type: "string" },
+        externalReference: { type: "string", description: "ERP order number for automatic reconciliation." },
+        payerEmail: { type: "string" },
+        payerDocument: { type: "string", description: "Customer CPF or CNPJ digits." },
+        idempotencyKey: { type: "string", description: "Optional explicit X-Idempotency-Key." },
       },
     },
   },
@@ -565,6 +621,45 @@ export class SidecarMcpServer {
               : undefined,
           });
           return textResult(report);
+        }
+
+        case "erp_mp_reconciliation": {
+          const statusFilter = typeof args.status === "string" ? args.status : undefined;
+          const report = await this.deps.mercadoPago.getReconciliationSummary(
+            tenantId,
+            statusFilter
+          );
+          return textResult(report);
+        }
+
+        case "erp_mp_sync_payments": {
+          const limit = clampInt(args.limit, 50, 1, 100);
+          const result = await this.deps.mercadoPago.syncPayments(tenantId, limit);
+          return textResult(result);
+        }
+
+        case "erp_mp_create_pix": {
+          const amount = Number(args.transactionAmount);
+          const email = typeof args.payerEmail === "string" ? args.payerEmail.trim() : "";
+          if (!Number.isFinite(amount) || amount <= 0 || !email) {
+            return errorResult("Provide positive 'transactionAmount' and valid 'payerEmail'.");
+          }
+          const res = await this.deps.mercadoPago.createPixPayment({
+            tenantId,
+            transactionAmount: amount,
+            description:
+              typeof args.description === "string" && args.description.trim()
+                ? args.description.trim()
+                : `Cobranca Pedido ${String(args.externalReference ?? "")}`.trim(),
+            externalReference:
+              typeof args.externalReference === "string" ? args.externalReference : undefined,
+            payerEmail: email,
+            payerDocument:
+              typeof args.payerDocument === "string" ? args.payerDocument : undefined,
+            idempotencyKey:
+              typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
+          });
+          return textResult(res);
         }
 
         default:

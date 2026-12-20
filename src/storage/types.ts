@@ -98,6 +98,26 @@ export interface SyncedInvoice {
   syncedAt: number;
 }
 
+export interface SyncedPayment {
+  tenantId: string;
+  id: string;
+  provider: string; // e.g. "mercadopago"
+  externalReference: string; // links to sync_orders.numero
+  status: string; // approved | pending | in_process | rejected | cancelled | refunded | charged_back
+  statusDetail: string;
+  paymentMethodId: string; // pix | visa | master | bolbradesco
+  paymentTypeId: string; // bank_transfer | credit_card | debit_card | ticket
+  transactionAmount: number;
+  netReceivedAmount: number;
+  feeAmount: number;
+  currencyId: string;
+  payerEmail: string;
+  payerDocument: string;
+  dateApproved: string;
+  rawJson: string;
+  syncedAt: number;
+}
+
 export interface SyncRunRecord {
   id: number;
   tenantId: string;
@@ -207,4 +227,16 @@ export interface StorageAdapter {
     tenantId: string,
     limit?: number
   ): MaybePromise<Array<{ id: number; codigo: string; nome: string; preco: number; situacao: string; rawJson: string }>>;
+
+  // Payment Gateway Mirror & ERP Order Reconciliation (Mercado Pago)
+  upsertPayment(payment: SyncedPayment): MaybePromise<void>;
+  getPaymentById(tenantId: string, paymentId: string): MaybePromise<SyncedPayment | null>;
+  listPayments(
+    tenantId: string,
+    filters?: { externalReference?: string; status?: string; limit?: number }
+  ): MaybePromise<SyncedPayment[]>;
+  getPaymentReconciliation(
+    tenantId: string,
+    filters?: { status?: string; limit?: number }
+  ): MaybePromise<Array<Record<string, unknown>>>;
 }

@@ -85,7 +85,9 @@ function printBanner(config: SidecarConfig): void {
   console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
   console.log("  Bling (bling.com.br): marca da LWSA S/A (CNPJ 02.351.877/0011-24).");
   console.log("  Olist ERP / Tiny (erp.olist.com): Olist Servicos Digitais LTDA");
-  console.log("  (CNPJ 18.552.346/0001-68). RTC: APIs MIT da Receita Federal (RFB).");
+  console.log("  (CNPJ 18.552.346/0001-68).");
+  console.log("  Mercado Pago: Mercado Pago Instituicao de Pagamento Ltda.");
+  console.log("  (CNPJ 10.573.521/0001-91). RTC: APIs MIT da Receita Federal (RFB).");
   console.log("=======================================================================");
   console.log(`  Provider:    ${config.erpProvider.toUpperCase()}`);
   console.log(`  Mode:        ${config.gatewayMode.toUpperCase()}`);
@@ -93,6 +95,7 @@ function printBanner(config: SidecarConfig): void {
   console.log(`  Dashboard:   http://${hostDisplay}:${config.port}/_sidecar/ui`);
   console.log(`  Proxy Base:  http://${hostDisplay}:${config.port}/v3`);
   console.log(`  MCP HTTP:    http://${hostDisplay}:${config.port}/_sidecar/mcp`);
+  console.log(`  MercadoPago: ${config.mercadoPagoAccessToken ? "LIVE CONNECTED" : "SANDBOX MODE"}`);
   console.log(`  RTC Bridge:  ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
   console.log(`  Rate Limit:  ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
   console.log(`  GET Cache:   ${config.cacheGetTtlSeconds}s TTL`);
@@ -133,6 +136,7 @@ Options:
   if (command === "mcp") {
     if (config.gatewayMode === "sandbox") {
       await runtime.syncEngine.syncAll(tenantId, "all");
+      await runtime.mercadoPago.syncPayments(tenantId);
     }
     console.error(
       `[erp-sidecar] Native MCP stdio server ready (mode=${config.gatewayMode}, storage=${runtime.store.driver}).`
@@ -181,8 +185,9 @@ Options:
   // Default: "start"
   if (config.gatewayMode === "sandbox") {
     const initialSync = await runtime.syncEngine.syncAll("default", "all");
+    const mpSync = await runtime.mercadoPago.syncPayments("default");
     console.log(
-      `[erp-sidecar] Sandbox mirror hydrated: ${initialSync.synced.products} products, ${initialSync.synced.orders} orders, ${initialSync.synced.contacts} contacts, ${initialSync.synced.invoices} invoices.`
+      `[erp-sidecar] Sandbox mirror hydrated: ${initialSync.synced.products} products, ${initialSync.synced.orders} orders, ${initialSync.synced.contacts} contacts, ${initialSync.synced.invoices} invoices, ${mpSync.syncedCount} Mercado Pago payments.`
     );
   }
 

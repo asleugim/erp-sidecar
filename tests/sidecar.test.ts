@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   blingV3Preset,
+  buildMercadoPagoManifest,
   createSidecarApp,
   decryptSecret,
   encryptSecret,
@@ -10,8 +11,10 @@ import {
   PostgresStore,
   registerProviderPreset,
   signBlingWebhook,
+  signMercadoPagoWebhook,
   splitDateRangeIntoYearlyChunks,
   verifyBlingWebhookSignature,
+  verifyMercadoPagoWebhookSignature,
   type PgQueryExecutor,
   type SidecarRuntime,
   type UpstreamTransport,
@@ -381,7 +384,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(12);
+    expect(infoJson.toolsCount).toBe(15);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -1056,5 +1059,218 @@ describe("Receita Federal Tax Reform (RTC - LC 214/2025) Bridge", () => {
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
     expect(calledUrls.some((u) => u.includes("/api/danfse"))).toBe(true);
+  });
+});
+
+describe("Mercado Pago Payments, PIX, HMAC x-signature & ERP Reconciliation", () => {
+  it("verifies official Mercado Pago x-signature manifest (lowercasing alphanumeric data.id & checking anti-replay)", () => {
+    const manifest = buildMercadoPagoManifest({
+      dataId: "ORD01JQABC",
+      requestId: "req-999",
+      ts: "1704908010",
+    });
+    expect(manifest).toBe("id:ord01jqabc;request-id:req-999;ts:1704908010;");
+
+    const signed = signMercadoPagoWebhook({
+      dataId: "ORD01JQABC",
+      requestId: "req-999",
+      secret: "mp-secret-123",
+    });
+
+    const ok = verifyMercadoPagoWebhookSignature({
+      xSignature: signed.xSignature,
+      xRequestId: "req-999",
+      dataId: "ORD01JQABC",
+      secret: "mp-secret-123",
+      maxAgeSeconds: 300,
+    });
+    expect(ok.valid).toBe(true);
+
+    const wrongSecret = verifyMercadoPagoWebhookSignature({
+      xSignature: signed.xSignature,
+      xRequestId: "req-999",
+      dataId: "ORD01JQABC",
+      secret: "wrong-secret",
+    });
+    expect(wrongSecret.valid).toBe(false);
+
+    const expired = verifyMercadoPagoWebhookSignature({
+      xSignature: signMercadoPagoWebhook({
+        dataId: "123",
+        requestId: "req-1",
+        ts: "1000000000",
+        secret: "mp-secret-123",
+      }).xSignature,
+      xRequestId: "req-1",
+      dataId: "123",
+      secret: "mp-secret-123",
+      maxAgeSeconds: 60,
+    });
+    expect(expired.valid).toBe(false);
+    expect(expired.reason).toContain("expired");
+  });
+
+  it("reconciles ERP orders with Mercado Pago payments, creates idempotent PIX, handles signed webhooks & refunds, and exposes MCP tools", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+
+    // 1. Sync seeded Mercado Pago payments
+    const mpSync = await rt.app.request("/_sidecar/mercadopago/sync", { method: "POST" });
+    expect(mpSync.status).toBe(200);
+
+    // 2. Check reconciliation before approving #10043: #10042 MATCHED_PAID, #10043 PAYMENT_PENDING
+    const recon1 = await rt.app.request("/_sidecar/mercadopago/reconciliation");
+    expect(recon1.status).toBe(200);
+    const recon1Json = (await recon1.json()) as {
+      summary: { matchedPaid: number; paymentPending: number; totalGatewayFees: number; totalNetReceived: number };
+      disclaimer: string;
+    };
+    expect(recon1Json.disclaimer).toContain("10.573.521/0001-91");
+    expect(recon1Json.summary.matchedPaid).toBe(1);
+    expect(recon1Json.summary.paymentPending).toBe(1);
+    expect(recon1Json.summary.totalGatewayFees).toBe(8.31);
+    expect(recon1Json.summary.totalNetReceived).toBe(831.09);
+
+    // 3. Reject unsigned Mercado Pago webhook with 401
+    const badWh = await rt.app.request("/_sidecar/webhooks/mercadopago?data.id=1390000002", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type: "payment", data: { id: "1390000002" } }),
+    });
+    expect(badWh.status).toBe(401);
+
+    // 4. Emit signed Mercado Pago webhook approving payment 1390000002 (order #10043)
+    const simWh = await rt.app.request("/_sidecar/mercadopago/sandbox/emit-webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ paymentId: "1390000002", newStatus: "approved" }),
+    });
+    expect(simWh.status).toBe(200);
+
+    // Now both #10042 and #10043 must be MATCHED_PAID via MCP tool `erp_mp_reconciliation`!
+    const mcpRecon = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 31,
+        method: "tools/call",
+        params: { name: "erp_mp_reconciliation", arguments: {} },
+      }),
+    });
+    const mcpReconJson = (await mcpRecon.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedRecon = JSON.parse(mcpReconJson.result.content[0]!.text) as {
+      summary: { matchedPaid: number; paymentPending: number };
+    };
+    expect(parsedRecon.summary.matchedPaid).toBe(2);
+    expect(parsedRecon.summary.paymentPending).toBe(0);
+
+    // 5. Idempotent PIX creation: same X-Idempotency-Key returns same payment without creating duplicate
+    const pix1 = await rt.app.request("/_sidecar/mercadopago/pix", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-idempotency-key": "idem-order-999",
+      },
+      body: JSON.stringify({
+        transactionAmount: 199.9,
+        description: "Pedido Teste 999",
+        externalReference: "999",
+        payerEmail: "comprador@example.com",
+        payerDocument: "12345678901",
+      }),
+    });
+    expect(pix1.status).toBe(201);
+    const pix1Json = (await pix1.json()) as {
+      idempotentReplay: boolean;
+      payment: { id: number; point_of_interaction: { transaction_data: { qr_code: string } } };
+    };
+    expect(pix1Json.idempotentReplay).toBe(false);
+    expect(pix1Json.payment.point_of_interaction.transaction_data.qr_code).toContain("br.gov.bcb.pix");
+
+    const pix2 = await rt.app.request("/_sidecar/mercadopago/pix", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-idempotency-key": "idem-order-999",
+      },
+      body: JSON.stringify({
+        transactionAmount: 199.9,
+        description: "Pedido Teste 999",
+        externalReference: "999",
+        payerEmail: "comprador@example.com",
+      }),
+    });
+    const pix2Json = (await pix2.json()) as { idempotentReplay: boolean; payment: { id: number } };
+    expect(pix2Json.idempotentReplay).toBe(true);
+    expect(pix2Json.payment.id).toBe(pix1Json.payment.id);
+
+    // 6. Refund payment 1390000002 -> reconciliation updates to REFUNDED_OR_CHARGEBACK
+    const refundRes = await rt.app.request("/_sidecar/mercadopago/payments/1390000002/refund", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(refundRes.status).toBe(200);
+    const reconAfterRefund = await rt.app.request(
+      "/_sidecar/mercadopago/reconciliation?status=REFUNDED_OR_CHARGEBACK"
+    );
+    const reconRefundJson = (await reconAfterRefund.json()) as {
+      rows: Array<{ order_number: string }>;
+    };
+    expect(reconRefundJson.rows[0]?.order_number).toBe("10043");
+  });
+
+  it("sends X-Idempotency-Key and retries HTTP 429 with Retry-After in live Mercado Pago mode", async () => {
+    let calls = 0;
+    let capturedIdemKey = "";
+    const rt = createTestRuntime(
+      { mercadoPagoAccessToken: "TEST-LIVE-MP-TOKEN" },
+      {
+        mercadoPagoFetcher: async (_url, init) => {
+          calls += 1;
+          capturedIdemKey = init?.headers?.["X-Idempotency-Key"] ?? "";
+          if (calls === 1) {
+            return {
+              ok: false,
+              status: 429,
+              headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "0" : null) },
+              text: async () => "Too Many Requests",
+            };
+          }
+          return {
+            ok: true,
+            status: 201,
+            headers: { get: () => null },
+            text: async () =>
+              JSON.stringify({
+                id: 555777,
+                status: "pending",
+                payment_method_id: "pix",
+                payment_type_id: "bank_transfer",
+                transaction_amount: 75.0,
+                external_reference: "10042",
+              }),
+          };
+        },
+      }
+    );
+    await rt.init();
+
+    const res = await rt.app.request("/_sidecar/mercadopago/pix", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        transactionAmount: 75,
+        payerEmail: "live@example.com",
+        externalReference: "10042",
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(calls).toBe(2);
+    expect(capturedIdemKey.length).toBeGreaterThan(10);
   });
 });

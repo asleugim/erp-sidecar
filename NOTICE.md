@@ -7,12 +7,13 @@ O **ERP Sidecar** é um projeto **independente, gratuito, open source (licença 
 ### Marcas e Entidades de Terceiros
 - **Bling (ERP / sistema de gestão):** A marca **[Bling](https://www.bling.com.br/)** pertence à **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, pessoa jurídica inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
 - **Olist ERP (antigo Tiny ERP):** A marca **[Olist ERP](https://erp.olist.com/)** (anteriormente Tiny ERP) pertence à **Olist Serviços Digitais LTDA**, pessoa jurídica inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
+- **Mercado Pago:** A marca **[Mercado Pago](https://www.mercadopago.com.br/)** pertence à **Mercado Pago Instituição de Pagamento Ltda.**, pessoa jurídica inscrita no **CNPJ sob o nº 10.573.521/0001-91**.
 - **Receita Federal do Brasil (Reforma Tributária / RTC):** A integração opcional com as calculadoras da Reforma Tributária do Consumo consome via HTTP os projetos open source oficiais publicados sob licença MIT em [github.com/ReceitaFederal](https://github.com/ReceitaFederal) (Portaria Cotec nº 342/2026).
 
 ### Declarações
-- **Ausência de Direitos sobre Marcas:** O autor e os contribuidores deste repositório **não detêm quaisquer direitos de propriedade intelectual, licença comercial ou exclusividade** sobre as marcas "Bling", "Olist", "Tiny", seus logotipos, nomes comerciais ou identidade visual.
-- **Ausência de Vínculo:** Este projeto **não é desenvolvido, mantido, patrocinado, homologado ou endossado** pela LWSA S/A, pela Olist Serviços Digitais LTDA ou pela Receita Federal do Brasil.
-- **Uso Nominativo:** Todas as menções a "Bling", "Olist" / "Tiny" e "Receita Federal" têm caráter exclusivamente **nominativo e descritivo**, com o único objetivo de indicar compatibilidade técnica com as APIs públicas oficiais ([developer.bling.com.br](https://developer.bling.com.br/), [api-docs.erp.olist.com](https://api-docs.erp.olist.com/) e [github.com/ReceitaFederal](https://github.com/ReceitaFederal)).
+- **Ausência de Direitos sobre Marcas:** O autor e os contribuidores deste repositório **não detêm quaisquer direitos de propriedade intelectual, licença comercial ou exclusividade** sobre as marcas "Bling", "Olist", "Tiny", "Mercado Pago", "Mercado Livre", seus logotipos, nomes comerciais ou identidade visual.
+- **Ausência de Vínculo:** Este projeto **não é desenvolvido, mantido, patrocinado, homologado ou endossado** pela LWSA S/A, pela Olist Serviços Digitais LTDA, pela Mercado Pago Instituição de Pagamento Ltda. ou pela Receita Federal do Brasil.
+- **Uso Nominativo:** Todas as menções a "Bling", "Olist" / "Tiny", "Mercado Pago" e "Receita Federal" têm caráter exclusivamente **nominativo e descritivo**, com o único objetivo de indicar compatibilidade técnica com as APIs públicas oficiais ([developer.bling.com.br](https://developer.bling.com.br/), [api-docs.erp.olist.com](https://api-docs.erp.olist.com/), [mercadopago.com.br/developers/pt](https://www.mercadopago.com.br/developers/pt) e [github.com/ReceitaFederal](https://github.com/ReceitaFederal)).
 - **Aviso Fiscal / Contábil:** Simulações tributárias em modo sandbox são meramente educativas/de teste e **não substituem** validação na calculadora oficial da Receita Federal nem orientação de contador ou consultor tributário habilitado.
 
 ---
@@ -23,5 +24,6 @@ O **ERP Sidecar** é um projeto **independente, gratuito, open source (licença 
 
 - **Bling ERP:** **Bling** ([bling.com.br](https://www.bling.com.br/)) is a trademark owned by **LWSA S/A** (Brazil **CNPJ 02.351.877/0011-24**).
 - **Olist ERP (formerly Tiny ERP):** **Olist ERP / Tiny** ([erp.olist.com](https://erp.olist.com/)) is a trademark owned by **Olist Serviços Digitais LTDA** (Brazil **CNPJ 18.552.346/0001-68**).
+- **Mercado Pago:** **Mercado Pago** ([mercadopago.com.br](https://www.mercadopago.com.br/)) is a trademark owned by **Mercado Pago Instituição de Pagamento Ltda.** (Brazil **CNPJ 10.573.521/0001-91**).
 - **Receita Federal do Brasil (RTC):** Optional Brazilian Tax Reform (LC 214/2025) integration connects over HTTP to the MIT-licensed open-source services published at [github.com/ReceitaFederal](https://github.com/ReceitaFederal).
-- **No Affiliation or Trademark Rights Claimed:** The author and contributors **do not own or claim any rights** over third-party trademarks and are **not affiliated with, endorsed by, or sponsored by** LWSA S/A, Olist Serviços Digitais LTDA, or Receita Federal do Brasil. All references are strictly nominative for technical interoperability.
+- **No Affiliation or Trademark Rights Claimed:** The author and contributors **do not own or claim any rights** over third-party trademarks and are **not affiliated with, endorsed by, or sponsored by** LWSA S/A, Olist Serviços Digitais LTDA, Mercado Pago Instituição de Pagamento Ltda., or Receita Federal do Brasil. All references are strictly nominative for technical interoperability.

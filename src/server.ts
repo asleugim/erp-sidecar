@@ -23,6 +23,13 @@ import { AssistService } from "./modules/assist-service.js";
 import { renderDashboardHtml } from "./modules/dashboard-ui.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { SidecarMcpServer } from "./modules/mcp-server.js";
+import {
+  MercadoPagoService,
+  MercadoPagoSignatureError,
+  type CreateCheckoutPreferenceInput,
+  type CreatePixInput,
+  type MpFetcher,
+} from "./modules/mercadopago-service.js";
 import { OlistSandboxServer } from "./modules/olist-sandbox-server.js";
 import {
   RtcBridgeService,
@@ -55,6 +62,7 @@ export interface SidecarRuntime {
   syncEngine: BlingSyncEngine;
   assist: AssistService;
   rtc: RtcBridgeService;
+  mercadoPago: MercadoPagoService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
@@ -67,6 +75,7 @@ export interface CreateSidecarOptions {
   transport?: UpstreamTransport;
   fanoutFetcher?: FanoutFetcher;
   rtcFetcher?: RtcFetcher;
+  mercadoPagoFetcher?: MpFetcher;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
@@ -75,6 +84,7 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/oauth/callback",
   "/_sidecar/webhooks/bling",
   "/_sidecar/webhooks/olist",
+  "/_sidecar/webhooks/mercadopago",
 ]);
 
 function createDefaultStore(config: SidecarConfig): StorageAdapter {
@@ -165,6 +175,12 @@ export function createSidecarApp(
   );
   const assist = new AssistService(store);
   const rtc = new RtcBridgeService(config, store, options.rtcFetcher);
+  const mercadoPago = new MercadoPagoService(
+    config,
+    store,
+    metrics,
+    options.mercadoPagoFetcher
+  );
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -175,6 +191,7 @@ export function createSidecarApp(
     syncEngine,
     assist,
     rtc,
+    mercadoPago,
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror!
@@ -222,7 +239,7 @@ export function createSidecarApp(
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Optional Tax Reform RTC integration consumes official MIT APIs by Receita Federal do Brasil. No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Optional Tax Reform RTC integration consumes official MIT APIs by Receita Federal do Brasil. No affiliation or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (or /Api/v3/* and /public-api/v3/*)",
@@ -232,12 +249,15 @@ export function createSidecarApp(
         oauthAuthorize: "/_sidecar/oauth/authorize",
         webhooksBling: "/_sidecar/webhooks/bling",
         webhooksOlist: "/_sidecar/webhooks/olist",
+        webhooksMercadoPago: "/_sidecar/webhooks/mercadopago",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
         assist: "/_sidecar/assist/order-status",
         rtcStatus: "/_sidecar/rtc/status",
         rtcAuditCatalog: "/_sidecar/rtc/audit-catalog",
         rtcSimulate: "/_sidecar/rtc/simulate",
+        mercadoPagoReconciliation: "/_sidecar/mercadopago/reconciliation",
+        mercadoPagoPix: "/_sidecar/mercadopago/pix",
       },
     })
   );
@@ -701,6 +721,155 @@ export function createSidecarApp(
     }
   });
 
+  // --- Mercado Pago Payments, PIX, Webhooks (x-signature HMAC) & ERP Reconciliation ---
+  app.post("/_sidecar/webhooks/mercadopago", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    const xSignature = c.req.header("x-signature");
+    const xRequestId = c.req.header("x-request-id");
+    const queryDataId = c.req.query("data.id") ?? c.req.query("id");
+
+    try {
+      const result = await mercadoPago.ingestWebhook({
+        tenantId,
+        xSignature,
+        xRequestId,
+        queryDataId,
+        rawBody,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof MercadoPagoSignatureError) {
+        return c.json({ error: "invalid_signature", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_webhook", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/mercadopago/status", (c) => c.json(mercadoPago.getStatus()));
+
+  app.post("/_sidecar/mercadopago/sync", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const limit = Number(c.req.query("limit") ?? 50);
+    try {
+      const result = await mercadoPago.syncPayments(tenantId, limit);
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "mp_sync_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.get("/_sidecar/mercadopago/payments", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const payments = await store.listPayments(tenantId, {
+      externalReference: c.req.query("external_reference"),
+      status: c.req.query("status"),
+      limit: Number(c.req.query("limit") ?? 50),
+    });
+    return c.json({ count: payments.length, payments });
+  });
+
+  app.get("/_sidecar/mercadopago/reconciliation", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const statusFilter = c.req.query("status");
+    const report = await mercadoPago.getReconciliationSummary(tenantId, statusFilter);
+    return c.json(report, 200);
+  });
+
+  app.post("/_sidecar/mercadopago/pix", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreatePixInput>;
+    if (typeof body.transactionAmount !== "number" || body.transactionAmount <= 0 || !body.payerEmail) {
+      return c.json(
+        {
+          error: "invalid_pix_input",
+          message: "Required fields: transactionAmount (>0) and payerEmail.",
+        },
+        400
+      );
+    }
+    try {
+      const res = await mercadoPago.createPixPayment({
+        tenantId,
+        transactionAmount: body.transactionAmount,
+        description: body.description ?? `Cobranca Pedido ${body.externalReference ?? ""}`.trim(),
+        externalReference: body.externalReference,
+        payerEmail: body.payerEmail,
+        payerDocument: body.payerDocument,
+        payerDocumentType: body.payerDocumentType,
+        idempotencyKey: c.req.header("x-idempotency-key") ?? body.idempotencyKey,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: "mp_pix_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/mercadopago/preferences", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreateCheckoutPreferenceInput>;
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      return c.json({ error: "Required non-empty 'items' array." }, 400);
+    }
+    try {
+      const res = await mercadoPago.createCheckoutPreference({
+        tenantId,
+        externalReference: body.externalReference,
+        items: body.items,
+        payerEmail: body.payerEmail,
+        notificationUrl: body.notificationUrl,
+        backUrls: body.backUrls,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: "mp_preference_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/mercadopago/payments/:id/refund", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const paymentId = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as { amount?: number };
+    try {
+      const res = await mercadoPago.refundPayment({
+        tenantId,
+        paymentId,
+        amount: body.amount,
+        idempotencyKey: c.req.header("x-idempotency-key"),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "mp_refund_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/mercadopago/sandbox/emit-webhook", async (c) => {
+    if (mercadoPago.isLiveConfigured) {
+      return c.json(
+        { error: "Sandbox webhook simulator is only available when MERCADOPAGO_ACCESS_TOKEN is not set." },
+        404
+      );
+    }
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      paymentId?: string;
+      newStatus?: string;
+    };
+    const paymentId = String(body.paymentId ?? "1390000002");
+    const signed = mercadoPago.createSignedSandboxWebhook({
+      paymentId,
+      newStatus: body.newStatus ?? "approved",
+    });
+    const result = await mercadoPago.ingestWebhook({
+      tenantId,
+      xSignature: signed.xSignature,
+      xRequestId: signed.xRequestId,
+      queryDataId: signed.queryDataId,
+      rawBody: signed.rawBody,
+    });
+    return c.json({ simulated: true, xSignature: signed.xSignature, result }, 200);
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -831,6 +1000,7 @@ export function createSidecarApp(
     syncEngine,
     assist,
     rtc,
+    mercadoPago,
     mcp,
     sandbox,
     olistSandbox,

@@ -10,6 +10,7 @@ import type {
   SyncedContact,
   SyncedInvoice,
   SyncedOrder,
+  SyncedPayment,
   SyncedProduct,
   SyncRunRecord,
   TokenStatusSummary,
@@ -25,6 +26,7 @@ export type {
   SyncedContact,
   SyncedInvoice,
   SyncedOrder,
+  SyncedPayment,
   SyncedProduct,
   SyncRunRecord,
   TokenStatusSummary,
@@ -179,6 +181,30 @@ export class SqliteStore implements StorageAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices(tenant_id, pedido_id);
 
+      CREATE TABLE IF NOT EXISTS sync_payments (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'mercadopago',
+        external_reference TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        status_detail TEXT NOT NULL DEFAULT '',
+        payment_method_id TEXT NOT NULL DEFAULT '',
+        payment_type_id TEXT NOT NULL DEFAULT '',
+        transaction_amount REAL NOT NULL DEFAULT 0,
+        net_received_amount REAL NOT NULL DEFAULT 0,
+        fee_amount REAL NOT NULL DEFAULT 0,
+        currency_id TEXT NOT NULL DEFAULT 'BRL',
+        payer_email TEXT NOT NULL DEFAULT '',
+        payer_document TEXT NOT NULL DEFAULT '',
+        date_approved TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_payments_extref ON sync_payments(tenant_id, external_reference);
+      CREATE INDEX IF NOT EXISTS idx_sync_payments_status ON sync_payments(tenant_id, status);
+
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         tenant_id TEXT NOT NULL,
@@ -233,6 +259,36 @@ export class SqliteStore implements StorageAdapter {
       FROM sync_orders o
       LEFT JOIN sync_invoices i
         ON i.tenant_id = o.tenant_id AND i.pedido_id = o.id;
+
+      CREATE VIEW IF NOT EXISTS vw_payment_reconciliation AS
+      SELECT
+        o.tenant_id,
+        o.id AS order_id,
+        o.numero AS order_number,
+        o.data_pedido,
+        o.contato_nome,
+        o.situacao_valor AS erp_status,
+        ROUND(o.total, 2) AS order_total,
+        p.id AS payment_id,
+        COALESCE(p.provider, '') AS payment_provider,
+        COALESCE(p.status, 'unpaid') AS payment_status,
+        COALESCE(p.payment_method_id, '') AS payment_method_id,
+        ROUND(COALESCE(p.transaction_amount, 0), 2) AS paid_amount,
+        ROUND(COALESCE(p.net_received_amount, 0), 2) AS net_received_amount,
+        ROUND(COALESCE(p.fee_amount, 0), 2) AS gateway_fee_amount,
+        ROUND(COALESCE(p.transaction_amount, 0) - o.total, 2) AS difference_amount,
+        CASE
+          WHEN p.id IS NULL THEN 'UNPAID_IN_GATEWAY'
+          WHEN p.status IN ('refunded', 'charged_back') THEN 'REFUNDED_OR_CHARGEBACK'
+          WHEN p.status IN ('rejected', 'cancelled') THEN 'PAYMENT_FAILED'
+          WHEN p.status IN ('pending', 'in_process', 'authorized') THEN 'PAYMENT_PENDING'
+          WHEN p.status = 'approved' AND ABS(p.transaction_amount - o.total) <= 0.05 THEN 'MATCHED_PAID'
+          WHEN p.status = 'approved' THEN 'AMOUNT_MISMATCH'
+          ELSE 'OTHER'
+        END AS reconciliation_status
+      FROM sync_orders o
+      LEFT JOIN sync_payments p
+        ON p.tenant_id = o.tenant_id AND p.external_reference = o.numero;
     `);
   }
 
@@ -827,6 +883,137 @@ export class SqliteStore implements StorageAdapter {
       rawJson: String(r.raw_json ?? "{}"),
     }));
   }
+
+  // --- Payment Mirror & ERP Reconciliation ---
+
+  upsertPayment(p: SyncedPayment): void {
+    this.db
+      .prepare(`
+        INSERT INTO sync_payments (
+          tenant_id, id, provider, external_reference, status, status_detail,
+          payment_method_id, payment_type_id, transaction_amount, net_received_amount,
+          fee_amount, currency_id, payer_email, payer_document, date_approved, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          provider = excluded.provider,
+          external_reference = excluded.external_reference,
+          status = excluded.status,
+          status_detail = excluded.status_detail,
+          payment_method_id = excluded.payment_method_id,
+          payment_type_id = excluded.payment_type_id,
+          transaction_amount = excluded.transaction_amount,
+          net_received_amount = excluded.net_received_amount,
+          fee_amount = excluded.fee_amount,
+          currency_id = excluded.currency_id,
+          payer_email = excluded.payer_email,
+          payer_document = excluded.payer_document,
+          date_approved = excluded.date_approved,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        p.tenantId,
+        p.id,
+        p.provider,
+        p.externalReference,
+        p.status,
+        p.statusDetail,
+        p.paymentMethodId,
+        p.paymentTypeId,
+        p.transactionAmount,
+        p.netReceivedAmount,
+        p.feeAmount,
+        p.currencyId,
+        p.payerEmail,
+        p.payerDocument,
+        p.dateApproved,
+        p.rawJson,
+        p.syncedAt
+      );
+  }
+
+  getPaymentById(tenantId: string, paymentId: string): SyncedPayment | null {
+    const row = this.db
+      .prepare(`SELECT * FROM sync_payments WHERE tenant_id = ? AND id = ?`)
+      .get(tenantId, paymentId) as Record<string, unknown> | undefined;
+    return row ? mapSqlitePaymentRow(row) : null;
+  }
+
+  listPayments(
+    tenantId: string,
+    filters: { externalReference?: string; status?: string; limit?: number } = {}
+  ): SyncedPayment[] {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.externalReference) {
+      clauses.push("external_reference = ?");
+      params.push(filters.externalReference.trim());
+    }
+    if (filters.status) {
+      clauses.push("status = ?");
+      params.push(filters.status.trim());
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM sync_payments
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY synced_at DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqlitePaymentRow);
+  }
+
+  getPaymentReconciliation(
+    tenantId: string,
+    filters: { status?: string; limit?: number } = {}
+  ): Array<Record<string, unknown>> {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+    if (filters.status) {
+      clauses.push("reconciliation_status = ?");
+      params.push(filters.status.trim().toUpperCase());
+    }
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    return this.db
+      .prepare(`
+        SELECT * FROM vw_payment_reconciliation
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY data_pedido DESC, order_id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+  }
+}
+
+function mapSqlitePaymentRow(r: Record<string, unknown>): SyncedPayment {
+  return {
+    tenantId: String(r.tenant_id),
+    id: String(r.id),
+    provider: String(r.provider),
+    externalReference: String(r.external_reference),
+    status: String(r.status),
+    statusDetail: String(r.status_detail),
+    paymentMethodId: String(r.payment_method_id),
+    paymentTypeId: String(r.payment_type_id),
+    transactionAmount: Number(r.transaction_amount),
+    netReceivedAmount: Number(r.net_received_amount),
+    feeAmount: Number(r.fee_amount),
+    currencyId: String(r.currency_id),
+    payerEmail: String(r.payer_email),
+    payerDocument: String(r.payer_document),
+    dateApproved: String(r.date_approved),
+    rawJson: String(r.raw_json),
+    syncedAt: Number(r.synced_at),
+  };
 }
 
 function mapDlqRow(row: Record<string, unknown>): WebhookDlqRecord {

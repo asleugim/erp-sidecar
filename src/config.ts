@@ -52,6 +52,12 @@ const configSchema = z.object({
   rtcDanfseUrl: z.string().url().optional(),
   rtcTimeoutMs: numberFromEnv(10000).pipe(z.number().int().positive()),
 
+  // Optional Mercado Pago Payments / PIX / Reconciliation integration
+  mercadoPagoAccessToken: z.string().optional(),
+  mercadoPagoWebhookSecret: z.string().min(1).default("sandbox-mp-webhook-secret"),
+  mercadoPagoBaseUrl: z.string().url().default("https://api.mercadopago.com"),
+  mercadoPagoWebhookMaxAgeSec: numberFromEnv(0).pipe(z.number().int().min(0)),
+
   adminKey: z.string().optional(),
   encryptionKey: z.string().optional(),
 
@@ -178,6 +184,21 @@ export function loadConfig(
         ? overrides.rtcDanfseUrl
         : env.RTC_DANFSE_URL || undefined,
     rtcTimeoutMs: overrides.rtcTimeoutMs ?? env.RTC_TIMEOUT_MS,
+
+    mercadoPagoAccessToken:
+      overrides.mercadoPagoAccessToken !== undefined
+        ? overrides.mercadoPagoAccessToken
+        : env.MERCADOPAGO_ACCESS_TOKEN || undefined,
+    mercadoPagoWebhookSecret:
+      overrides.mercadoPagoWebhookSecret ??
+      env.MERCADOPAGO_WEBHOOK_SECRET ??
+      "sandbox-mp-webhook-secret",
+    mercadoPagoBaseUrl:
+      overrides.mercadoPagoBaseUrl ??
+      env.MERCADOPAGO_BASE_URL ??
+      "https://api.mercadopago.com",
+    mercadoPagoWebhookMaxAgeSec:
+      overrides.mercadoPagoWebhookMaxAgeSec ?? env.MERCADOPAGO_WEBHOOK_MAX_AGE_SEC,
 
     adminKey:
       overrides.adminKey !== undefined

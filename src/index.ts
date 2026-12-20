@@ -50,6 +50,15 @@ export {
   type McpToolDefinition,
 } from "./modules/mcp-server.js";
 export {
+  MercadoPagoService,
+  MercadoPagoSignatureError,
+  type CreateCheckoutPreferenceInput,
+  type CreatePixInput,
+  type MpFetcher,
+  type MpFetchResponse,
+  type MpWebhookIngestInput,
+} from "./modules/mercadopago-service.js";
+export {
   OlistSandboxServer,
   type OlistSandboxOptions,
 } from "./modules/olist-sandbox-server.js";
@@ -88,10 +97,13 @@ export {
 } from "./providers/index.js";
 export { createSidecarApp, type SidecarRuntime } from "./server.js";
 export {
+  buildMercadoPagoManifest,
   decryptSecret,
   encryptSecret,
   signBlingWebhook,
+  signMercadoPagoWebhook,
   verifyBlingWebhookSignature,
+  verifyMercadoPagoWebhookSignature,
 } from "./storage/crypto.js";
 export {
   PostgresStore,
@@ -108,6 +120,7 @@ export type {
   SyncedContact,
   SyncedInvoice,
   SyncedOrder,
+  SyncedPayment,
   SyncedProduct,
   SyncRunRecord,
   TokenStatusSummary,

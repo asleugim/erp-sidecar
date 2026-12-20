@@ -317,11 +317,35 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     <nav class="tabs">
       <button class="tab-btn active" data-tab="bi">BI &amp; Estoque Baixo</button>
+      <button class="tab-btn" data-tab="mp">Mercado Pago &amp; Conciliação</button>
       <button class="tab-btn" data-tab="rtc">Reforma Tributária (RTC)</button>
       <button class="tab-btn" data-tab="assist">Pós-Venda (WhatsApp / IA)</button>
       <button class="tab-btn" data-tab="webhooks">Webhooks &amp; DLQ</button>
       <button class="tab-btn" data-tab="mcp">MCP &amp; Integrações</button>
     </nav>
+
+    <section id="tab-mp" class="panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-title"><span>Conciliação ERP × Mercado Pago (vw_payment_reconciliation)</span></div>
+          <div class="form-row">
+            <button id="btnMpSync" class="primary">Sincronizar Pagamentos MP</button>
+            <button id="btnMpRecon">Atualizar Conciliação</button>
+          </div>
+          <div id="mpReconWrap" class="empty">Clique em "Sincronizar Pagamentos MP" ou "Atualizar Conciliação" para cruzar pedidos do ERP com pagamentos recebidos e taxas.</div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Gerar Cobrança PIX (X-Idempotency-Key automático)</span></div>
+          <div class="form-row">
+            <input id="mpPixOrder" placeholder="Nº Pedido (external_reference)" />
+            <input id="mpPixAmount" type="number" step="0.01" placeholder="Valor R$ (ex: 149.90)" />
+            <input id="mpPixEmail" placeholder="E-mail pagador" />
+            <button id="btnMpPix" class="primary">Gerar PIX</button>
+          </div>
+          <pre id="mpPixOut">Preencha valor e e-mail do pagador para gerar um PIX vinculado ao pedido.</pre>
+        </div>
+      </div>
+    </section>
 
     <section id="tab-rtc" class="panel">
       <div class="two-col">
@@ -432,7 +456,8 @@ Content-Type: application/json
       A marca <a href="https://www.bling.com.br/" target="_blank" rel="noreferrer">Bling</a> (ERP) pertence à
       <a href="https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa" target="_blank" rel="noreferrer">LWSA S/A</a>
       (CNPJ <code>02.351.877/0011-24</code>). A marca <a href="https://erp.olist.com/" target="_blank" rel="noreferrer">Olist ERP</a> (antigo Tiny ERP) pertence à
-      <strong>Olist Serviços Digitais LTDA</strong> (CNPJ <code>18.552.346/0001-68</code>). A integração opcional da Reforma Tributária consome as APIs MIT da
+      <strong>Olist Serviços Digitais LTDA</strong> (CNPJ <code>18.552.346/0001-68</code>). A marca <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> pertence à
+      <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>). A integração opcional da Reforma Tributária consome as APIs MIT da
       <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>. Sem vínculo oficial ou direitos sobre marcas de terceiros.
     </footer>
   </div>
@@ -722,6 +747,54 @@ Content-Type: application/json
         $("rtcSimOut").textContent = JSON.stringify(data, null, 2);
       } catch (err) {
         $("rtcSimOut").textContent = "Erro: " + err.message;
+      }
+    });
+
+    async function loadMpReconciliation() {
+      try {
+        const r = await apiFetch("/_sidecar/mercadopago/reconciliation");
+        const s = r.summary || {};
+        $("mpReconWrap").innerHTML =
+          "<div class='sub' style='margin-bottom:8px;'>Modo: <strong>" + esc(r.mode) + "</strong> | Pagos OK: <strong>" + esc(s.matchedPaid || 0) +
+          "</strong> | Pendentes: <strong>" + esc(s.paymentPending || 0) + "</strong> | Liquido: <strong>" + esc(fmtMoney(s.totalNetReceived)) +
+          "</strong> | Taxas MP: <strong>" + esc(fmtMoney(s.totalGatewayFees)) + "</strong></div>" +
+          "<table><thead><tr><th class='mono'>Pedido</th><th class='mono'>Valor ERP</th><th class='mono'>Pago MP</th><th class='mono'>Taxa</th><th>Status</th></tr></thead><tbody>" +
+          (r.rows || []).map((row) =>
+            "<tr><td class='mono'>#" + esc(row.order_number) + "</td><td class='mono'>" + esc(fmtMoney(row.order_total)) +
+            "</td><td class='mono'>" + esc(fmtMoney(row.paid_amount)) + "</td><td class='mono'>" + esc(fmtMoney(row.gateway_fee_amount)) +
+            "</td><td><span class='badge " + (row.reconciliation_status === "MATCHED_PAID" ? "live" : "sandbox") + "'>" +
+            esc(row.reconciliation_status) + "</span></td></tr>"
+          ).join("") + "</tbody></table>";
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    $("btnMpSync").addEventListener("click", async () => {
+      try {
+        showToast("Sincronizando pagamentos Mercado Pago...");
+        const r = await apiFetch("/_sidecar/mercadopago/sync", { method: "POST" });
+        showToast("Mercado Pago sincronizado: " + r.syncedCount + " pagamento(s).");
+        await loadMpReconciliation();
+      } catch (err) { showToast(err.message, true); }
+    });
+
+    $("btnMpRecon").addEventListener("click", loadMpReconciliation);
+
+    $("btnMpPix").addEventListener("click", async () => {
+      try {
+        const amount = Number($("mpPixAmount").value || 100);
+        const email = $("mpPixEmail").value.trim() || "cliente@example.com";
+        const extRef = $("mpPixOrder").value.trim() || undefined;
+        const res = await apiFetch("/_sidecar/mercadopago/pix", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transactionAmount: amount, payerEmail: email, externalReference: extRef }),
+        });
+        $("mpPixOut").textContent = JSON.stringify(res, null, 2);
+        await loadMpReconciliation();
+      } catch (err) {
+        $("mpPixOut").textContent = "Erro: " + err.message;
       }
     });
 

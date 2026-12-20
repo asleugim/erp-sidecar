@@ -8,9 +8,10 @@
 >
 > - A marca **[Bling](https://www.bling.com.br/)** (ERP / sistema de gestão) é de propriedade da **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
 > - A marca **[Olist ERP](https://erp.olist.com/)** (antigo Tiny ERP) é de propriedade da **Olist Serviços Digitais LTDA**, inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
+> - A marca **[Mercado Pago](https://www.mercadopago.com.br/)** é de propriedade da **Mercado Pago Instituição de Pagamento Ltda.**, inscrita no **CNPJ sob o nº 10.573.521/0001-91**.
 > - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
 >
-> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
+> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Mercado Pago Instituição de Pagamento Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
 
 ---
 
@@ -136,6 +137,11 @@ npm run homologate
 | `/_sidecar/oauth/status` | `GET` | Estado atual do token por tenant (sem expor segredos) |
 | `/_sidecar/webhooks/bling` | `POST` | Receptor oficial Bling (`X-Bling-Signature-256`, ACK `<20ms`, dedup, sync, fan-out e DLQ) |
 | `/_sidecar/webhooks/olist` | `POST` | Receptor Olist ERP / Tiny (ACK HTTP `200`, token opcional `OLIST_WEBHOOK_TOKEN`, sync e fan-out) |
+| `/_sidecar/webhooks/mercadopago` | `POST` | Receptor Mercado Pago (validação HMAC `x-signature` + hidratação `/v1/payments/{id}` + conciliação) |
+| `/_sidecar/mercadopago/reconciliation` | `GET` | Conciliação financeira automática ERP × Mercado Pago (`vw_payment_reconciliation`) |
+| `/_sidecar/mercadopago/pix` | `POST` | Gera cobrança PIX com `X-Idempotency-Key` automático vinculada ao pedido ERP |
+| `/_sidecar/mercadopago/preferences` | `POST` | Gera link Checkout Pro (`/checkout/preferences`) |
+| `/_sidecar/mercadopago/payments/:id/refund` | `POST` | Reembolso total ou parcial com `X-Idempotency-Key` |
 | `/_sidecar/rtc/status` | `GET` | Status da ponte opcional com as calculadoras da Receita Federal (RTC) |
 | `/_sidecar/rtc/audit-catalog` | `GET` | Auditoria fiscal de NCM do catálogo espelhado (0 chamadas na API do ERP) |
 | `/_sidecar/rtc/simulate` | `POST` | Simulação CBS/IBS/IS (Regime Regular ou Simples Nacional) por pedido ou itens |
@@ -217,6 +223,16 @@ ERP_PROVIDER=olist-v3 npm run dev:olist
 ```
 
 No modo `olist-v3`, o proxy drop-in aceita `/v3/*` e `/public-api/v3/*`, gerencia automaticamente o OAuth2 via `accounts.tiny.com.br` (credenciais no form body + `scope=openid`), renova o `refresh_token` de 24h com *Single-Flight Lock* e normaliza os dados para as mesmas tabelas SQL/BI, Dashboard e MCP.
+
+---
+
+## Mercado Pago & Conciliação Automática com o ERP
+
+Conecte sua conta do **Mercado Pago** (ou teste imediatamente em modo `sandbox` sem credenciais) configurando `MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET`:
+
+- **Validação oficial `x-signature` (HMAC-SHA256):** monta o *manifest* exato `id:<data.id_lowercase>;request-id:<x-request-id>;ts:<ts>;`, valida com `timingSafeEqual` e opcionalmente bloqueia replay por idade (`MERCADOPAGO_WEBHOOK_MAX_AGE_SEC`).
+- **Idempotência obrigatória (`X-Idempotency-Key`):** enviada automaticamente (UUID v4) em `POST /v1/payments` (PIX) e `/refunds`, evitando cobrança duplicada.
+- **Conciliação ERP × Pagamentos (`vw_payment_reconciliation`):** cruza `sync_orders` (Bling ou Olist) com `sync_payments` pelo `external_reference`, classificando cada pedido em `MATCHED_PAID`, `PAYMENT_PENDING`, `AMOUNT_MISMATCH`, `REFUNDED_OR_CHARGEBACK` ou `UNPAID_IN_GATEWAY`, somando valor bruto, taxas do Mercado Pago e valor líquido recebido — disponível via API, **Dashboard `/_sidecar/ui`** e **MCP** (`erp_mp_reconciliation`, `erp_mp_create_pix`, `erp_mp_sync_payments`).
 
 ---
 

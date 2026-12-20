@@ -8,6 +8,7 @@ import type {
   SyncedContact,
   SyncedInvoice,
   SyncedOrder,
+  SyncedPayment,
   SyncedProduct,
   SyncRunRecord,
   TokenStatusSummary,
@@ -192,6 +193,28 @@ export class PostgresStore implements StorageAdapter {
         PRIMARY KEY (tenant_id, id)
       )`,
       `CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices (tenant_id, pedido_id)`,
+      `CREATE TABLE IF NOT EXISTS sync_payments (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'mercadopago',
+        external_reference TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        status_detail TEXT NOT NULL DEFAULT '',
+        payment_method_id TEXT NOT NULL DEFAULT '',
+        payment_type_id TEXT NOT NULL DEFAULT '',
+        transaction_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        net_received_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        fee_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        currency_id TEXT NOT NULL DEFAULT 'BRL',
+        payer_email TEXT NOT NULL DEFAULT '',
+        payer_document TEXT NOT NULL DEFAULT '',
+        date_approved TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_payments_extref ON sync_payments (tenant_id, external_reference)`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_payments_status ON sync_payments (tenant_id, status)`,
       `CREATE TABLE IF NOT EXISTS sync_runs (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -244,6 +267,35 @@ export class PostgresStore implements StorageAdapter {
        FROM sync_orders o
        LEFT JOIN sync_invoices i
          ON i.tenant_id = o.tenant_id AND i.pedido_id = o.id`,
+      `CREATE OR REPLACE VIEW vw_payment_reconciliation AS
+       SELECT
+         o.tenant_id,
+         o.id AS order_id,
+         o.numero AS order_number,
+         o.data_pedido,
+         o.contato_nome,
+         o.situacao_valor AS erp_status,
+         ROUND(o.total, 2)::DOUBLE PRECISION AS order_total,
+         p.id AS payment_id,
+         COALESCE(p.provider, '') AS payment_provider,
+         COALESCE(p.status, 'unpaid') AS payment_status,
+         COALESCE(p.payment_method_id, '') AS payment_method_id,
+         ROUND(COALESCE(p.transaction_amount, 0), 2)::DOUBLE PRECISION AS paid_amount,
+         ROUND(COALESCE(p.net_received_amount, 0), 2)::DOUBLE PRECISION AS net_received_amount,
+         ROUND(COALESCE(p.fee_amount, 0), 2)::DOUBLE PRECISION AS gateway_fee_amount,
+         ROUND(COALESCE(p.transaction_amount, 0) - o.total, 2)::DOUBLE PRECISION AS difference_amount,
+         CASE
+           WHEN p.id IS NULL THEN 'UNPAID_IN_GATEWAY'
+           WHEN p.status IN ('refunded', 'charged_back') THEN 'REFUNDED_OR_CHARGEBACK'
+           WHEN p.status IN ('rejected', 'cancelled') THEN 'PAYMENT_FAILED'
+           WHEN p.status IN ('pending', 'in_process', 'authorized') THEN 'PAYMENT_PENDING'
+           WHEN p.status = 'approved' AND ABS(p.transaction_amount - o.total) <= 0.05 THEN 'MATCHED_PAID'
+           WHEN p.status = 'approved' THEN 'AMOUNT_MISMATCH'
+           ELSE 'OTHER'
+         END AS reconciliation_status
+       FROM sync_orders o
+       LEFT JOIN sync_payments p
+         ON p.tenant_id = o.tenant_id AND p.external_reference = o.numero`,
     ];
 
     for (const sql of statements) {
@@ -877,6 +929,140 @@ export class PostgresStore implements StorageAdapter {
       rawJson: String(r.raw_json ?? "{}"),
     }));
   }
+
+  // --- Payment Mirror & ERP Reconciliation ---
+
+  async upsertPayment(p: SyncedPayment): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO sync_payments (
+         tenant_id, id, provider, external_reference, status, status_detail,
+         payment_method_id, payment_type_id, transaction_amount, net_received_amount,
+         fee_amount, currency_id, payer_email, payer_document, date_approved, raw_json, synced_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::JSONB,$17)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         provider = EXCLUDED.provider,
+         external_reference = EXCLUDED.external_reference,
+         status = EXCLUDED.status,
+         status_detail = EXCLUDED.status_detail,
+         payment_method_id = EXCLUDED.payment_method_id,
+         payment_type_id = EXCLUDED.payment_type_id,
+         transaction_amount = EXCLUDED.transaction_amount,
+         net_received_amount = EXCLUDED.net_received_amount,
+         fee_amount = EXCLUDED.fee_amount,
+         currency_id = EXCLUDED.currency_id,
+         payer_email = EXCLUDED.payer_email,
+         payer_document = EXCLUDED.payer_document,
+         date_approved = EXCLUDED.date_approved,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        p.tenantId,
+        p.id,
+        p.provider,
+        p.externalReference,
+        p.status,
+        p.statusDetail,
+        p.paymentMethodId,
+        p.paymentTypeId,
+        p.transactionAmount,
+        p.netReceivedAmount,
+        p.feeAmount,
+        p.currencyId,
+        p.payerEmail,
+        p.payerDocument,
+        p.dateApproved,
+        p.rawJson,
+        new Date(p.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getPaymentById(
+    tenantId: string,
+    paymentId: string
+  ): Promise<SyncedPayment | null> {
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text FROM sync_payments WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, paymentId]
+    );
+    return res.rows[0] ? mapPgPaymentRow(res.rows[0]) : null;
+  }
+
+  async listPayments(
+    tenantId: string,
+    filters: { externalReference?: string; status?: string; limit?: number } = {}
+  ): Promise<SyncedPayment[]> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.externalReference) {
+      params.push(filters.externalReference.trim());
+      clauses.push(`external_reference = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status.trim());
+      clauses.push(`status = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM sync_payments
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY synced_at DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows.map(mapPgPaymentRow);
+  }
+
+  async getPaymentReconciliation(
+    tenantId: string,
+    filters: { status?: string; limit?: number } = {}
+  ): Promise<Array<Record<string, unknown>>> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.status) {
+      params.push(filters.status.trim().toUpperCase());
+      clauses.push(`reconciliation_status = $${params.length}`);
+    }
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT * FROM vw_payment_reconciliation
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY data_pedido DESC, order_id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows;
+  }
+}
+
+function mapPgPaymentRow(r: Record<string, unknown>): SyncedPayment {
+  return {
+    tenantId: String(r.tenant_id),
+    id: String(r.id),
+    provider: String(r.provider),
+    externalReference: String(r.external_reference),
+    status: String(r.status),
+    statusDetail: String(r.status_detail),
+    paymentMethodId: String(r.payment_method_id),
+    paymentTypeId: String(r.payment_type_id),
+    transactionAmount: Number(r.transaction_amount),
+    netReceivedAmount: Number(r.net_received_amount),
+    feeAmount: Number(r.fee_amount),
+    currencyId: String(r.currency_id),
+    payerEmail: String(r.payer_email),
+    payerDocument: String(r.payer_document),
+    dateApproved: String(r.date_approved),
+    rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+    syncedAt: toEpochMs(r.synced_at),
+  };
 }
 
 function toEpochMs(value: unknown): number {

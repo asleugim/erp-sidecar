@@ -146,6 +146,30 @@ CREATE TABLE IF NOT EXISTS sync_invoices (
 
 CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices (tenant_id, pedido_id);
 
+CREATE TABLE IF NOT EXISTS sync_payments (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'mercadopago',
+  external_reference TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  status_detail TEXT NOT NULL DEFAULT '',
+  payment_method_id TEXT NOT NULL DEFAULT '',
+  payment_type_id TEXT NOT NULL DEFAULT '',
+  transaction_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  net_received_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  fee_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  currency_id TEXT NOT NULL DEFAULT 'BRL',
+  payer_email TEXT NOT NULL DEFAULT '',
+  payer_document TEXT NOT NULL DEFAULT '',
+  date_approved TEXT NOT NULL DEFAULT '',
+  raw_json JSONB NOT NULL,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_payments_extref ON sync_payments (tenant_id, external_reference);
+CREATE INDEX IF NOT EXISTS idx_sync_payments_status ON sync_payments (tenant_id, status);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -205,6 +229,36 @@ FROM sync_orders o
 LEFT JOIN sync_invoices i
   ON i.tenant_id = o.tenant_id AND i.pedido_id = o.id;
 
+CREATE OR REPLACE VIEW vw_payment_reconciliation AS
+SELECT
+  o.tenant_id,
+  o.id AS order_id,
+  o.numero AS order_number,
+  o.data_pedido,
+  o.contato_nome,
+  o.situacao_valor AS erp_status,
+  ROUND(o.total, 2)::DOUBLE PRECISION AS order_total,
+  p.id AS payment_id,
+  COALESCE(p.provider, '') AS payment_provider,
+  COALESCE(p.status, 'unpaid') AS payment_status,
+  COALESCE(p.payment_method_id, '') AS payment_method_id,
+  ROUND(COALESCE(p.transaction_amount, 0), 2)::DOUBLE PRECISION AS paid_amount,
+  ROUND(COALESCE(p.net_received_amount, 0), 2)::DOUBLE PRECISION AS net_received_amount,
+  ROUND(COALESCE(p.fee_amount, 0), 2)::DOUBLE PRECISION AS gateway_fee_amount,
+  ROUND(COALESCE(p.transaction_amount, 0) - o.total, 2)::DOUBLE PRECISION AS difference_amount,
+  CASE
+    WHEN p.id IS NULL THEN 'UNPAID_IN_GATEWAY'
+    WHEN p.status IN ('refunded', 'charged_back') THEN 'REFUNDED_OR_CHARGEBACK'
+    WHEN p.status IN ('rejected', 'cancelled') THEN 'PAYMENT_FAILED'
+    WHEN p.status IN ('pending', 'in_process', 'authorized') THEN 'PAYMENT_PENDING'
+    WHEN p.status = 'approved' AND ABS(p.transaction_amount - o.total) <= 0.05 THEN 'MATCHED_PAID'
+    WHEN p.status = 'approved' THEN 'AMOUNT_MISMATCH'
+    ELSE 'OTHER'
+  END AS reconciliation_status
+FROM sync_orders o
+LEFT JOIN sync_payments p
+  ON p.tenant_id = o.tenant_id AND p.external_reference = o.numero;
+
 -- Supabase RLS Hardening:
 -- Enabling RLS without anon/authenticated policies blocks public PostgREST access
 -- while allowing backend/postgres/service_role connections used by ERP Sidecar.
@@ -218,4 +272,5 @@ ALTER TABLE sync_products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

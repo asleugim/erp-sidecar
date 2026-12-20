@@ -89,3 +89,112 @@ export function timingSafeStringEqual(a: string, b: string): boolean {
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
 }
+
+/**
+ * Builds the exact official Mercado Pago Webhook HMAC manifest string:
+ * `id:<lowercase_data_id>;request-id:<x-request-id>;ts:<ts>;`
+ * Per mercadopago.com.br/developers/pt docs: alphanumeric data.id values MUST be lowercased,
+ * and missing optional parts are omitted.
+ */
+export function buildMercadoPagoManifest(params: {
+  dataId?: string;
+  requestId?: string;
+  ts?: string;
+}): string {
+  const parts: string[] = [];
+  if (params.dataId && params.dataId.trim().length > 0) {
+    parts.push(`id:${params.dataId.trim().toLowerCase()};`);
+  }
+  if (params.requestId && params.requestId.trim().length > 0) {
+    parts.push(`request-id:${params.requestId.trim()};`);
+  }
+  if (params.ts && params.ts.trim().length > 0) {
+    parts.push(`ts:${params.ts.trim()};`);
+  }
+  return parts.join("");
+}
+
+/**
+ * Signs a Mercado Pago webhook notification returning `x-signature` header value: `ts=<ts>,v1=<hex>`.
+ */
+export function signMercadoPagoWebhook(params: {
+  dataId?: string;
+  requestId?: string;
+  ts?: string;
+  secret: string;
+}): { xSignature: string; manifest: string; ts: string } {
+  const ts = params.ts ?? String(Math.floor(Date.now() / 1000));
+  const manifest = buildMercadoPagoManifest({
+    dataId: params.dataId,
+    requestId: params.requestId,
+    ts,
+  });
+  const v1 = crypto
+    .createHmac("sha256", params.secret)
+    .update(manifest, "utf8")
+    .digest("hex");
+  return {
+    xSignature: `ts=${ts},v1=${v1}`,
+    manifest,
+    ts,
+  };
+}
+
+/**
+ * Timing-safe verification of Mercado Pago's `x-signature` (`ts=...,v1=...`) + `x-request-id` + `data.id`.
+ */
+export function verifyMercadoPagoWebhookSignature(params: {
+  xSignature: string | undefined | null;
+  xRequestId: string | undefined | null;
+  dataId: string | undefined | null;
+  secret: string;
+  maxAgeSeconds?: number;
+}): { valid: boolean; reason?: string; ts?: string } {
+  if (!params.xSignature) {
+    return { valid: false, reason: "Missing x-signature header." };
+  }
+
+  let ts = "";
+  let v1 = "";
+  for (const part of params.xSignature.split(",")) {
+    const [k, ...rest] = part.split("=");
+    const key = (k ?? "").trim();
+    const val = rest.join("=").trim();
+    if (key === "ts") ts = val;
+    if (key === "v1") v1 = val;
+  }
+
+  if (!ts || !v1) {
+    return { valid: false, reason: "Malformed x-signature header (expected ts=...,v1=...)." };
+  }
+
+  if (params.maxAgeSeconds && params.maxAgeSeconds > 0) {
+    const rawNum = Number(ts);
+    if (!Number.isFinite(rawNum)) {
+      return { valid: false, reason: "Invalid numeric ts in x-signature." };
+    }
+    // Mercado Pago may emit ts in seconds or milliseconds depending on event version
+    const tsMs = rawNum > 1e12 ? rawNum : rawNum * 1000;
+    const ageSec = Math.abs(Date.now() - tsMs) / 1000;
+    if (ageSec > params.maxAgeSeconds) {
+      return {
+        valid: false,
+        reason: `Webhook timestamp expired (${Math.round(ageSec)}s > ${params.maxAgeSeconds}s).`,
+      };
+    }
+  }
+
+  const manifest = buildMercadoPagoManifest({
+    dataId: params.dataId ?? undefined,
+    requestId: params.xRequestId ?? undefined,
+    ts,
+  });
+
+  const expected = crypto
+    .createHmac("sha256", params.secret)
+    .update(manifest, "utf8")
+    .digest("hex");
+
+  const valid = timingSafeStringEqual(expected, v1);
+  return valid ? { valid: true, ts } : { valid: false, reason: "HMAC v1 signature mismatch.", ts };
+}
