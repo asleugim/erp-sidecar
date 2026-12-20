@@ -73,6 +73,16 @@ const configSchema = z.object({
   mlWebhookToken: z.string().optional(),
   mlAsyncWebhookHydration: z.boolean().default(true),
 
+  // Optional Evolution API (WhatsApp v2) integration (docs.evolutionfoundation.com.br)
+  evolutionBaseUrl: z.string().url().optional(),
+  evolutionApiKey: z.string().optional(),
+  evolutionInstance: z.string().min(1).default("erp-sidecar"),
+  evolutionWebhookToken: z.string().optional(),
+  evolutionAutoReplyAssist: z.boolean().default(true),
+  evolutionAlertNumber: z.string().optional(),
+  evolutionMinDelayMs: numberFromEnv(1200).pipe(z.number().int().min(0).max(30000)),
+  evolutionDefaultCountryCode: z.string().min(1).max(4).default("55"),
+
   adminKey: z.string().optional(),
   encryptionKey: z.string().optional(),
 
@@ -239,6 +249,36 @@ export function loadConfig(
       (env.ML_ASYNC_WEBHOOK_HYDRATION !== undefined
         ? env.ML_ASYNC_WEBHOOK_HYDRATION !== "false" && env.ML_ASYNC_WEBHOOK_HYDRATION !== "0"
         : true),
+
+    evolutionBaseUrl:
+      overrides.evolutionBaseUrl !== undefined
+        ? overrides.evolutionBaseUrl
+        : env.EVOLUTION_API_URL || undefined,
+    evolutionApiKey:
+      overrides.evolutionApiKey !== undefined
+        ? overrides.evolutionApiKey
+        : env.EVOLUTION_API_KEY || undefined,
+    evolutionInstance:
+      overrides.evolutionInstance ?? env.EVOLUTION_INSTANCE ?? "erp-sidecar",
+    evolutionWebhookToken:
+      overrides.evolutionWebhookToken !== undefined
+        ? overrides.evolutionWebhookToken
+        : env.EVOLUTION_WEBHOOK_TOKEN || undefined,
+    evolutionAutoReplyAssist:
+      overrides.evolutionAutoReplyAssist ??
+      (env.EVOLUTION_AUTO_REPLY_ASSIST !== undefined
+        ? env.EVOLUTION_AUTO_REPLY_ASSIST !== "false" && env.EVOLUTION_AUTO_REPLY_ASSIST !== "0"
+        : true),
+    evolutionAlertNumber:
+      overrides.evolutionAlertNumber !== undefined
+        ? overrides.evolutionAlertNumber
+        : env.EVOLUTION_ALERT_NUMBER || undefined,
+    evolutionMinDelayMs:
+      overrides.evolutionMinDelayMs ?? env.EVOLUTION_MIN_DELAY_MS,
+    evolutionDefaultCountryCode:
+      overrides.evolutionDefaultCountryCode ??
+      env.EVOLUTION_DEFAULT_COUNTRY_CODE ??
+      "55",
 
     adminKey:
       overrides.adminKey !== undefined

@@ -319,6 +319,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       <button class="tab-btn active" data-tab="bi">BI &amp; Estoque Baixo</button>
       <button class="tab-btn" data-tab="ml">Mercado Livre</button>
       <button class="tab-btn" data-tab="mp">Mercado Pago &amp; Conciliação</button>
+      <button class="tab-btn" data-tab="evo">WhatsApp (Evolution)</button>
       <button class="tab-btn" data-tab="rtc">Reforma Tributária (RTC)</button>
       <button class="tab-btn" data-tab="assist">Pós-Venda (WhatsApp / IA)</button>
       <button class="tab-btn" data-tab="webhooks">Webhooks &amp; DLQ</button>
@@ -362,6 +363,28 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <button id="btnMpPix" class="primary">Gerar PIX</button>
           </div>
           <pre id="mpPixOut">Preencha valor e e-mail do pagador para gerar um PIX vinculado ao pedido.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-evo" class="panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-title"><span>WhatsApp Transacional &amp; Bot Pós-Venda (Evolution API v2)</span></div>
+          <div class="form-row">
+            <input id="evoOrderNum" placeholder="Nº Pedido (ex: 10042)" />
+            <button id="btnEvoNotify" class="primary">Notificar Pedido no WhatsApp</button>
+          </div>
+          <div class="form-row">
+            <input id="evoSimText" placeholder="Simular msg cliente (ex: pedido 10042)" style="flex:1;" />
+            <button id="btnEvoSimIn">Simular Webhook @lid</button>
+            <button id="btnEvoRefresh">Atualizar</button>
+          </div>
+          <pre id="evoOut">Envie uma atualização de pedido ou simule uma mensagem recebida (com resolução @lid → remoteJidAlt).</pre>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Histórico WhatsApp (whatsapp_messages)</span></div>
+          <div id="evoMsgsWrap" class="empty">Nenhuma mensagem registrada ainda.</div>
         </div>
       </div>
     </section>
@@ -477,7 +500,8 @@ Content-Type: application/json
       (CNPJ <code>02.351.877/0011-24</code>). A marca <a href="https://erp.olist.com/" target="_blank" rel="noreferrer">Olist ERP</a> (antigo Tiny ERP) pertence à
       <strong>Olist Serviços Digitais LTDA</strong> (CNPJ <code>18.552.346/0001-68</code>). A marca <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> pertence à
       <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>). A marca <a href="https://www.mercadolivre.com.br/" target="_blank" rel="noreferrer">Mercado Livre</a> é operada no Brasil pela
-      <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>). A integração opcional da Reforma Tributária consome as APIs MIT da
+      <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>). As integrações opcionais consomem via HTTP a
+      <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0) e as APIs MIT da
       <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>. Sem vínculo oficial ou direitos sobre marcas de terceiros.
     </footer>
   </div>
@@ -902,6 +926,58 @@ Content-Type: application/json
     });
 
     $("btnMlRefresh").addEventListener("click", loadMlPanel);
+
+    async function loadEvoMessages() {
+      try {
+        const [st, msgs] = await Promise.all([
+          apiFetch("/_sidecar/evolution/status"),
+          apiFetch("/_sidecar/evolution/messages?limit=25"),
+        ]);
+        const list = msgs.messages || [];
+        if (!list.length) {
+          $("evoMsgsWrap").innerHTML = "<div class='sub' style='margin-bottom:6px;'>Modo: <strong>" + esc(st.mode) + "</strong> | Instância: <strong class='mono'>" + esc(st.instance) + "</strong></div><div class='empty'>Nenhuma mensagem registrada ainda.</div>";
+          return;
+        }
+        $("evoMsgsWrap").innerHTML =
+          "<div class='sub' style='margin-bottom:8px;'>Modo: <strong>" + esc(st.mode) + "</strong> | Instância: <strong class='mono'>" + esc(st.instance) + "</strong> | Estado: <strong>" + esc(st.connectionState) + "</strong></div>" +
+          "<table><thead><tr><th>Dir</th><th class='mono'>Telefone</th><th>Evento</th><th>Mensagem</th></tr></thead><tbody>" +
+          list.map((m) =>
+            "<tr><td><span class='badge " + (m.direction === "inbound" ? "sandbox" : "live") + "'>" + esc(m.direction) +
+            "</span></td><td class='mono'>" + esc(m.phone) + "</td><td class='mono'>" + esc(m.eventType) +
+            "</td><td>" + esc(String(m.messageText || "").slice(0, 90)) + "</td></tr>"
+          ).join("") + "</tbody></table>";
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    $("btnEvoNotify").addEventListener("click", async () => {
+      try {
+        const orderNumber = $("evoOrderNum").value.trim() || "10042";
+        showToast("Notificando pedido #" + orderNumber + " via WhatsApp...");
+        const res = await apiFetch("/_sidecar/evolution/notify-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderNumber, force: true }),
+        });
+        $("evoOut").textContent = JSON.stringify(res, null, 2);
+        await loadEvoMessages();
+      } catch (err) { $("evoOut").textContent = "Erro: " + err.message; }
+    });
+
+    $("btnEvoSimIn").addEventListener("click", async () => {
+      try {
+        const text = $("evoSimText").value.trim() || "Qual o rastreio do pedido 10042?";
+        showToast("Simulando webhook Evolution API (@lid)...");
+        const res = await apiFetch("/_sidecar/evolution/sandbox/simulate-inbound", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, useLid: true }),
+        });
+        $("evoOut").textContent = JSON.stringify(res, null, 2);
+        await loadEvoMessages();
+      } catch (err) { $("evoOut").textContent = "Erro: " + err.message; }
+    });
+
+    $("btnEvoRefresh").addEventListener("click", loadEvoMessages);
 
     refreshAll();
     setInterval(() => {

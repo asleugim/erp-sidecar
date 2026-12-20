@@ -6,6 +6,7 @@
 -- Olist ERP / Tiny (https://erp.olist.com/): Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68).
 -- Mercado Pago (https://www.mercadopago.com.br/): Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91).
 -- Mercado Livre (https://www.mercadolivre.com.br/): Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41).
+-- Evolution API (https://docs.evolutionfoundation.com.br/): optional HTTP integration (Apache 2.0).
 -- No affiliation or trademark ownership is claimed.
 --
 -- Note: PostgresStore runs this schema automatically on startup (`store.init()`).
@@ -207,6 +208,26 @@ CREATE INDEX IF NOT EXISTS idx_sync_ml_questions_unanswered
   ON sync_ml_questions (tenant_id, date_created DESC)
   WHERE status = 'UNANSWERED';
 
+CREATE TABLE IF NOT EXISTS whatsapp_messages (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id TEXT NOT NULL,
+  instance_name TEXT NOT NULL DEFAULT '',
+  direction TEXT NOT NULL,
+  remote_jid TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  event_type TEXT NOT NULL DEFAULT '',
+  order_number TEXT NOT NULL DEFAULT '',
+  message_text TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'sent',
+  raw_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_created ON whatsapp_messages (tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages (tenant_id, phone, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_order ON whatsapp_messages (tenant_id, order_number, event_type);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -338,4 +359,5 @@ ALTER TABLE sync_invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_questions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

@@ -21,6 +21,13 @@ import {
 } from "./core/webhook-hub.js";
 import { AssistService } from "./modules/assist-service.js";
 import { renderDashboardHtml } from "./modules/dashboard-ui.js";
+import {
+  EvolutionApiService,
+  EvolutionWebhookAuthError,
+  type EvolutionFetcher,
+  type EvolutionSendMediaInput,
+  type EvolutionSendTextInput,
+} from "./modules/evolution-service.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { SidecarMcpServer } from "./modules/mcp-server.js";
 import {
@@ -69,6 +76,7 @@ export interface SidecarRuntime {
   rtc: RtcBridgeService;
   mercadoPago: MercadoPagoService;
   mercadoLivre: MercadoLivreService;
+  evolution: EvolutionApiService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
@@ -83,6 +91,7 @@ export interface CreateSidecarOptions {
   rtcFetcher?: RtcFetcher;
   mercadoPagoFetcher?: MpFetcher;
   mercadoLivreFetcher?: MlFetcher;
+  evolutionFetcher?: EvolutionFetcher;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
@@ -94,6 +103,7 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/webhooks/olist",
   "/_sidecar/webhooks/mercadopago",
   "/_sidecar/webhooks/mercadolivre",
+  "/_sidecar/webhooks/evolution",
 ]);
 
 function createDefaultStore(config: SidecarConfig): StorageAdapter {
@@ -196,6 +206,14 @@ export function createSidecarApp(
     metrics,
     options.mercadoLivreFetcher
   );
+  const evolution = new EvolutionApiService(
+    config,
+    store,
+    metrics,
+    assist,
+    mercadoPago,
+    options.evolutionFetcher
+  );
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -208,6 +226,7 @@ export function createSidecarApp(
     rtc,
     mercadoPago,
     mercadoLivre,
+    evolution,
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror!
@@ -223,7 +242,11 @@ export function createSidecarApp(
 
   // Optional Admin Key middleware for /_sidecar/* control plane routes
   app.use("/_sidecar/*", async (c, next) => {
-    if (!config.adminKey || PUBLIC_SIDECAR_PATHS.has(c.req.path)) {
+    if (
+      !config.adminKey ||
+      PUBLIC_SIDECAR_PATHS.has(c.req.path) ||
+      c.req.path.startsWith("/_sidecar/webhooks/evolution/")
+    ) {
       await next();
       return;
     }
@@ -255,7 +278,7 @@ export function createSidecarApp(
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional Tax Reform RTC integration consumes official MIT APIs by Receita Federal do Brasil. No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0) and Receita Federal RTC calculators (MIT). No affiliation or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (or /Api/v3/* and /public-api/v3/*)",
@@ -267,6 +290,7 @@ export function createSidecarApp(
         webhooksOlist: "/_sidecar/webhooks/olist",
         webhooksMercadoPago: "/_sidecar/webhooks/mercadopago",
         webhooksMercadoLivre: "/_sidecar/webhooks/mercadolivre",
+        webhooksEvolution: "/_sidecar/webhooks/evolution",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
         assist: "/_sidecar/assist/order-status",
@@ -278,6 +302,9 @@ export function createSidecarApp(
         mercadoLivreOauth: "/_sidecar/mercadolivre/oauth/authorize",
         mercadoLivreStockDrift: "/_sidecar/mercadolivre/stock-drift",
         mercadoLivreQuestions: "/_sidecar/mercadolivre/questions",
+        evolutionStatus: "/_sidecar/evolution/status",
+        evolutionNotifyOrder: "/_sidecar/evolution/notify-order",
+        evolutionSendPix: "/_sidecar/evolution/send-pix",
       },
     })
   );
@@ -1111,6 +1138,262 @@ export function createSidecarApp(
     return c.json({ simulated: true, topic: payload.topic, resource: payload.resource, result }, 200);
   });
 
+  // --- Evolution API v2 (WhatsApp Transactional, LID-Safe Webhooks & Zero-Quota Pós-Venda Auto-Reply) ---
+  const handleEvolutionWebhook = async (c: Context) => {
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    const authHeader = c.req.header("authorization") ?? "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
+    const token =
+      c.req.header("x-evolution-webhook-token") ?? bearer ?? c.req.query("token");
+
+    try {
+      const result = await evolution.ingestWebhook({
+        tenantId,
+        tokenHeaderOrQuery: token,
+        rawBody,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof EvolutionWebhookAuthError) {
+        return c.json({ error: "invalid_webhook_token", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_webhook", message: errorMessage(err) }, 400);
+    }
+  };
+
+  app.post("/_sidecar/webhooks/evolution", handleEvolutionWebhook);
+  app.post("/_sidecar/webhooks/evolution/:event", handleEvolutionWebhook);
+
+  app.get("/_sidecar/evolution/status", (c) => c.json(evolution.getStatus()));
+
+  app.get("/_sidecar/evolution/connection-state", async (c) => {
+    try {
+      const state = await evolution.getConnectionState(c.req.query("instance"));
+      return c.json(state, 200);
+    } catch (err) {
+      return c.json({ error: "evolution_state_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/evolution/check-numbers", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      numbers?: string[];
+      instance?: string;
+    };
+    if (!Array.isArray(body.numbers) || body.numbers.length === 0) {
+      return c.json({ error: "Required non-empty 'numbers' array." }, 400);
+    }
+    try {
+      const res = await evolution.checkWhatsAppNumbers(body.numbers, body.instance);
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "evolution_check_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/evolution/webhook/configure", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      webhookUrl?: string;
+      instance?: string;
+      events?: string[];
+      byEvents?: boolean;
+      base64?: boolean;
+    };
+    if (!body.webhookUrl) {
+      return c.json({ error: "Required 'webhookUrl' field." }, 400);
+    }
+    try {
+      const res = await evolution.configureWebhook({
+        webhookUrl: body.webhookUrl,
+        instance: body.instance,
+        events: body.events,
+        byEvents: body.byEvents,
+        base64: body.base64,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "evolution_webhook_config_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/evolution/send-text", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<EvolutionSendTextInput>;
+    if (!body.number || !body.text) {
+      return c.json({ error: "Required fields: 'number' and 'text'." }, 400);
+    }
+    try {
+      const res = await evolution.sendText({
+        tenantId,
+        number: body.number,
+        text: body.text,
+        instance: body.instance,
+        delay: body.delay,
+        linkPreview: body.linkPreview,
+        quotedMessageId: body.quotedMessageId,
+        eventType: body.eventType,
+        orderNumber: body.orderNumber,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: "evolution_send_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/evolution/send-media", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<EvolutionSendMediaInput>;
+    if (!body.number || !body.media || !body.mediatype || !body.mimetype) {
+      return c.json(
+        { error: "Required fields: 'number', 'mediatype', 'mimetype', 'media'." },
+        400
+      );
+    }
+    try {
+      const res = await evolution.sendMedia({
+        tenantId,
+        number: body.number,
+        mediatype: body.mediatype,
+        mimetype: body.mimetype,
+        media: body.media,
+        caption: body.caption,
+        fileName: body.fileName,
+        instance: body.instance,
+        delay: body.delay,
+        orderNumber: body.orderNumber,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: "evolution_media_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/evolution/notify-order", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      orderNumber?: string;
+      phone?: string;
+      eventType?: string;
+      force?: boolean;
+      customNote?: string;
+      sendDanfeLink?: boolean;
+    };
+    if (!body.orderNumber) {
+      return c.json({ error: "Required 'orderNumber' field." }, 400);
+    }
+    try {
+      const res = await evolution.notifyOrderUpdate({
+        tenantId,
+        orderNumber: body.orderNumber,
+        phone: body.phone,
+        eventType: body.eventType,
+        force: body.force,
+        customNote: body.customNote,
+        sendDanfeLink: body.sendDanfeLink,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "evolution_notify_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/evolution/send-pix", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      orderNumber?: string;
+      phone?: string;
+      transactionAmount?: number;
+      payerEmail?: string;
+      payerDocument?: string;
+      description?: string;
+      idempotencyKey?: string;
+    };
+    if (
+      typeof body.transactionAmount !== "number" ||
+      body.transactionAmount <= 0 ||
+      !body.payerEmail
+    ) {
+      return c.json(
+        { error: "Required fields: 'transactionAmount' (>0) and 'payerEmail'." },
+        400
+      );
+    }
+    try {
+      const res = await evolution.sendPixCharge({
+        tenantId,
+        orderNumber: body.orderNumber,
+        phone: body.phone,
+        transactionAmount: body.transactionAmount,
+        payerEmail: body.payerEmail,
+        payerDocument: body.payerDocument,
+        description: body.description,
+        idempotencyKey: c.req.header("x-idempotency-key") ?? body.idempotencyKey,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: "evolution_pix_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/evolution/ops-alert", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      body?: string;
+      phone?: string;
+    };
+    if (!body.title || !body.body) {
+      return c.json({ error: "Required fields: 'title' and 'body'." }, 400);
+    }
+    try {
+      const res = await evolution.sendOpsAlert({
+        tenantId,
+        title: body.title,
+        body: body.body,
+        phone: body.phone,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return c.json({ error: "evolution_alert_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/evolution/messages", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const dir = c.req.query("direction");
+    const messages = await store.listWhatsAppMessages(tenantId, {
+      phone: c.req.query("phone"),
+      orderNumber: c.req.query("order_number"),
+      direction: dir === "inbound" || dir === "outbound" ? dir : undefined,
+      limit: Number(c.req.query("limit") ?? 50),
+    });
+    return c.json({ count: messages.length, messages });
+  });
+
+  app.post("/_sidecar/evolution/sandbox/simulate-inbound", async (c) => {
+    if (evolution.isLiveConfigured) {
+      return c.json(
+        { error: "Sandbox simulator is only available when EVOLUTION_API_URL/EVOLUTION_API_KEY are not set." },
+        404
+      );
+    }
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      phone?: string;
+      text?: string;
+      useLid?: boolean;
+      pushName?: string;
+    };
+    const rawBody = evolution.createSandboxInboundWebhook(body);
+    const result = await evolution.ingestWebhook({
+      tenantId,
+      tokenHeaderOrQuery: config.evolutionWebhookToken,
+      rawBody,
+    });
+    return c.json({ simulated: true, result }, 200);
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -1243,6 +1526,7 @@ export function createSidecarApp(
     rtc,
     mercadoPago,
     mercadoLivre,
+    evolution,
     mcp,
     sandbox,
     olistSandbox,

@@ -98,6 +98,7 @@ function printBanner(config: SidecarConfig): void {
   console.log(`  MCP HTTP:     http://${hostDisplay}:${config.port}/_sidecar/mcp`);
   console.log(`  MercadoPago:  ${config.mercadoPagoAccessToken ? "LIVE CONNECTED" : "SANDBOX MODE"}`);
   console.log(`  MercadoLivre: ${config.mlClientId && config.mlClientSecret ? "LIVE OAUTH2+PKCE" : "SANDBOX MODE"}`);
+  console.log(`  EvolutionAPI: ${config.evolutionBaseUrl && config.evolutionApiKey ? `LIVE (${config.evolutionInstance})` : "SANDBOX MODE"}`);
   console.log(`  RTC Bridge:   ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
   console.log(`  Rate Limit:   ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
   console.log(`  GET Cache:    ${config.cacheGetTtlSeconds}s TTL`);

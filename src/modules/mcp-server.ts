@@ -6,6 +6,7 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
+import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
 import type { MercadoPagoService } from "./mercadopago-service.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
@@ -58,6 +59,7 @@ export interface McpServerDeps {
   rtc: RtcBridgeService;
   mercadoPago: MercadoPagoService;
   mercadoLivre: MercadoLivreService;
+  evolution: EvolutionApiService;
 }
 
 const LEGAL_NOTICE_TEXT =
@@ -66,7 +68,7 @@ const LEGAL_NOTICE_TEXT =
   "Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). " +
   "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
   "Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). " +
-  "Optional Tax Reform (RTC) integration connects to official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
+  "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br) and official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
   "No affiliation, endorsement, or trademark rights are claimed.";
 
 const MCP_TOOLS: McpToolDefinition[] = [
@@ -357,6 +359,66 @@ const MCP_TOOLS: McpToolDefinition[] = [
         tenantId: { type: "string" },
         questionId: { type: "string", description: "Mercado Livre question ID." },
         text: { type: "string", description: "Answer text (max 2000 characters)." },
+      },
+    },
+  },
+  {
+    name: "erp_whatsapp_status",
+    description:
+      "Returns Evolution API (WhatsApp v2) connection status, active instance, auto-reply config, and mode (live vs sandbox).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        instance: { type: "string", description: "Optional Evolution API instance name." },
+      },
+    },
+  },
+  {
+    name: "erp_whatsapp_send_text",
+    description:
+      "Sends a WhatsApp text message via Evolution API v2 with Brazilian phone normalization (auto DDI 55) and anti-ban pacing delay.",
+    inputSchema: {
+      type: "object",
+      required: ["number", "text"],
+      properties: {
+        tenantId: { type: "string" },
+        number: { type: "string", description: "Recipient WhatsApp number (e.g. '11999990001' or '5511999990001')." },
+        text: { type: "string", description: "Message text to send." },
+        orderNumber: { type: "string", description: "Optional ERP order number to associate in message logs." },
+      },
+    },
+  },
+  {
+    name: "erp_whatsapp_notify_order",
+    description:
+      "Sends a deduplicated WhatsApp order status, tracking code, and NF-e update directly from the local Bling/Olist SQL mirror (auto-resolving customer phone from sync_contacts).",
+    inputSchema: {
+      type: "object",
+      required: ["orderNumber"],
+      properties: {
+        tenantId: { type: "string" },
+        orderNumber: { type: "string", description: "Synced ERP order number (e.g. '10042' or '50021')." },
+        phone: { type: "string", description: "Optional explicit destination phone (auto-resolved from sync_contacts if omitted)." },
+        eventType: { type: "string", description: "Dedup key for event type (default: 'order.status_update')." },
+        force: { type: "boolean", description: "Resend even if already sent for this order/eventType." },
+        customNote: { type: "string", description: "Optional custom note appended to the message." },
+      },
+    },
+  },
+  {
+    name: "erp_whatsapp_send_pix",
+    description:
+      "Creates an idempotent Mercado Pago PIX payment linked to an ERP order and sends the PIX Copia e Cola code directly to the customer on WhatsApp via Evolution API.",
+    inputSchema: {
+      type: "object",
+      required: ["transactionAmount", "payerEmail"],
+      properties: {
+        tenantId: { type: "string" },
+        orderNumber: { type: "string", description: "ERP order number for reconciliation & customer phone lookup." },
+        phone: { type: "string", description: "Optional explicit WhatsApp phone." },
+        transactionAmount: { type: "number", description: "Amount in BRL." },
+        payerEmail: { type: "string" },
+        payerDocument: { type: "string" },
       },
     },
   },
@@ -755,6 +817,61 @@ export class SidecarMcpServer {
             return errorResult("Provide both 'questionId' and non-empty 'text'.");
           }
           const res = await this.deps.mercadoLivre.answerQuestion(tenantId, qId, text);
+          return textResult(res);
+        }
+
+        case "erp_whatsapp_status": {
+          const instance = typeof args.instance === "string" ? args.instance : undefined;
+          const res = await this.deps.evolution.getConnectionState(instance);
+          return textResult(res);
+        }
+
+        case "erp_whatsapp_send_text": {
+          const number = typeof args.number === "string" ? args.number.trim() : "";
+          const text = typeof args.text === "string" ? args.text.trim() : "";
+          if (!number || !text) {
+            return errorResult("Provide both 'number' and non-empty 'text'.");
+          }
+          const res = await this.deps.evolution.sendText({
+            tenantId,
+            number,
+            text,
+            orderNumber: typeof args.orderNumber === "string" ? args.orderNumber : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_whatsapp_notify_order": {
+          const orderNumber = String(args.orderNumber ?? "").trim();
+          if (!orderNumber) {
+            return errorResult("Provide required 'orderNumber'.");
+          }
+          const res = await this.deps.evolution.notifyOrderUpdate({
+            tenantId,
+            orderNumber,
+            phone: typeof args.phone === "string" ? args.phone : undefined,
+            eventType: typeof args.eventType === "string" ? args.eventType : undefined,
+            force: args.force === true,
+            customNote: typeof args.customNote === "string" ? args.customNote : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_whatsapp_send_pix": {
+          const amount = Number(args.transactionAmount);
+          const email = typeof args.payerEmail === "string" ? args.payerEmail.trim() : "";
+          if (!Number.isFinite(amount) || amount <= 0 || !email) {
+            return errorResult("Provide positive 'transactionAmount' and valid 'payerEmail'.");
+          }
+          const res = await this.deps.evolution.sendPixCharge({
+            tenantId,
+            orderNumber: typeof args.orderNumber === "string" ? args.orderNumber : undefined,
+            phone: typeof args.phone === "string" ? args.phone : undefined,
+            transactionAmount: amount,
+            payerEmail: email,
+            payerDocument:
+              typeof args.payerDocument === "string" ? args.payerDocument : undefined,
+          });
           return textResult(res);
         }
 

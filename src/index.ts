@@ -39,6 +39,19 @@ export {
   type DashboardUiOptions,
 } from "./modules/dashboard-ui.js";
 export {
+  EvolutionApiService,
+  EvolutionWebhookAuthError,
+  extractEvolutionMessageText,
+  normalizeBrazilPhone,
+  resolveEvolutionRemoteJid,
+  type EvolutionFetcher,
+  type EvolutionFetchResponse,
+  type EvolutionSendMediaInput,
+  type EvolutionSendTextInput,
+  type EvolutionWebhookIngestInput,
+  type ResolvedEvolutionJid,
+} from "./modules/evolution-service.js";
+export {
   runHomologationFlow,
   type HomologationReport,
 } from "./modules/homologation-runner.js";
@@ -140,4 +153,5 @@ export type {
   TokenStatusSummary,
   WebhookDlqRecord,
   WebhookEventRecord,
+  WhatsAppMessageRecord,
 } from "./storage/types.js";

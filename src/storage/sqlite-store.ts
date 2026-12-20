@@ -18,6 +18,7 @@ import type {
   TokenStatusSummary,
   WebhookDlqRecord,
   WebhookEventRecord,
+  WhatsAppMessageRecord,
 } from "./types.js";
 
 export type {
@@ -36,6 +37,7 @@ export type {
   TokenStatusSummary,
   WebhookDlqRecord,
   WebhookEventRecord,
+  WhatsAppMessageRecord,
 } from "./types.js";
 
 export class SqliteStore implements StorageAdapter {
@@ -240,6 +242,26 @@ export class SqliteStore implements StorageAdapter {
       );
 
       CREATE INDEX IF NOT EXISTS idx_sync_ml_questions_status ON sync_ml_questions(tenant_id, status);
+
+      CREATE TABLE IF NOT EXISTS whatsapp_messages (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        instance_name TEXT NOT NULL DEFAULT '',
+        direction TEXT NOT NULL,
+        remote_jid TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        event_type TEXT NOT NULL DEFAULT '',
+        order_number TEXT NOT NULL DEFAULT '',
+        message_text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'sent',
+        raw_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_created ON whatsapp_messages(tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages(tenant_id, phone, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_order ON whatsapp_messages(tenant_id, order_number, event_type);
 
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1201,6 +1223,138 @@ export class SqliteStore implements StorageAdapter {
       rawJson: String(r.raw_json),
       syncedAt: Number(r.synced_at),
     }));
+  }
+
+  // --- WhatsApp / Evolution API Message Log & Customer Phone Lookup ---
+
+  findContactByIdOrDocument(
+    tenantId: string,
+    params: { contactId?: number | null; documento?: string }
+  ): SyncedContact | null {
+    let row: Record<string, unknown> | undefined;
+    if (params.contactId != null) {
+      row = this.db
+        .prepare(`SELECT * FROM sync_contacts WHERE tenant_id = ? AND id = ? LIMIT 1`)
+        .get(tenantId, params.contactId) as Record<string, unknown> | undefined;
+    }
+    if (!row && params.documento) {
+      const cleanDoc = params.documento.replace(/\D/g, "");
+      if (cleanDoc) {
+        row = this.db
+          .prepare(
+            `SELECT * FROM sync_contacts WHERE tenant_id = ? AND REPLACE(REPLACE(REPLACE(numero_documento, '.', ''), '-', ''), '/', '') = ? LIMIT 1`
+          )
+          .get(tenantId, cleanDoc) as Record<string, unknown> | undefined;
+      }
+    }
+    if (!row) return null;
+    return {
+      tenantId: String(row.tenant_id),
+      id: Number(row.id),
+      nome: String(row.nome),
+      numeroDocumento: String(row.numero_documento),
+      email: String(row.email),
+      telefone: String(row.telefone),
+      situacao: String(row.situacao),
+      rawJson: String(row.raw_json),
+      syncedAt: Number(row.synced_at),
+    };
+  }
+
+  insertWhatsAppMessage(msg: WhatsAppMessageRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO whatsapp_messages (
+          tenant_id, id, instance_name, direction, remote_jid, phone,
+          event_type, order_number, message_text, status, raw_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          status = excluded.status,
+          raw_json = excluded.raw_json
+      `)
+      .run(
+        msg.tenantId,
+        msg.id,
+        msg.instanceName,
+        msg.direction,
+        msg.remoteJid,
+        msg.phone,
+        msg.eventType,
+        msg.orderNumber,
+        msg.messageText,
+        msg.status,
+        msg.rawJson,
+        msg.createdAt
+      );
+  }
+
+  listWhatsAppMessages(
+    tenantId: string,
+    filters: {
+      phone?: string;
+      orderNumber?: string;
+      direction?: "inbound" | "outbound";
+      limit?: number;
+    } = {}
+  ): WhatsAppMessageRecord[] {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.phone) {
+      clauses.push("phone LIKE ?");
+      params.push(`%${filters.phone.replace(/\D/g, "")}%`);
+    }
+    if (filters.orderNumber) {
+      clauses.push("order_number = ?");
+      params.push(filters.orderNumber.trim());
+    }
+    if (filters.direction) {
+      clauses.push("direction = ?");
+      params.push(filters.direction);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM whatsapp_messages
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: String(r.id),
+      instanceName: String(r.instance_name),
+      direction: String(r.direction) === "inbound" ? "inbound" : "outbound",
+      remoteJid: String(r.remote_jid),
+      phone: String(r.phone),
+      eventType: String(r.event_type),
+      orderNumber: String(r.order_number),
+      messageText: String(r.message_text),
+      status: String(r.status),
+      rawJson: String(r.raw_json),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  hasSentOrderNotification(
+    tenantId: string,
+    orderNumber: string,
+    eventType: string
+  ): boolean {
+    const row = this.db
+      .prepare(`
+        SELECT 1 AS found FROM whatsapp_messages
+        WHERE tenant_id = ? AND direction = 'outbound'
+          AND order_number = ? AND event_type = ? AND status = 'sent'
+        LIMIT 1
+      `)
+      .get(tenantId, orderNumber.trim(), eventType.trim()) as Record<string, unknown> | undefined;
+    return Boolean(row);
   }
 }
 

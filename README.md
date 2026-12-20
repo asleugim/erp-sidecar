@@ -1,6 +1,6 @@
 # ERP Sidecar
 
-**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
+**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
 
 > ### Aviso Legal e de Marca / Legal & Trademark Notice
 >
@@ -10,6 +10,7 @@
 > - A marca **[Olist ERP](https://erp.olist.com/)** (antigo Tiny ERP) é de propriedade da **Olist Serviços Digitais LTDA**, inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
 > - A marca **[Mercado Pago](https://www.mercadopago.com.br/)** é de propriedade da **Mercado Pago Instituição de Pagamento Ltda.**, inscrita no **CNPJ sob o nº 10.573.521/0001-91**.
 > - A marca **[Mercado Livre](https://www.mercadolivre.com.br/)** é operada no Brasil pela **Ebazar.com.br Ltda.**, inscrita no **CNPJ sob o nº 03.007.331/0001-41**.
+> - A integração opcional com a **[Evolution API](https://docs.evolutionfoundation.com.br/)** (Apache 2.0) ocorre exclusivamente via HTTP; **WhatsApp** é marca registrada da Meta Platforms, Inc.
 > - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
 >
 > O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
@@ -129,7 +130,7 @@ npm run homologate
 | Rota | Método | Descrição |
 | :--- | :--- | :--- |
 | `/_sidecar/ui` | `GET` | **Dashboard Web leve** (fila, cota diária, circuit breaker, BI, pós-venda, DLQ com replay e guia MCP) |
-| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 19 tools e 3 resources) |
+| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 23 tools e 3 resources) |
 | `/v3/*` ou `/Api/v3/*` | `ALL` | Proxy transparente com OAuth2 automático, fila `2.5 req/s`, retry `429/401` e cache de `GET` |
 | `/_sidecar/health` | `GET` | Status, modo (`sandbox`/`live`) e uptime |
 | `/_sidecar/metrics` | `GET` | Métricas JSON (ou Prometheus com `?format=prometheus`) |
@@ -151,6 +152,12 @@ npm run homologate
 | `/_sidecar/mercadolivre/questions` | `GET` | Perguntas pré-venda enriquecidas com estoque e preço reais do ERP |
 | `/_sidecar/mercadolivre/questions/:id/answer` | `POST` | Responde pergunta de comprador no ML (`POST /answers`) |
 | `/_sidecar/mercadolivre/missed-feeds` | `POST` | Recupera notificações perdidas via `GET /missed_feeds?app_id=...` |
+| `/_sidecar/webhooks/evolution` | `POST` | Receptor Evolution API v2 (`MESSAGES_UPSERT` com fix `@lid → remoteJidAlt`, dedup e auto-resposta pós-venda) |
+| `/_sidecar/evolution/notify-order` | `POST` | Dispara atualização de pedido (status, rastreio, NF-e) no WhatsApp com deduplicação e delay anti-ban |
+| `/_sidecar/evolution/send-pix` | `POST` | Gera PIX Mercado Pago idempotente e envia o código Copia e Cola no WhatsApp do cliente |
+| `/_sidecar/evolution/send-text` / `send-media` | `POST` | Envia texto ou mídia/DANFE via Evolution API v2 (`apikey`, normalização DDI `55`, fila anti-ban) |
+| `/_sidecar/evolution/check-numbers` | `POST` | Valida números registrados no WhatsApp (`POST /chat/whatsappNumbers/{instance}`) |
+| `/_sidecar/evolution/webhook/configure` | `POST` | Provisiona webhook na instância Evolution API (`POST /webhook/set/{instance}`) com header secreto |
 | `/_sidecar/rtc/status` | `GET` | Status da ponte opcional com as calculadoras da Receita Federal (RTC) |
 | `/_sidecar/rtc/audit-catalog` | `GET` | Auditoria fiscal de NCM do catálogo espelhado (0 chamadas na API do ERP) |
 | `/_sidecar/rtc/simulate` | `POST` | Simulação CBS/IBS/IS (Regime Regular ou Simples Nacional) por pedido ou itens |
@@ -256,6 +263,17 @@ Conecte sua conta de vendedor do **Mercado Livre** (ou teste imediatamente em mo
 
 ---
 
+## WhatsApp Transacional & Bot Pós-Venda (Evolution API v2)
+
+Conecte sua instância da **[Evolution API](https://docs.evolutionfoundation.com.br/en/evolution-api)** (ou teste imediatamente em modo `sandbox` sem instância) configurando `EVOLUTION_API_URL`, `EVOLUTION_API_KEY` e `EVOLUTION_INSTANCE`:
+
+- **Resolução nativa de `@lid` → `remoteJidAlt`:** compatível com a migração LID do WhatsApp/Baileys na Evolution API v2, além de bloquear loops `fromMe`, mensagens de grupos (`@g.us`) e duplicatas por `data.key.id`.
+- **Autoatendimento Pós-Venda com 0 chamadas no ERP:** quando `EVOLUTION_AUTO_REPLY_ASSIST=true`, mensagens recebidas como `"pedido 10042"`, CPF/CNPJ ou `"estoque cafeteira"` são respondidas automaticamente direto do espelho SQL local (Bling ou Olist).
+- **Alertas Proativos Deduplicados & PIX no WhatsApp:** `POST /_sidecar/evolution/notify-order` busca o telefone do cliente em `sync_contacts`, normaliza para DDI `55`, evita spam duplicado por `(orderNumber, eventType)` e aplica fila serializada com delay anti-ban (`EVOLUTION_MIN_DELAY_MS`); `POST /_sidecar/evolution/send-pix` combina Mercado Pago + Evolution API em uma única chamada.
+- **Dashboard `/_sidecar/ui` + MCP:** nova aba *WhatsApp (Evolution)* e 4 novas tools MCP (`erp_whatsapp_status`, `erp_whatsapp_send_text`, `erp_whatsapp_notify_order`, `erp_whatsapp_send_pix`).
+
+---
+
 ## Reforma Tributária (RTC — Receita Federal, Opcional)
 
 Conecte o `erp-sidecar` via HTTP (sem exigir Java 25 no processo principal) às calculadoras oficiais open source (MIT) da **[Receita Federal](https://github.com/ReceitaFederal)** usando [docker-compose.rtc.yml](./docker-compose.rtc.yml) ou configurando no `.env`:
@@ -274,7 +292,7 @@ RTC_DANFSE_URL=http://localhost:8083
 
 ## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor & Antigravity)
 
-O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **19 ferramentas** seguras contra rate limit (BI/ERP, Pós-Venda, Proxy `GET`, Reforma Tributária RTC, Mercado Pago PIX/Conciliação e Mercado Livre Stock Drift/Perguntas) e 3 resources.
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **23 ferramentas** seguras contra rate limit (BI/ERP, Pós-Venda, Proxy `GET`, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas e WhatsApp/Evolution API) e 3 resources.
 
 Configuração via `stdio`:
 ```json
@@ -292,7 +310,9 @@ Configuração via `stdio`:
 
 ## Integrações Prontas (`integrations/`)
 
-- **n8n + WhatsApp (Evolution API):** [integrations/n8n/bling-sidecar-order-tracking.workflow.json](./integrations/n8n/bling-sidecar-order-tracking.workflow.json)
+- **n8n + WhatsApp (Evolution API):**
+  - Consulta reativa de pedidos: [integrations/n8n/bling-sidecar-order-tracking.workflow.json](./integrations/n8n/bling-sidecar-order-tracking.workflow.json)
+  - Alertas proativos de atualização de pedido: [integrations/n8n/evolution-proactive-order-alerts.workflow.json](./integrations/n8n/evolution-proactive-order-alerts.workflow.json)
 - **PostgreSQL / Supabase / Power BI / Metabase:** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql)
 - **Agentes de IA / MCP Tool Schemas:** [integrations/mcp/tool-definitions.json](./integrations/mcp/tool-definitions.json)
 

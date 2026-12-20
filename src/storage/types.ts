@@ -144,6 +144,21 @@ export interface SyncedMlQuestion {
   syncedAt: number;
 }
 
+export interface WhatsAppMessageRecord {
+  tenantId: string;
+  id: string;
+  instanceName: string;
+  direction: "inbound" | "outbound";
+  remoteJid: string;
+  phone: string;
+  eventType: string;
+  orderNumber: string;
+  messageText: string;
+  status: string;
+  rawJson: string;
+  createdAt: number;
+}
+
 export interface SyncRunRecord {
   id: number;
   tenantId: string;
@@ -278,4 +293,25 @@ export interface StorageAdapter {
     tenantId: string,
     filters?: { status?: string; limit?: number }
   ): MaybePromise<SyncedMlQuestion[]>;
+
+  // WhatsApp / Evolution API Message Log & Customer Phone Lookup
+  findContactByIdOrDocument(
+    tenantId: string,
+    params: { contactId?: number | null; documento?: string }
+  ): MaybePromise<SyncedContact | null>;
+  insertWhatsAppMessage(msg: WhatsAppMessageRecord): MaybePromise<void>;
+  listWhatsAppMessages(
+    tenantId: string,
+    filters?: {
+      phone?: string;
+      orderNumber?: string;
+      direction?: "inbound" | "outbound";
+      limit?: number;
+    }
+  ): MaybePromise<WhatsAppMessageRecord[]>;
+  hasSentOrderNotification(
+    tenantId: string,
+    orderNumber: string,
+    eventType: string
+  ): MaybePromise<boolean>;
 }

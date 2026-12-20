@@ -6,12 +6,15 @@ import {
   createSidecarApp,
   decryptSecret,
   encryptSecret,
+  extractEvolutionMessageText,
   generatePkcePair,
   getProviderPreset,
   listProviderPresets,
   loadConfig,
+  normalizeBrazilPhone,
   PostgresStore,
   registerProviderPreset,
+  resolveEvolutionRemoteJid,
   signBlingWebhook,
   signMercadoPagoWebhook,
   splitDateRangeIntoYearlyChunks,
@@ -386,7 +389,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(19);
+    expect(infoJson.toolsCount).toBe(23);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -1596,5 +1599,276 @@ describe("Mercado Livre Marketplace (OAuth2+PKCE, <500ms Webhooks, Stock Drift &
     });
     expect(ansRes.status).toBe(200);
     expect(answerCalls).toBe(3);
+  });
+});
+
+describe("Evolution API v2 (WhatsApp Transactional, LID-Safe Webhooks & Pós-Venda Bot)", () => {
+  it("normalizes Brazilian phones, resolves @lid -> remoteJidAlt, detects groups/broadcasts, and extracts message text", () => {
+    expect(normalizeBrazilPhone("(11) 99999-0001")).toBe("5511999990001");
+    expect(normalizeBrazilPhone("5511999990001@s.whatsapp.net")).toBe("5511999990001");
+
+    const lidResolved = resolveEvolutionRemoteJid({
+      remoteJid: "4252168646732@lid",
+      remoteJidAlt: "5511999990001@s.whatsapp.net",
+    });
+    expect(lidResolved.resolvedFromLid).toBe(true);
+    expect(lidResolved.phone).toBe("5511999990001");
+    expect(lidResolved.jid).toBe("5511999990001@s.whatsapp.net");
+    expect(lidResolved.isGroup).toBe(false);
+
+    const groupJid = resolveEvolutionRemoteJid({ remoteJid: "120363043@g.us" });
+    expect(groupJid.isGroup).toBe(true);
+
+    expect(extractEvolutionMessageText({ conversation: "  pedido 10042  " })).toBe("pedido 10042");
+    expect(
+      extractEvolutionMessageText({ extendedTextMessage: { text: "rastreio #50021" } })
+    ).toBe("rastreio #50021");
+    expect(
+      extractEvolutionMessageText({ imageMessage: { caption: "estoque cafeteira" } })
+    ).toBe("estoque cafeteira");
+  });
+
+  it("sends deduplicated ERP order alerts, delivers Mercado Pago PIX via WhatsApp, and auto-replies to @lid customer webhooks (0 ERP API calls)", async () => {
+    const rt = createTestRuntime({
+      evolutionWebhookToken: "evo-secret-123",
+      evolutionAutoReplyAssist: true,
+      evolutionMinDelayMs: 0,
+    });
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+
+    // 1. Proactive order notification auto-resolves Maria Silva's phone (5511999990001) from sync_contacts
+    const n1 = await rt.app.request("/_sidecar/evolution/notify-order", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderNumber: "10042", eventType: "order.shipped" }),
+    });
+    expect(n1.status).toBe(200);
+    const n1Json = (await n1.json()) as {
+      skippedDuplicate: boolean;
+      phone: string;
+      message: { messageText: string };
+    };
+    expect(n1Json.skippedDuplicate).toBe(false);
+    expect(n1Json.phone).toBe("5511999990001");
+    expect(n1Json.message.messageText).toContain("BR123456789BR");
+    expect(n1Json.message.messageText).toContain("000842");
+
+    // Second call with same (orderNumber, eventType) is skipped to prevent WhatsApp spam!
+    const n2 = await rt.app.request("/_sidecar/evolution/notify-order", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ orderNumber: "10042", eventType: "order.shipped" }),
+    });
+    const n2Json = (await n2.json()) as { skippedDuplicate: boolean };
+    expect(n2Json.skippedDuplicate).toBe(true);
+
+    // 2. Generate Mercado Pago PIX and send Copia e Cola via MCP tool `erp_whatsapp_send_pix`
+    const mcpPix = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 51,
+        method: "tools/call",
+        params: {
+          name: "erp_whatsapp_send_pix",
+          arguments: {
+            orderNumber: "10042",
+            transactionAmount: 839.4,
+            payerEmail: "maria.silva@example.com",
+          },
+        },
+      }),
+    });
+    const mcpPixJson = (await mcpPix.json()) as { result: { content: Array<{ text: string }> } };
+    expect(mcpPixJson.result.content[0]?.text).toContain("br.gov.bcb.pix");
+    expect(mcpPixJson.result.content[0]?.text).toContain("5511999990001");
+
+    // 3. Inbound webhook rejects missing token (401)
+    const badWh = await rt.app.request("/_sidecar/webhooks/evolution", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: rt.evolution.createSandboxInboundWebhook({ text: "pedido 10042" }),
+    });
+    expect(badWh.status).toBe(401);
+
+    // 4. Inbound webhook with @lid + remoteJidAlt auto-replies order tracking from local SQL mirror!
+    const lidPayload = rt.evolution.createSandboxInboundWebhook({
+      phone: "11999990001",
+      text: "Oi, qual o rastreio do pedido 10042?",
+      useLid: true,
+      messageId: "MSG-LID-001",
+    });
+
+    const okWh = await rt.app.request("/_sidecar/webhooks/evolution", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-evolution-webhook-token": "evo-secret-123",
+      },
+      body: lidPayload,
+    });
+    expect(okWh.status).toBe(200);
+    const okWhJson = (await okWh.json()) as {
+      resolvedFromLid: boolean;
+      phone: string;
+      autoReplied: boolean;
+      replyText: string;
+    };
+    expect(okWhJson.resolvedFromLid).toBe(true);
+    expect(okWhJson.phone).toBe("5511999990001");
+    expect(okWhJson.autoReplied).toBe(true);
+    expect(okWhJson.replyText).toContain("BR123456789BR");
+
+    // Duplicate messageId deduplicated (no double reply!)
+    const dupWh = await rt.app.request("/_sidecar/webhooks/evolution", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-evolution-webhook-token": "evo-secret-123",
+      },
+      body: lidPayload,
+    });
+    const dupJson = (await dupWh.json()) as { deduplicated: boolean; autoReplied: boolean };
+    expect(dupJson.deduplicated).toBe(true);
+    expect(dupJson.autoReplied).toBe(false);
+
+    // Group message & fromMe are safely ignored
+    const groupWh = await rt.app.request("/_sidecar/webhooks/evolution/messages-upsert", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer evo-secret-123",
+      },
+      body: JSON.stringify({
+        event: "MESSAGES_UPSERT",
+        instance: "erp-sidecar",
+        data: {
+          key: { remoteJid: "120363999@g.us", fromMe: false, id: "GRP-1" },
+          message: { conversation: "pedido 10042" },
+        },
+      }),
+    });
+    const groupJson = (await groupWh.json()) as { ignoredReason: string; autoReplied: boolean };
+    expect(groupJson.ignoredReason).toBe("group_message");
+    expect(groupJson.autoReplied).toBe(false);
+
+    // Stock auto-reply intent ("estoque cafeteira")
+    const stockWh = await rt.app.request("/_sidecar/webhooks/evolution", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-evolution-webhook-token": "evo-secret-123",
+      },
+      body: rt.evolution.createSandboxInboundWebhook({
+        text: "estoque cafeteira",
+        messageId: "MSG-STOCK-1",
+      }),
+    });
+    const stockJson = (await stockWh.json()) as { autoReplied: boolean; replyText: string };
+    expect(stockJson.autoReplied).toBe(true);
+    expect(stockJson.replyText).toContain("Cafeteira Espresso");
+    expect(stockJson.replyText).toContain("14 un.");
+
+    // Message log persisted cleanly
+    const logRes = await rt.app.request("/_sidecar/evolution/messages");
+    const logJson = (await logRes.json()) as { count: number };
+    expect(logJson.count).toBeGreaterThanOrEqual(6);
+  });
+
+  it("calls live Evolution API v2 endpoints with apikey header, webhook/set custom headers, and HTTP 429 Retry-After retry", async () => {
+    const calls: Array<{ url: string; apikey: string; body: string }> = [];
+    let sendAttempts = 0;
+
+    const rt = createTestRuntime(
+      {
+        evolutionBaseUrl: "http://evolution.local:8085",
+        evolutionApiKey: "evo-global-key",
+        evolutionInstance: "loja-principal",
+        evolutionWebhookToken: "wh-tok-99",
+        evolutionMinDelayMs: 0,
+      },
+      {
+        evolutionFetcher: async (url, init) => {
+          calls.push({
+            url,
+            apikey: init?.headers?.apikey ?? "",
+            body: init?.body ?? "",
+          });
+          if (url.includes("/message/sendText/")) {
+            sendAttempts += 1;
+            if (sendAttempts === 1) {
+              return {
+                ok: false,
+                status: 429,
+                headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "0" : null) },
+                text: async () => "Rate Limited",
+              };
+            }
+            return {
+              ok: true,
+              status: 201,
+              headers: { get: () => null },
+              text: async () => JSON.stringify({ key: { id: "EVO-LIVE-MSG-1" }, status: "PENDING" }),
+            };
+          }
+          if (url.includes("/webhook/set/")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              text: async () => JSON.stringify({ enabled: true }),
+            };
+          }
+          if (url.includes("/chat/whatsappNumbers/")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              text: async () =>
+                JSON.stringify([{ exists: true, jid: "5511999990001@s.whatsapp.net", number: "5511999990001" }]),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            text: async () => JSON.stringify({ instance: { state: "open" } }),
+          };
+        },
+      }
+    );
+    await rt.init();
+
+    // 1. Configure webhook via POST /webhook/set/loja-principal with custom token header
+    const whCfg = await rt.app.request("/_sidecar/evolution/webhook/configure", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ webhookUrl: "https://sidecar.example.com/_sidecar/webhooks/evolution" }),
+    });
+    expect(whCfg.status).toBe(200);
+    expect(calls[0]?.apikey).toBe("evo-global-key");
+    expect(calls[0]?.body).toContain("x-evolution-webhook-token");
+    expect(calls[0]?.body).toContain("wh-tok-99");
+
+    // 2. Check numbers via POST /chat/whatsappNumbers/loja-principal
+    const chk = await rt.app.request("/_sidecar/evolution/check-numbers", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ numbers: ["(11) 99999-0001"] }),
+    });
+    expect(chk.status).toBe(200);
+
+    // 3. Send text retries 429 and sends Evolution v2 flat DTO { number, text, delay }
+    const sendRes = await rt.app.request("/_sidecar/evolution/send-text", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ number: "11999990001", text: "Teste Live Evolution v2" }),
+    });
+    expect(sendRes.status).toBe(201);
+    expect(sendAttempts).toBe(2);
+    const sendJson = (await sendRes.json()) as { messageId: string };
+    expect(sendJson.messageId).toBe("EVO-LIVE-MSG-1");
   });
 });

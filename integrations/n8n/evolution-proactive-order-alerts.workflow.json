@@ -1,0 +1,72 @@
+{
+  "name": "ERP Sidecar — Alertas Proativos de Pedido via WhatsApp (Evolution API v2)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "erp-sidecar-order-alert",
+        "responseMode": "onReceived"
+      },
+      "id": "fanout-trigger",
+      "name": "Webhook Fan-Out do ERP Sidecar (Bling/Olist)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ String($json.body.event || '') }}",
+              "operation": "contains",
+              "value2": "order"
+            }
+          ]
+        }
+      },
+      "id": "filter-order-events",
+      "name": "Filtrar Eventos de Pedido",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.ERP_SIDECAR_URL || 'http://erp-sidecar:8080') + '/_sidecar/evolution/notify-order' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Sidecar-Key",
+              "value": "={{ $env.SIDECAR_ADMIN_KEY || '' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ orderNumber: String($json.body.data?.numero || $json.body.data?.numeroPedido || $json.body.data?.id || ''), eventType: String($json.body.event || 'order.updated') }) }}"
+      },
+      "id": "notify-whatsapp",
+      "name": "Disparar WhatsApp Deduplicado (Evolution API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 260]
+    }
+  ],
+  "connections": {
+    "Webhook Fan-Out do ERP Sidecar (Bling/Olist)": {
+      "main": [[{ "node": "Filtrar Eventos de Pedido", "type": "main", "index": 0 }]]
+    },
+    "Filtrar Eventos de Pedido": {
+      "main": [[{ "node": "Disparar WhatsApp Deduplicado (Evolution API)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "notice": "Unofficial community template by ERP Sidecar (MIT). Bling: LWSA S/A (CNPJ 02.351.877/0011-24). Olist/Tiny: Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Optional HTTP integration with Evolution API (Apache 2.0)."
+  }
+}

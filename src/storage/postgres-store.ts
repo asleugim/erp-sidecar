@@ -16,6 +16,7 @@ import type {
   TokenStatusSummary,
   WebhookDlqRecord,
   WebhookEventRecord,
+  WhatsAppMessageRecord,
 } from "./types.js";
 
 const { Pool } = pg;
@@ -245,6 +246,24 @@ export class PostgresStore implements StorageAdapter {
         PRIMARY KEY (tenant_id, id)
       )`,
       `CREATE INDEX IF NOT EXISTS idx_sync_ml_questions_unanswered ON sync_ml_questions (tenant_id, date_created DESC) WHERE status = 'UNANSWERED'`,
+      `CREATE TABLE IF NOT EXISTS whatsapp_messages (
+        tenant_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        instance_name TEXT NOT NULL DEFAULT '',
+        direction TEXT NOT NULL,
+        remote_jid TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        event_type TEXT NOT NULL DEFAULT '',
+        order_number TEXT NOT NULL DEFAULT '',
+        message_text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'sent',
+        raw_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_created ON whatsapp_messages (tenant_id, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages (tenant_id, phone, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_order ON whatsapp_messages (tenant_id, order_number, event_type)`,
       `CREATE TABLE IF NOT EXISTS sync_runs (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -1241,6 +1260,140 @@ export class PostgresStore implements StorageAdapter {
       rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
       syncedAt: toEpochMs(r.synced_at),
     }));
+  }
+
+  // --- WhatsApp / Evolution API Message Log & Customer Phone Lookup ---
+
+  async findContactByIdOrDocument(
+    tenantId: string,
+    params: { contactId?: number | null; documento?: string }
+  ): Promise<SyncedContact | null> {
+    let row: Record<string, unknown> | undefined;
+    if (params.contactId != null) {
+      const res = await this.pool.query(
+        `SELECT *, raw_json::TEXT AS raw_json_text FROM sync_contacts WHERE tenant_id = $1 AND id = $2 LIMIT 1`,
+        [tenantId, params.contactId]
+      );
+      row = res.rows[0];
+    }
+    if (!row && params.documento) {
+      const cleanDoc = params.documento.replace(/\D/g, "");
+      if (cleanDoc) {
+        const res = await this.pool.query(
+          `SELECT *, raw_json::TEXT AS raw_json_text FROM sync_contacts
+           WHERE tenant_id = $1 AND regexp_replace(numero_documento, '[^0-9]', '', 'g') = $2
+           LIMIT 1`,
+          [tenantId, cleanDoc]
+        );
+        row = res.rows[0];
+      }
+    }
+    if (!row) return null;
+    return {
+      tenantId: String(row.tenant_id),
+      id: Number(row.id),
+      nome: String(row.nome),
+      numeroDocumento: String(row.numero_documento),
+      email: String(row.email),
+      telefone: String(row.telefone),
+      situacao: String(row.situacao),
+      rawJson: String(row.raw_json_text ?? row.raw_json ?? "{}"),
+      syncedAt: toEpochMs(row.synced_at),
+    };
+  }
+
+  async insertWhatsAppMessage(msg: WhatsAppMessageRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO whatsapp_messages (
+         tenant_id, id, instance_name, direction, remote_jid, phone,
+         event_type, order_number, message_text, status, raw_json, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::JSONB,$12)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         status = EXCLUDED.status,
+         raw_json = EXCLUDED.raw_json`,
+      [
+        msg.tenantId,
+        msg.id,
+        msg.instanceName,
+        msg.direction,
+        msg.remoteJid,
+        msg.phone,
+        msg.eventType,
+        msg.orderNumber,
+        msg.messageText,
+        msg.status,
+        msg.rawJson,
+        new Date(msg.createdAt).toISOString(),
+      ]
+    );
+  }
+
+  async listWhatsAppMessages(
+    tenantId: string,
+    filters: {
+      phone?: string;
+      orderNumber?: string;
+      direction?: "inbound" | "outbound";
+      limit?: number;
+    } = {}
+  ): Promise<WhatsAppMessageRecord[]> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.phone) {
+      params.push(`%${filters.phone.replace(/\D/g, "")}%`);
+      clauses.push(`phone LIKE $${params.length}`);
+    }
+    if (filters.orderNumber) {
+      params.push(filters.orderNumber.trim());
+      clauses.push(`order_number = $${params.length}`);
+    }
+    if (filters.direction) {
+      params.push(filters.direction);
+      clauses.push(`direction = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM whatsapp_messages
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: String(r.id),
+      instanceName: String(r.instance_name),
+      direction: String(r.direction) === "inbound" ? "inbound" : "outbound",
+      remoteJid: String(r.remote_jid),
+      phone: String(r.phone),
+      eventType: String(r.event_type),
+      orderNumber: String(r.order_number),
+      messageText: String(r.message_text),
+      status: String(r.status),
+      rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+      createdAt: toEpochMs(r.created_at),
+    }));
+  }
+
+  async hasSentOrderNotification(
+    tenantId: string,
+    orderNumber: string,
+    eventType: string
+  ): Promise<boolean> {
+    const res = await this.pool.query(
+      `SELECT 1 FROM whatsapp_messages
+       WHERE tenant_id = $1 AND direction = 'outbound'
+         AND order_number = $2 AND event_type = $3 AND status = 'sent'
+       LIMIT 1`,
+      [tenantId, orderNumber.trim(), eventType.trim()]
+    );
+    return res.rows.length > 0;
   }
 }
 
