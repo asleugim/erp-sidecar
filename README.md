@@ -14,24 +14,28 @@
 **Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3, Olist ERP v3 (antigo Tiny ERP) e Conta Azul API v2, em um único projeto open source (MIT).**
 
 <p align="center">
-  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Dashboard /_sidecar/ui rodando via npx -y erp-sidecar start --mode sandbox: Visão Geral BI, Stock Drift Mercado Livre, WhatsApp Bot @lid (Evolution API) e Simulação IBS/CBS (Reforma Tributária)" width="100%" />
+  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Console /_sidecar/ui rodando via npx -y erp-sidecar start --mode sandbox: Visão Geral BI + Inspetor de Proxy ao Vivo, Paleta Ctrl+K, Conta Azul v2 Financeiro, Mercado Livre Stock Drift, WhatsApp Bot @lid (Evolution API), Reforma Tributária IBS/CBS e 26 ferramentas MCP" width="100%" />
 </p>
 
 <p align="center">
-  <sub>Demo real rodando com <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (BI & Estoque Baixo → Stock Drift Mercado Livre → Bot WhatsApp <code>@lid</code> Evolution API → Auditoria NCM & Simulação IBS/CBS).</sub>
+  <sub>Demo real rodando com <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Visão Geral BI & Inspetor de Proxy → Paleta <code>Ctrl+K</code> → Conta Azul API v2 Financeiro & NFS-e → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Evolution API → Reforma Tributária IBS/CBS → Servidor MCP 26 tools).</sub>
 </p>
 
 <details>
-  <summary>Ver capturas em alta resolução (4 abas do Dashboard)</summary>
+  <summary>Ver capturas em alta resolução (6 telas do Console)</summary>
   <br />
-  <p><strong>1. Visão Geral — Cota, Fila, Cache GET, BI Local & Estoque Baixo</strong></p>
-  <img src="./docs/assets/01-overview.png" alt="Visão Geral BI e Estoque Baixo" width="100%" />
-  <p><strong>2. Mercado Livre — Detecção de Stock & Price Drift (<code>OVERSELL_RISK</code>) + Perguntas Pré-Venda</strong></p>
+  <p><strong>1. Visão Geral &amp; BI — Telemetria, Faturamento Diário SVG, Pedidos Sincronizados &amp; Inspetor de Proxy ao Vivo</strong></p>
+  <img src="./docs/assets/01-overview.png" alt="Visão Geral BI, Estoque Baixo, Pedidos Sincronizados e Inspetor de Proxy ao Vivo" width="100%" />
+  <p><strong>2. Conta Azul API v2 — Contas Bancárias (<code>conciliacoes_pendentes</code>), Lançamento Síncrono (<code>201</code>) &amp; NFS-e (≤15d)</strong></p>
+  <img src="./docs/assets/05-conta-azul.png" alt="Conta Azul API v2 Financeiro, Conciliações Pendentes e NFS-e" width="100%" />
+  <p><strong>3. Mercado Livre — Detecção de Stock &amp; Price Drift (<code>OVERSELL_RISK</code>) + Perguntas Pré-Venda</strong></p>
   <img src="./docs/assets/02-mercado-livre.png" alt="Mercado Livre Stock Drift e Perguntas Pré-Venda" width="100%" />
-  <p><strong>3. WhatsApp (Evolution API v2) — Bot Pós-Venda com Resolução <code>@lid</code> → <code>remoteJidAlt</code></strong></p>
+  <p><strong>4. WhatsApp (Evolution API v2) — Bot Pós-Venda com Resolução <code>@lid</code> → <code>remoteJidAlt</code></strong></p>
   <img src="./docs/assets/03-evolution-whatsapp.png" alt="WhatsApp Evolution API Bot @lid e Histórico" width="100%" />
-  <p><strong>4. Reforma Tributária (RTC — LC 214/2025) — Auditoria Fiscal NCM & Simulador IBS/CBS</strong></p>
+  <p><strong>5. Reforma Tributária (RTC — LC 214/2025) — Auditoria Fiscal NCM &amp; Simulador IBS/CBS</strong></p>
   <img src="./docs/assets/04-reforma-tributaria.png" alt="Reforma Tributária Auditoria NCM e Simulador IBS/CBS" width="100%" />
+  <p><strong>6. Servidor MCP Nativo — Catálogo Pesquisável de 26 Ferramentas (<code>stdio</code> + <code>Streamable HTTP</code>)</strong></p>
+  <img src="./docs/assets/06-mcp-tools.png" alt="Servidor MCP Nativo com 26 ferramentas pesquisáveis" width="100%" />
 </details>
 
 > ### Aviso Legal e de Marca / Legal & Trademark Notice

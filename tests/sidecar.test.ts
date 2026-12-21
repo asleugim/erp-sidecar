@@ -367,7 +367,11 @@ describe("Automated Bling v3 Homologation, Admin Auth & Dashboard UI", () => {
     expect(html).toContain("ERP Sidecar");
     expect(html).toContain("LWSA S/A");
     expect(html).toContain("02.351.877/0011-24");
+    expect(html).toContain("Conta Azul Software Ltda.");
     expect(html).toContain("Dead-Letter Queue");
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    expect(() => new Function(scriptMatch![1]!)).not.toThrow();
 
     const unauthorized = await rt.app.request("/_sidecar/metrics");
     expect(unauthorized.status).toBe(401);

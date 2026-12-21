@@ -16,24 +16,28 @@
 Built to eliminate the production infrastructure pain points shared by thousands of Brazilian SMEs and developers integrating **Bling ERP v3**, **Olist ERP v3 (formerly Tiny ERP)**, and **Conta Azul API v2** across multiple concurrent apps (e-commerce storefronts, n8n workflows, BI dashboards, WhatsApp bots, and AI agents).
 
 <p align="center">
-  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Live /_sidecar/ui Dashboard running via npx -y erp-sidecar start --mode sandbox: Local BI, Mercado Livre Stock Drift, WhatsApp @lid Bot (Evolution API), and Brazilian Tax Reform IBS/CBS Simulator" width="100%" />
+  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Live /_sidecar/ui Console running via npx -y erp-sidecar start --mode sandbox: Local BI & Live Proxy Inspector, Ctrl+K Command Palette, Conta Azul API v2 Finance, Mercado Livre Stock Drift, WhatsApp @lid Bot (Evolution API), Brazilian Tax Reform IBS/CBS Simulator, and 26 MCP Tools" width="100%" />
 </p>
 
 <p align="center">
-  <sub>Real sandbox walkthrough via <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Local BI & Low Stock → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Auto-Reply Bot → NCM Audit & IBS/CBS Tax Reform Simulator).</sub>
+  <sub>Real sandbox walkthrough via <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Local BI &amp; Live Proxy Inspector → <code>Ctrl+K</code> Command Palette → Conta Azul API v2 Finance &amp; NFS-e → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Auto-Reply Bot → NCM Audit &amp; IBS/CBS Tax Reform → 26 Native MCP Tools).</sub>
 </p>
 
 <details>
-  <summary>View full-resolution screenshots (4 Dashboard tabs)</summary>
+  <summary>View full-resolution screenshots (6 Console views)</summary>
   <br />
-  <p><strong>1. Overview — Quota, FIFO Queue, GET Cache, Local BI & Low Stock Alerts</strong></p>
-  <img src="./docs/assets/01-overview.png" alt="Local BI and Low Stock Overview" width="100%" />
-  <p><strong>2. Mercado Livre — Stock & Price Drift Guard (<code>OVERSELL_RISK</code>) + Pre-Sale Q&amp;A</strong></p>
+  <p><strong>1. Overview &amp; BI — Telemetry, SVG Daily Revenue, Synced Orders &amp; Live Proxy Inspector</strong></p>
+  <img src="./docs/assets/01-overview.png" alt="Local BI, Low Stock, Synced Orders and Live Proxy Inspector" width="100%" />
+  <p><strong>2. Conta Azul API v2 — Bank Accounts (<code>conciliacoes_pendentes</code>), Sync Entries (<code>201</code>) &amp; NFS-e (≤15d)</strong></p>
+  <img src="./docs/assets/05-conta-azul.png" alt="Conta Azul API v2 Financial Summary and Auto-Chunked NFS-e" width="100%" />
+  <p><strong>3. Mercado Livre — Stock &amp; Price Drift Guard (<code>OVERSELL_RISK</code>) + Pre-Sale Q&amp;A</strong></p>
   <img src="./docs/assets/02-mercado-livre.png" alt="Mercado Livre Stock Drift and Pre-Sale Q&A" width="100%" />
-  <p><strong>3. WhatsApp (Evolution API v2) — Zero-Quota Post-Sale Bot with <code>@lid</code> → <code>remoteJidAlt</code> Resolution</strong></p>
+  <p><strong>4. WhatsApp (Evolution API v2) — Zero-Quota Post-Sale Bot with <code>@lid</code> → <code>remoteJidAlt</code> Resolution</strong></p>
   <img src="./docs/assets/03-evolution-whatsapp.png" alt="WhatsApp Evolution API @lid Bot and Message Log" width="100%" />
-  <p><strong>4. Brazilian Tax Reform (RTC — LC 214/2025) — NCM Catalog Audit &amp; IBS/CBS Simulator</strong></p>
+  <p><strong>5. Brazilian Tax Reform (RTC — LC 214/2025) — NCM Catalog Audit &amp; IBS/CBS Simulator</strong></p>
   <img src="./docs/assets/04-reforma-tributaria.png" alt="Tax Reform NCM Audit and IBS/CBS Simulator" width="100%" />
+  <p><strong>6. Native MCP Server — Searchable 26-Tool Explorer (<code>stdio</code> + <code>Streamable HTTP</code>)</strong></p>
+  <img src="./docs/assets/06-mcp-tools.png" alt="Native MCP Server 26-Tool Explorer" width="100%" />
 </details>
 
 > ### Legal & Trademark Notice

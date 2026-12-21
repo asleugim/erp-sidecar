@@ -8,70 +8,102 @@ export interface DashboardUiOptions {
 }
 
 /**
- * Renders a zero-dependency, self-contained developer observability, BI & RTC console
+ * Renders a zero-dependency, self-contained developer observability, BI, Finance & RTC console
  * served at GET /_sidecar/ui. Works offline/in Docker with no external CDN calls.
  */
 export function renderDashboardHtml(options: DashboardUiOptions): string {
   const providerLabel = options.provider;
   const modeLabel = options.mode;
   const driverLabel = options.storageDriver === "postgres" ? "postgresql" : "sqlite";
+  const isContaAzul = options.provider === "conta-azul-v2";
+  const isBling = options.provider === "bling-v3";
+  const defaultProxyPath = isContaAzul
+    ? "/v1/pessoas?pagina=1&tamanho_pagina=10"
+    : options.provider === "olist-v3"
+      ? "/v3/produtos?limit=10&offset=0"
+      : "/v3/produtos?pagina=1&limite=10";
+  const defaultOrderSample = isContaAzul
+    ? "2046"
+    : options.provider === "olist-v3"
+      ? "50021"
+      : "10042";
+  const defaultStockSample = isContaAzul
+    ? "CA-ERP-001"
+    : options.provider === "olist-v3"
+      ? "OLIST-CAF-01"
+      : "cafeteira";
 
   return `<!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ERP Sidecar — Observabilidade, BI, DLQ &amp; MCP</title>
+  <title>ERP Sidecar — Console Operacional, BI, Webhooks &amp; MCP</title>
   <style>
     :root {
       --bg: #09090b;
-      --rail: #0d0d10;
-      --surface: #111114;
-      --surface-subtle: #16161a;
-      --surface-hover: #1c1c21;
-      --border: #222228;
-      --border-strong: #32323c;
-      --text: #f4f4f5;
-      --text-secondary: #a1a1aa;
-      --text-muted: #71717a;
-      --btn-primary-bg: #f4f4f5;
+      --rail: #0c0c0f;
+      --surface: #111115;
+      --surface-subtle: #15151a;
+      --surface-hover: #1b1b22;
+      --surface-active: #1f1f27;
+      --border: #23232b;
+      --border-strong: #343440;
+      --text: #f4f4f6;
+      --text-secondary: #a1a1ad;
+      --text-muted: #71717d;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.13);
+      --accent-border: rgba(59, 130, 246, 0.35);
+      --btn-primary-bg: #f4f4f6;
       --btn-primary-fg: #09090b;
-      --btn-primary-hover: #e4e4e7;
+      --btn-primary-hover: #e2e2e8;
       --ok: #22c55e;
       --ok-soft: rgba(34, 197, 94, 0.1);
+      --ok-border: rgba(34, 197, 94, 0.28);
       --warn: #eab308;
       --warn-soft: rgba(234, 179, 8, 0.1);
+      --warn-border: rgba(234, 179, 8, 0.3);
       --danger: #ef4444;
       --danger-soft: rgba(239, 68, 68, 0.1);
-      --info: #a1a1aa;
-      --code-bg: #0a0a0c;
+      --danger-border: rgba(239, 68, 68, 0.3);
+      --code-bg: #0b0b0e;
+      --shadow-overlay: 0 24px 64px rgba(0, 0, 0, 0.65);
       --radius: 6px;
+      --radius-lg: 8px;
       --mono: ui-monospace, "JetBrains Mono", "Cascadia Code", SFMono-Regular, Menlo, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     }
 
     html[data-theme="light"] {
-      --bg: #fafafa;
-      --rail: #f4f4f5;
+      --bg: #f6f7f9;
+      --rail: #ffffff;
       --surface: #ffffff;
-      --surface-subtle: #f8f8fa;
-      --surface-hover: #f1f1f4;
-      --border: #e4e4e7;
-      --border-strong: #d4d4d8;
-      --text: #18181b;
-      --text-secondary: #52525b;
-      --text-muted: #71717a;
-      --btn-primary-bg: #18181b;
-      --btn-primary-fg: #fafafa;
-      --btn-primary-hover: #27272a;
+      --surface-subtle: #f9fafb;
+      --surface-hover: #f2f4f7;
+      --surface-active: #eef2f8;
+      --border: #e4e7ec;
+      --border-strong: #cfd5df;
+      --text: #101828;
+      --text-secondary: #475467;
+      --text-muted: #667085;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.08);
+      --accent-border: rgba(37, 99, 235, 0.28);
+      --btn-primary-bg: #101828;
+      --btn-primary-fg: #ffffff;
+      --btn-primary-hover: #1d2939;
       --ok: #15803d;
       --ok-soft: rgba(21, 128, 61, 0.08);
+      --ok-border: rgba(21, 128, 61, 0.24);
       --warn: #a16207;
       --warn-soft: rgba(161, 98, 7, 0.09);
+      --warn-border: rgba(161, 98, 7, 0.25);
       --danger: #dc2626;
       --danger-soft: rgba(220, 38, 38, 0.08);
-      --info: #52525b;
-      --code-bg: #f4f4f5;
+      --danger-border: rgba(220, 38, 38, 0.25);
+      --code-bg: #f4f5f7;
+      --shadow-overlay: 0 20px 48px rgba(16, 24, 40, 0.16);
     }
 
     *, *::before, *::after { box-sizing: border-box; }
@@ -79,23 +111,36 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     html, body {
       margin: 0;
       padding: 0;
-      height: 100%;
+      min-height: 100%;
       background: var(--bg);
       color: var(--text);
       font-family: var(--sans);
       font-size: 13px;
-      line-height: 1.5;
+      line-height: 1.48;
       -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
 
-    /* App Shell */
+    /* Accessible keyboard-only focus (no yellow box on mouse clicks) */
+    :focus { outline: none; }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+
+    /* Shell */
     .shell {
       display: grid;
-      grid-template-columns: 236px 1fr;
+      grid-template-columns: 244px minmax(0, 1fr);
       min-height: 100vh;
     }
 
-    /* Sidebar */
+    /* Sidebar Rail */
     aside.sidebar {
       background: var(--rail);
       border-right: 1px solid var(--border);
@@ -111,14 +156,14 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 14px 16px;
+      padding: 13px 14px;
       border-bottom: 1px solid var(--border);
     }
 
     .brand-mark {
-      width: 24px;
-      height: 24px;
-      border-radius: 5px;
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
       background: var(--text);
       color: var(--bg);
       display: grid;
@@ -126,11 +171,13 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       flex-shrink: 0;
     }
 
-    .brand-meta {
-      min-width: 0;
-      flex: 1;
+    .brand-meta { min-width: 0; flex: 1; }
+    .brand-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
     }
-
     .brand-meta h1 {
       margin: 0;
       font-size: 13px;
@@ -138,27 +185,35 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       letter-spacing: -0.015em;
       line-height: 1.2;
     }
-
+    .version-chip {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
     .brand-sub {
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--text-muted);
       margin-top: 2px;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .env-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 8px 16px;
+      padding: 7px 14px;
       border-bottom: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--text-secondary);
-      background: var(--surface);
+      background: var(--surface-subtle);
     }
 
     .status-pill {
@@ -166,7 +221,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       align-items: center;
       gap: 6px;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 500;
       color: var(--text-secondary);
     }
@@ -181,71 +236,197 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     .dot.ok { background: var(--ok); }
     .dot.warn { background: var(--warn); }
     .dot.danger { background: var(--danger); }
+    .dot.accent { background: var(--accent); }
+
+    .cmd-trigger-wrap {
+      padding: 10px 10px 4px;
+    }
+
+    .cmd-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 400;
+      cursor: pointer;
+    }
+    .cmd-trigger:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+    }
+    .cmd-trigger-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .kbd {
+      font-family: var(--mono);
+      font-size: 10px;
+      line-height: 1;
+      padding: 2px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+    }
 
     nav.side-nav {
-      padding: 10px 8px;
+      padding: 8px 8px 12px;
       flex: 1;
     }
 
-    .nav-group {
-      margin-bottom: 14px;
-    }
+    .nav-group { margin-bottom: 12px; }
+    .nav-group:last-child { margin-bottom: 0; }
 
     .nav-group-label {
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 600;
       letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--text-muted);
-      padding: 4px 10px 6px;
+      padding: 4px 10px 5px;
     }
 
+    /* Controls base */
+    input, select, button {
+      font-family: inherit;
+      font-size: 12.5px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 10px;
+      line-height: 1.35;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--accent);
+    }
+
+    input::placeholder { color: var(--text-muted); }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+
+    button:active:not(:disabled) { opacity: 0.88; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    button.primary {
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-fg);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) {
+      background: var(--btn-primary-hover);
+      border-color: transparent;
+    }
+
+    button.accent {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: transparent;
+      font-weight: 600;
+    }
+    button.accent:hover:not(:disabled) {
+      filter: brightness(1.08);
+      border-color: transparent;
+    }
+
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-secondary);
+      padding: 5px 8px;
+    }
+    button.ghost:hover:not(:disabled) {
+      background: var(--surface-hover);
+      color: var(--text);
+      border-color: transparent;
+    }
+
+    button.small {
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+
+    /* Sidebar nav buttons explicitly left-aligned AFTER base button rule */
     .tab-btn {
       width: 100%;
       display: flex;
       align-items: center;
+      justify-content: flex-start;
       gap: 9px;
-      padding: 7px 10px;
+      padding: 6.5px 10px;
       margin-bottom: 2px;
       border: 1px solid transparent;
       border-radius: var(--radius);
       background: transparent;
       color: var(--text-secondary);
-      font-family: inherit;
       font-size: 12.5px;
       font-weight: 500;
       text-align: left;
-      cursor: pointer;
-      transition: background 0.12s, color 0.12s, border-color 0.12s;
+      position: relative;
     }
 
     .tab-btn svg {
-      width: 15px;
-      height: 15px;
+      width: 14px;
+      height: 14px;
       flex-shrink: 0;
       opacity: 0.72;
     }
 
     .tab-btn:hover {
       background: var(--surface-hover);
+      border-color: transparent;
       color: var(--text);
     }
 
     .tab-btn.active {
-      background: var(--surface);
+      background: var(--surface-active);
       border-color: var(--border);
       color: var(--text);
       font-weight: 600;
     }
 
-    .tab-btn.active svg {
-      opacity: 1;
+    .tab-btn.active::before {
+      content: "";
+      position: absolute;
+      left: -1px;
+      top: 5px;
+      bottom: 5px;
+      width: 2.5px;
+      border-radius: 2px;
+      background: var(--accent);
     }
+
+    .tab-btn.active svg { opacity: 1; color: var(--accent); }
 
     .nav-count {
       margin-left: auto;
       font-family: var(--mono);
-      font-size: 10.5px;
+      font-size: 10px;
       padding: 1px 6px;
       border-radius: 4px;
       background: var(--surface-subtle);
@@ -253,13 +434,14 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
     }
-    .nav-count.warn { color: var(--warn); border-color: rgba(234, 179, 8, 0.35); background: var(--warn-soft); }
-    .nav-count.danger { color: var(--danger); border-color: rgba(239, 68, 68, 0.35); background: var(--danger-soft); }
+    .nav-count.warn { color: var(--warn); border-color: var(--warn-border); background: var(--warn-soft); }
+    .nav-count.danger { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+    .nav-count.accent { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
     .nav-count.empty-zero { display: none; }
 
     .sidebar-foot {
       border-top: 1px solid var(--border);
-      padding: 12px;
+      padding: 11px 12px;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -273,11 +455,16 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     }
 
     .field-compact label {
-      font-size: 10.5px;
-      font-weight: 500;
+      font-size: 10px;
+      font-weight: 600;
       color: var(--text-muted);
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
+    }
+
+    .field-compact input {
+      padding: 5px 8px;
+      font-size: 12px;
     }
 
     .sidebar-toggles {
@@ -285,7 +472,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding-top: 4px;
+      padding-top: 2px;
       font-size: 11.5px;
       color: var(--text-secondary);
     }
@@ -302,7 +489,8 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       width: 13px;
       height: 13px;
       margin: 0;
-      accent-color: var(--text);
+      padding: 0;
+      accent-color: var(--accent);
     }
 
     /* Main Workspace */
@@ -330,27 +518,33 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     .crumb {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       font-size: 13px;
       min-width: 0;
     }
-
     .crumb-root {
       color: var(--text-muted);
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 11.5px;
     }
-
-    .crumb-sep {
-      color: var(--border-strong);
-    }
-
+    .crumb-sep { color: var(--border-strong); }
     .crumb-current {
       font-weight: 600;
       color: var(--text);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    .last-sync-pill {
+      margin-left: 6px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      white-space: nowrap;
     }
 
     .cmd-strip {
@@ -367,113 +561,44 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       margin: 0 2px;
     }
 
-    /* Inputs & Buttons */
-    input, select, button {
-      font-family: inherit;
-      font-size: 12.5px;
-      border-radius: var(--radius);
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      padding: 6px 10px;
-      line-height: 1.3;
-    }
-
-    input:focus, select:focus {
-      outline: none;
-      border-color: var(--border-strong);
-    }
-
-    input::placeholder { color: var(--text-muted); }
-
-    button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      cursor: pointer;
-      font-weight: 500;
-      white-space: nowrap;
-      transition: background 0.12s, border-color 0.12s, opacity 0.12s;
-    }
-
-    button:hover {
-      background: var(--surface-hover);
-      border-color: var(--border-strong);
-    }
-
-    button:active { opacity: 0.85; }
-
-    button.primary {
-      background: var(--btn-primary-bg);
-      color: var(--btn-primary-fg);
-      border-color: transparent;
-      font-weight: 600;
-    }
-
-    button.primary:hover {
-      background: var(--btn-primary-hover);
-      border-color: transparent;
-    }
-
-    button.ghost {
-      background: transparent;
-      border-color: transparent;
-      color: var(--text-secondary);
-      padding: 5px 8px;
-    }
-
-    button.ghost:hover {
-      background: var(--surface-hover);
-      color: var(--text);
-      border-color: transparent;
-    }
-
-    button.small {
-      padding: 4px 8px;
-      font-size: 11.5px;
-    }
-
-    /* Content */
     main.content {
-      padding: 18px 22px 28px;
-      max-width: 1360px;
+      padding: 16px 20px 24px;
+      max-width: 1400px;
       width: 100%;
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
 
     .auth-banner {
       display: none;
       padding: 10px 14px;
       border-radius: var(--radius);
-      border: 1px solid rgba(234, 179, 8, 0.35);
+      border: 1px solid var(--warn-border);
       background: var(--warn-soft);
       color: var(--warn);
       font-size: 12.5px;
     }
 
-    /* Unified Telemetry Strip (4 connected cells instead of floating cards) */
+    /* Unified Telemetry Strip */
     .telemetry-strip {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
+      border-radius: var(--radius-lg);
       overflow: hidden;
     }
 
     .metric-cell {
-      padding: 13px 16px;
+      padding: 12px 15px;
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
       min-width: 0;
     }
-
     .metric-cell:last-child { border-right: none; }
 
     .metric-head {
@@ -494,7 +619,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     .metric-value {
       font-family: var(--mono);
-      font-size: 20px;
+      font-size: 19px;
       font-weight: 600;
       letter-spacing: -0.025em;
       font-variant-numeric: tabular-nums;
@@ -504,7 +629,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     .metric-sub {
       margin-top: auto;
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
@@ -520,7 +645,6 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       overflow: hidden;
       margin: 2px 0;
     }
-
     .meter > span {
       display: block;
       height: 100%;
@@ -529,7 +653,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       transition: width 0.25s ease;
     }
 
-    /* Panels & Surface Boxes */
+    /* Panels & Boxes */
     .panel { display: none; }
     .panel.active { display: flex; flex-direction: column; gap: 14px; }
 
@@ -542,7 +666,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     .split-wide {
       display: grid;
-      grid-template-columns: 1.15fr 0.85fr;
+      grid-template-columns: 1.18fr 0.82fr;
       gap: 14px;
       align-items: start;
     }
@@ -550,13 +674,13 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     .box {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
+      border-radius: var(--radius-lg);
       overflow: hidden;
       min-width: 0;
     }
 
     .box-header {
-      padding: 11px 15px;
+      padding: 10px 14px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -577,56 +701,83 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
 
     .box-subtitle {
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--text-muted);
       font-weight: 400;
     }
 
-    .box-body {
-      padding: 14px 15px;
+    .box-body { padding: 13px 14px; }
+    .box-body.flush { padding: 0; }
+
+    /* Inline Revenue Bar Chart (pure crisp SVG) */
+    .chart-stage {
+      padding: 12px 14px 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .chart-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .chart-svg {
+      width: 100%;
+      height: 92px;
+      display: block;
     }
 
-    .box-body.flush {
-      padding: 0;
+    /* Stock Mini Bar */
+    .stock-bar-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+    .stock-mini-track {
+      width: 44px;
+      height: 4px;
+      background: var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .stock-mini-fill {
+      height: 100%;
+      border-radius: 2px;
     }
 
     /* Tables */
-    .table-wrap {
-      overflow-x: auto;
-    }
-
+    .table-wrap { overflow-x: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12.5px;
+      font-size: 12px;
       font-variant-numeric: tabular-nums;
     }
-
     th, td {
       text-align: left;
-      padding: 8px 12px;
+      padding: 7.5px 12px;
       border-bottom: 1px solid var(--border);
       vertical-align: middle;
     }
-
     tbody tr:last-child td { border-bottom: none; }
     tbody tr:hover { background: var(--surface-hover); }
-
     th {
-      font-size: 10.5px;
-      font-weight: 500;
+      font-size: 10px;
+      font-weight: 600;
       color: var(--text-muted);
       text-transform: uppercase;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.045em;
       background: var(--surface);
       white-space: nowrap;
     }
-
     .mono { font-family: var(--mono); }
     td.mono, td.num { white-space: nowrap; }
     .num { text-align: right; font-family: var(--mono); }
 
-    /* Compact Status Badges (Square-ish, flat, zero neon pill glow) */
+    /* Status Tags */
     .tag {
       display: inline-flex;
       align-items: center;
@@ -634,7 +785,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       padding: 2px 7px;
       border-radius: 4px;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 500;
       border: 1px solid var(--border);
       background: var(--surface-subtle);
@@ -648,43 +799,92 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       border-radius: 50%;
       background: currentColor;
     }
-    .tag.ok { color: var(--ok); background: var(--ok-soft); border-color: rgba(34, 197, 94, 0.25); }
-    .tag.warn { color: var(--warn); background: var(--warn-soft); border-color: rgba(234, 179, 8, 0.28); }
-    .tag.danger { color: var(--danger); background: var(--danger-soft); border-color: rgba(239, 68, 68, 0.28); }
+    .tag.ok { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-border); }
+    .tag.warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-border); }
+    .tag.danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
+    .tag.accent { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
 
     .summary-strip {
       display: flex;
       flex-wrap: wrap;
-      gap: 16px;
-      padding: 9px 14px;
+      gap: 14px;
+      padding: 8.5px 14px;
       border-bottom: 1px solid var(--border);
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--text-secondary);
       background: var(--surface);
     }
-
     .summary-strip strong {
       color: var(--text);
       font-family: var(--mono);
       font-weight: 600;
     }
 
+    /* Form Layouts */
     .form-row {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 8px;
       align-items: center;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
+    .form-row.wrap { flex-wrap: wrap; }
     .form-row:last-child { margin-bottom: 0; }
+    .form-row > input, .form-row > select { min-width: 0; }
+
+    .form-grid-rtc {
+      display: grid;
+      grid-template-columns: 112px 1fr 1fr auto;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .form-grid-ca {
+      display: grid;
+      grid-template-columns: 112px 1fr;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .form-grid-ca-row2 {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .search-inline {
+      width: 180px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+    }
 
     .empty {
       color: var(--text-muted);
-      font-size: 12.5px;
-      padding: 20px 15px;
+      font-size: 12px;
+      padding: 18px 14px;
     }
 
-    /* Structured Result Cards (RTC / Evolution / PIX) */
+    /* Proxy Response Meta Bar */
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-subtle);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+    .meta-bar .spacer { margin-left: auto; }
+
+    /* Structured Result Cards */
     .kv-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
@@ -693,9 +893,50 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
     }
     .kv-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .kv-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kv-grid.cols-3-wide { grid-template-columns: 1.3fr 1fr 1fr; }
+    .kv-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+    .kv-item {
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-subtle);
+      min-width: 0;
+    }
+    .kv-label {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .kv-val {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .reply-box {
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-left: 2.5px solid var(--ok);
+      border-radius: var(--radius);
+      background: var(--code-bg);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text);
+      margin-bottom: 8px;
+      word-break: break-word;
+    }
 
     .msg-item {
-      padding: 10px 14px;
+      padding: 9px 14px;
       border-bottom: 1px solid var(--border);
     }
     .msg-item:last-child { border-bottom: none; }
@@ -705,54 +946,19 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       align-items: center;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 5px;
-      font-size: 11.5px;
+      margin-bottom: 4px;
+      font-size: 11px;
       color: var(--text-muted);
     }
     .msg-body {
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text);
       line-height: 1.45;
       word-break: break-word;
     }
 
-    .kv-item {
-      padding: 9px 11px;
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      background: var(--surface-subtle);
-    }
-
-    .kv-label {
-      font-size: 10.5px;
-      color: var(--text-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .kv-val {
-      font-family: var(--mono);
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--text);
-      margin-top: 2px;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .reply-box {
-      padding: 10px 12px;
-      border: 1px solid var(--border);
-      border-left: 2px solid var(--ok);
-      border-radius: var(--radius);
-      background: var(--code-bg);
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--text);
-      margin-bottom: 10px;
-    }
-
     .question-item {
-      padding: 12px 15px;
+      padding: 11px 14px;
       border-bottom: 1px solid var(--border);
     }
     .question-item:last-child { border-bottom: none; }
@@ -762,26 +968,46 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--text-muted);
-      margin-bottom: 6px;
+      margin-bottom: 5px;
     }
     .question-text {
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text);
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
 
-    details.raw-json {
-      margin-top: 8px;
+    .callout-info {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      border-radius: var(--radius-lg);
+      font-size: 12px;
+      color: var(--text);
     }
+    .callout-info code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      background: var(--surface);
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+
+    details.raw-json { margin-top: 6px; }
     details.raw-json summary {
       cursor: pointer;
       font-family: var(--mono);
       font-size: 11px;
       color: var(--text-muted);
       user-select: none;
-      padding: 4px 0;
+      padding: 3px 0;
     }
     details.raw-json summary:hover { color: var(--text-secondary); }
 
@@ -789,16 +1015,16 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       background: var(--code-bg);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 11px 13px;
+      padding: 10px 12px;
       overflow-x: auto;
       white-space: pre-wrap;
       word-break: break-word;
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 11px;
       line-height: 1.5;
       color: var(--text-secondary);
       margin: 6px 0 0;
-      max-height: 300px;
+      max-height: 240px;
     }
 
     .code-head {
@@ -806,42 +1032,129 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       align-items: center;
       justify-content: space-between;
       margin-bottom: 6px;
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--text-secondary);
     }
 
     .tool-list {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
       gap: 8px;
       margin-top: 10px;
     }
-
     .tool-chip {
       padding: 8px 10px;
       border: 1px solid var(--border);
       border-radius: var(--radius);
       background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
     }
-
+    .tool-chip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
     .tool-chip-name {
       font-family: var(--mono);
       font-size: 11.5px;
       font-weight: 600;
       color: var(--text);
     }
-
+    .tool-chip-cat {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
     .tool-chip-desc {
       font-size: 11px;
       color: var(--text-muted);
-      margin-top: 3px;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
     }
 
-    /* Status Bar & Footer */
+    .copy-mini {
+      padding: 2px 6px;
+      font-size: 10.5px;
+      font-family: var(--mono);
+    }
+
+    /* Command Palette Modal (Cmd/Ctrl+K) */
+    .cmdk-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.56);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 12vh;
+      z-index: 100;
+    }
+    .cmdk-backdrop.open { display: flex; }
+    .cmdk-dialog {
+      width: 100%;
+      max-width: 520px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-overlay);
+      overflow: hidden;
+    }
+    .cmdk-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .cmdk-head input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      padding: 4px 0;
+      font-size: 13.5px;
+    }
+    .cmdk-head input:focus { outline: none; }
+    .cmdk-list {
+      max-height: 320px;
+      overflow-y: auto;
+      padding: 6px;
+    }
+    .cmdk-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border: 1px solid transparent;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--text-secondary);
+      text-align: left;
+      font-size: 12.5px;
+    }
+    .cmdk-item:hover, .cmdk-item.selected {
+      background: var(--surface-active);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .cmdk-item-group {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    /* Status Toast & Footer */
     .statusbar {
       position: fixed;
       right: 18px;
@@ -857,19 +1170,19 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       display: none;
       align-items: center;
       gap: 8px;
-      z-index: 50;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      z-index: 60;
+      box-shadow: var(--shadow-overlay);
     }
     .statusbar.visible { display: inline-flex; }
-    .statusbar.error { border-color: rgba(239, 68, 68, 0.5); color: var(--danger); }
+    .statusbar.error { border-color: var(--danger-border); color: var(--danger); }
 
     footer.legal {
       margin-top: auto;
-      padding: 14px 22px 18px;
+      padding: 12px 20px 16px;
       border-top: 1px solid var(--border);
       font-size: 11px;
       color: var(--text-muted);
-      line-height: 1.6;
+      line-height: 1.55;
     }
     footer.legal a {
       color: var(--text-secondary);
@@ -877,16 +1190,14 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
       text-underline-offset: 2px;
     }
     footer.legal a:hover { color: var(--text); }
-    footer.legal code {
-      font-family: var(--mono);
-      font-size: 10.5px;
-    }
+    footer.legal code { font-family: var(--mono); font-size: 10.5px; }
 
-    @media (max-width: 1040px) {
+    @media (max-width: 1080px) {
       .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .metric-cell:nth-child(2) { border-right: none; }
       .metric-cell:nth-child(1), .metric-cell:nth-child(2) { border-bottom: 1px solid var(--border); }
       .split, .split-wide { grid-template-columns: 1fr; }
+      .form-grid-rtc, .form-grid-ca { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
     @media (max-width: 820px) {
@@ -908,7 +1219,10 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           </svg>
         </div>
         <div class="brand-meta">
-          <h1>ERP Sidecar</h1>
+          <div class="brand-title-row">
+            <h1>ERP Sidecar</h1>
+            <span class="version-chip">v0.2</span>
+          </div>
           <div class="brand-sub">
             <span>${providerLabel}</span>
             <span>·</span>
@@ -928,12 +1242,22 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
         </span>
       </div>
 
+      <div class="cmd-trigger-wrap">
+        <button id="btnOpenCmdk" class="cmd-trigger" type="button" title="Abrir paleta de comandos (Ctrl+K)">
+          <span class="cmd-trigger-left">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+            <span>Comandos...</span>
+          </span>
+          <span class="kbd">Ctrl K</span>
+        </button>
+      </div>
+
       <nav class="side-nav" aria-label="Navegação principal">
         <div class="nav-group">
           <div class="nav-group-label">Observabilidade</div>
-          <button class="tab-btn active" data-tab="bi" data-title="Visão Geral &amp; BI Local">
+          <button class="tab-btn active" data-tab="bi" data-title="Visão Geral, BI Local &amp; Proxy">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 13h12M4 10V7m4 3V4m4 6V6"/></svg>
-            <span>BI &amp; Estoque</span>
+            <span>Visão Geral &amp; BI</span>
             <span class="nav-count warn empty-zero" id="navLowStockCount">0</span>
           </button>
           <button class="tab-btn" data-tab="webhooks" data-title="Webhooks &amp; Dead-Letter Queue">
@@ -944,7 +1268,12 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
         </div>
 
         <div class="nav-group">
-          <div class="nav-group-label">Canais &amp; Operações</div>
+          <div class="nav-group-label">ERPs &amp; Canais</div>
+          <button class="tab-btn" data-tab="ca" data-title="Conta Azul API v2 — Financeiro &amp; NFS-e">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7h6M5 10h3.5"/></svg>
+            <span>Conta Azul v2</span>
+            <span class="nav-count accent ${isContaAzul ? "" : "empty-zero"}" id="navCaBadge">${isContaAzul ? "ativo" : "0"}</span>
+          </button>
           <button class="tab-btn" data-tab="ml" data-title="Mercado Livre — Stock Drift &amp; Q&amp;A">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3v-5z"/><path d="M2.5 5.5L8 8.5l5.5-3M8 8.5v5"/></svg>
             <span>Mercado Livre</span>
@@ -977,7 +1306,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <button class="tab-btn" data-tab="mcp" data-title="MCP Nativo &amp; Métricas Prometheus">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5L2 8l3 3M11 5l3 3-3 3M9 3.5l-2 9"/></svg>
             <span>MCP &amp; Integrações</span>
-            <span class="nav-count" id="navMcpCount">23</span>
+            <span class="nav-count" id="navMcpCount">26</span>
           </button>
         </div>
       </nav>
@@ -996,7 +1325,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <input id="autoRefresh" type="checkbox" checked />
             <span>Auto 5s</span>
           </label>
-          <button id="themeToggle" class="ghost small" type="button" title="Alternar tema claro/escuro">Tema claro</button>
+          <button id="themeToggle" class="ghost small" type="button" title="Alternar tema (tecla T)">Tema claro</button>
         </div>
       </div>
     </aside>
@@ -1006,20 +1335,22 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
         <div class="crumb">
           <span class="crumb-root">/${options.provider}</span>
           <span class="crumb-sep">/</span>
-          <span class="crumb-current" id="crumbTitle">Visão Geral &amp; BI Local</span>
+          <span class="crumb-current" id="crumbTitle">Visão Geral, BI Local &amp; Proxy</span>
+          <span class="last-sync-pill" id="lastSyncPill">sync: --:--:--</span>
         </div>
 
         <div class="cmd-strip">
-          <button id="btnSync" class="primary small">Sync SQL/BI</button>
-          <button id="btnHomologate" class="small">Homologar (5 passos)</button>
-          <button id="btnRefreshOauth" class="small">Refresh OAuth2</button>
+          <button id="btnSync" class="primary small" type="button">Sync SQL/BI</button>
+          ${isBling ? `<button id="btnHomologate" class="small" type="button">Homologar (5 passos)</button>` : ""}
+          ${isContaAzul ? `<button id="btnOpenCaFin" class="small" type="button">Financeiro CA</button>` : ""}
+          <button id="btnRefreshOauth" class="small" type="button">Refresh OAuth2</button>
           ${
             options.mode === "sandbox"
-              ? `<button id="btnSimWebhook" class="small">Simular Webhook</button>`
+              ? `<button id="btnSimWebhook" class="small" type="button">Simular Webhook</button>`
               : ""
           }
           <span class="v-divider" aria-hidden="true"></span>
-          <button id="refreshBtn" class="ghost small" title="Atualizar (tecla R)">Atualizar</button>
+          <button id="refreshBtn" class="ghost small" type="button" title="Atualizar (tecla R)">Atualizar</button>
         </div>
       </header>
 
@@ -1032,7 +1363,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <div class="metric-cell">
             <div class="metric-head">
               <span>Cota Diária &amp; Fila</span>
-              <span class="metric-tag" id="rpsLabel">2.5 req/s</span>
+              <span class="metric-tag" id="rpsLabel">-- req/s</span>
             </div>
             <div class="metric-value" id="kpiQuota">0 / 120.000</div>
             <div class="meter"><span id="quotaBar"></span></div>
@@ -1045,6 +1376,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               <span class="metric-tag" id="kpiCacheEntries">0 itens</span>
             </div>
             <div class="metric-value" id="kpiCacheRate">0.0%</div>
+            <div class="meter"><span id="cacheBar" style="background:var(--accent);"></span></div>
             <div class="metric-sub" id="kpiProxyStats">Upstream: 0 · 429: 0 · 401: 0</div>
           </div>
 
@@ -1067,13 +1399,15 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           </div>
         </section>
 
-        <!-- TAB: BI -->
+        <!-- TAB: VISÃO GERAL & BI -->
         <section id="tab-bi" class="panel active">
           <div class="split">
             <div class="box">
               <div class="box-header">
                 <div class="box-title">Vendas Diárias <span class="box-subtitle">vw_sales_daily</span></div>
+                <span class="box-subtitle" id="salesChartPeak"></span>
               </div>
+              <div class="chart-stage" id="salesChartWrap" style="display:none;"></div>
               <div class="box-body flush">
                 <div id="salesTableWrap" class="empty">Carregando...</div>
               </div>
@@ -1082,9 +1416,103 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <div class="box">
               <div class="box-header">
                 <div class="box-title">Estoque Baixo <span class="box-subtitle">&lt;= 10 un.</span></div>
+                <button class="ghost small" type="button" onclick="activateTab('ml')">Ver Drift ML →</button>
               </div>
               <div class="box-body flush">
                 <div id="lowStockTableWrap" class="empty">Carregando...</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="split">
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Pedidos Sincronizados <span class="box-subtitle">sync_orders</span></div>
+                <input id="ordersFilterInput" class="search-inline" placeholder="Filtrar nº ou cliente..." />
+              </div>
+              <div class="box-body flush">
+                <div id="recentOrdersWrap" class="empty">Carregando...</div>
+              </div>
+            </div>
+
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Inspetor de Proxy ao Vivo <span class="box-subtitle">rate-limit + cache GET</span></div>
+                <span class="box-subtitle" id="proxyProbeHint">${isContaAzul ? "/v1/*" : "/v3/*"}</span>
+              </div>
+              <div class="box-body">
+                <div class="form-row">
+                  <input id="proxyProbePath" class="mono" value="${defaultProxyPath}" style="flex:1;" />
+                  <button id="btnProxyProbe" class="primary small" type="button">Executar GET</button>
+                  <button id="btnProxyProbeBypass" class="small" type="button" title="Forçar MISS no cache">No-Cache</button>
+                </div>
+                <div id="proxyProbeMeta" class="meta-bar" style="display:none;"></div>
+                <pre id="proxyProbeOut">Execute um GET acima para observar latência real, status x-sidecar-cache (HIT/MISS) e fila por tenant.</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: CONTA AZUL V2 -->
+        <section id="tab-ca" class="panel">
+          ${
+            !isContaAzul
+              ? `<div class="callout-info">
+                   <div>
+                     <strong>Modo ativo:</strong> <code>${providerLabel}</code>. Para operar o Financeiro síncrono (201), NFS-e fatiada (&le;15d) e Webhooks <code>X-CA-Signature-256</code> da Conta Azul v2, inicie com:
+                     <code>npx -y erp-sidecar start --provider conta-azul-v2 --mode sandbox</code>
+                   </div>
+                   <button class="small" type="button" onclick="copyText('npx -y erp-sidecar start --provider conta-azul-v2 --mode sandbox', this)">Copiar comando</button>
+                 </div>`
+              : ""
+          }
+          <div class="split-wide">
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Contas &amp; Parcelas <span class="box-subtitle">api-v2.contaazul.com</span></div>
+                <div class="cmd-strip">
+                  <button id="btnCaLoadFin" class="primary small" type="button">Atualizar</button>
+                  ${
+                    options.mode === "sandbox" && isContaAzul
+                      ? `<button id="btnCaSimWh" class="small" type="button">Simular X-CA-Signature</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+              <div class="box-body flush">
+                <div id="caFinWrap" class="empty">Clique em <strong>Atualizar</strong> para consultar contas bancárias (<code>conciliacoes_pendentes</code>), contas a receber/pagar e status derivados (<code>ATRASADO</code> / <code>RECEBIDO_PARCIAL</code>).</div>
+              </div>
+            </div>
+
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Lançamento Síncrono &amp; NFS-e <span class="box-subtitle">pós-18/10/2026</span></div>
+              </div>
+              <div class="box-body">
+                <div class="code-head"><strong>1. Novo lançamento financeiro (POST 201 direto, sem protocolo)</strong></div>
+                <div class="form-grid-ca">
+                  <select id="caEntryKind">
+                    <option value="receivable">A Receber</option>
+                    <option value="payable">A Pagar</option>
+                  </select>
+                  <input id="caEntryDesc" value="Mensalidade BPO Financeiro" placeholder="Descrição do lançamento" />
+                </div>
+                <div class="form-grid-ca-row2">
+                  <input id="caEntryVal" type="number" step="0.01" value="1250.00" placeholder="Valor R$" class="mono" />
+                  <button id="btnCaCreateEntry" class="primary small" type="button">Criar lançamento (201)</button>
+                </div>
+
+                <div class="code-head" style="margin-top:12px;"><strong>2. Consultar NFS-e com fatiamento automático (&le;15 dias/bloco)</strong></div>
+                <div class="form-row">
+                  <input id="caNfseFrom" class="mono" value="2026-11-01" style="flex:1;" />
+                  <input id="caNfseTo" class="mono" value="2026-12-16" style="flex:1;" />
+                  <button id="btnCaNfse" class="small" type="button">Buscar NFS-e</button>
+                </div>
+                <div id="caActionSummary"></div>
+                <details class="raw-json" id="caJsonDetails">
+                  <summary>Resposta JSON</summary>
+                  <pre id="caActionOut">Crie um lançamento ou consulte NFS-e em um período >15 dias para ver o fatiamento automático.</pre>
+                </details>
               </div>
             </div>
           </div>
@@ -1097,9 +1525,9 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               <div class="box-header">
                 <div class="box-title">Stock &amp; Price Drift <span class="box-subtitle">vw_ml_stock_drift</span></div>
                 <div class="cmd-strip">
-                  <button id="btnMlSync" class="primary small">Sincronizar ML</button>
-                  <button id="btnMlSyncStock" class="small">ERP → ML</button>
-                  <button id="btnMlRefresh" class="ghost small">Atualizar</button>
+                  <button id="btnMlSync" class="primary small" type="button">Sincronizar ML</button>
+                  <button id="btnMlSyncStock" class="small" type="button">ERP → ML</button>
+                  <button id="btnMlRefresh" class="ghost small" type="button">Atualizar</button>
                 </div>
               </div>
               <div class="box-body flush">
@@ -1125,8 +1553,8 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               <div class="box-header">
                 <div class="box-title">Conciliação Financeira <span class="box-subtitle">vw_payment_reconciliation</span></div>
                 <div class="cmd-strip">
-                  <button id="btnMpSync" class="primary small">Sincronizar MP</button>
-                  <button id="btnMpRecon" class="ghost small">Atualizar</button>
+                  <button id="btnMpSync" class="primary small" type="button">Sincronizar MP</button>
+                  <button id="btnMpRecon" class="ghost small" type="button">Atualizar</button>
                 </div>
               </div>
               <div class="box-body flush">
@@ -1140,15 +1568,15 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               </div>
               <div class="box-body">
                 <div class="form-row">
-                  <input id="mpPixOrder" placeholder="Nº Pedido (external_reference)" style="flex:1;min-width:130px;" />
-                  <input id="mpPixAmount" type="number" step="0.01" placeholder="Valor R$" style="width:105px;" />
+                  <input id="mpPixOrder" placeholder="Nº Pedido (external_reference)" value="${defaultOrderSample}" style="flex:1;" />
+                  <input id="mpPixAmount" type="number" step="0.01" placeholder="Valor R$" value="249.90" style="width:110px;" />
                 </div>
                 <div class="form-row">
-                  <input id="mpPixEmail" placeholder="E-mail do pagador" style="flex:1;" />
-                  <button id="btnMpPix" class="primary">Gerar PIX</button>
+                  <input id="mpPixEmail" placeholder="E-mail do pagador" value="financeiro@cliente.com.br" style="flex:1;" />
+                  <button id="btnMpPix" class="primary" type="button">Gerar PIX</button>
                 </div>
                 <div id="mpPixSummary"></div>
-                <details class="raw-json" open>
+                <details class="raw-json" id="mpJsonDetails">
                   <summary>Resposta JSON</summary>
                   <pre id="mpPixOut">Preencha valor e e-mail do pagador para gerar um PIX vinculado ao pedido.</pre>
                 </details>
@@ -1163,19 +1591,19 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <div class="box">
               <div class="box-header">
                 <div class="box-title">WhatsApp Transacional &amp; Bot Pós-Venda <span class="box-subtitle">Evolution API v2</span></div>
-                <button id="btnEvoRefresh" class="ghost small">Atualizar</button>
+                <button id="btnEvoRefresh" class="ghost small" type="button">Atualizar</button>
               </div>
               <div class="box-body">
                 <div class="form-row">
-                  <input id="evoOrderNum" placeholder="Nº Pedido (ex: 10042)" style="flex:1;" />
-                  <button id="btnEvoNotify" class="primary">Notificar Pedido</button>
+                  <input id="evoOrderNum" value="${defaultOrderSample}" placeholder="Nº Pedido (ex: ${defaultOrderSample})" style="flex:1;" />
+                  <button id="btnEvoNotify" class="primary" type="button">Notificar Pedido</button>
                 </div>
                 <div class="form-row">
-                  <input id="evoSimText" placeholder="Simular msg cliente (ex: pedido 10042)" style="flex:1;" />
-                  <button id="btnEvoSimIn">Simular Webhook @lid</button>
+                  <input id="evoSimText" value="Qual o rastreio do pedido ${defaultOrderSample}?" placeholder="Simular msg cliente" style="flex:1;" />
+                  <button id="btnEvoSimIn" type="button">Simular Webhook @lid</button>
                 </div>
                 <div id="evoSummary"></div>
-                <details class="raw-json" id="evoJsonDetails" open>
+                <details class="raw-json" id="evoJsonDetails">
                   <summary>Payload JSON</summary>
                   <pre id="evoOut">Envie uma atualização de pedido ou simule uma mensagem recebida (resolução @lid → remoteJidAlt).</pre>
                 </details>
@@ -1199,7 +1627,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <div class="box">
               <div class="box-header">
                 <div class="box-title">Auditoria Fiscal de NCM <span class="box-subtitle">Catálogo ERP × RFB</span></div>
-                <button id="btnRtcAudit" class="primary small">Auditar NCMs</button>
+                <button id="btnRtcAudit" class="primary small" type="button">Auditar NCMs</button>
               </div>
               <div class="box-body flush">
                 <div id="rtcAuditWrap" class="empty">Clique em "Auditar NCMs" para verificar produtos sem NCM ou pendentes de validação oficial RFB.</div>
@@ -1211,8 +1639,8 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
                 <div class="box-title">Simulador IBS / CBS <span class="box-subtitle">LC 214/2025</span></div>
               </div>
               <div class="box-body">
-                <div class="form-row">
-                  <input id="rtcOrderNum" placeholder="Nº Pedido (ex: 10042)" style="width:155px;" />
+                <div class="form-grid-rtc">
+                  <input id="rtcOrderNum" value="${defaultOrderSample}" placeholder="Pedido" class="mono" />
                   <select id="rtcRegime">
                     <option value="regime-regular">Regime Regular</option>
                     <option value="simples-nacional">Simples Nacional</option>
@@ -1221,12 +1649,12 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
                     <option value="2026-12-20T10:00:00-03:00">2026 (Transição)</option>
                     <option value="2027-03-10T10:00:00-03:00">2027 (Nominais)</option>
                   </select>
-                  <button id="btnRtcSim" class="primary">Simular IBS/CBS</button>
+                  <button id="btnRtcSim" class="primary" type="button">Simular</button>
                 </div>
                 <div id="rtcSimSummary"></div>
-                <details class="raw-json" id="rtcJsonDetails" open>
+                <details class="raw-json" id="rtcJsonDetails">
                   <summary>Payload JSON completo</summary>
-                  <pre id="rtcSimOut">Informe um pedido sincronizado (ou deixe vazio para simular NCM 85167100) e clique em "Simular IBS/CBS".</pre>
+                  <pre id="rtcSimOut">Informe um pedido sincronizado (ou deixe vazio para simular NCM 85167100) e clique em "Simular".</pre>
                 </details>
               </div>
             </div>
@@ -1242,11 +1670,15 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               </div>
               <div class="box-body">
                 <div class="form-row">
-                  <input id="orderNumero" placeholder="Nº Pedido (ex: 10042)" style="flex:1;" />
+                  <input id="orderNumero" value="${defaultOrderSample}" placeholder="Nº Pedido (ex: ${defaultOrderSample})" style="flex:1;" />
                   <input id="orderDoc" placeholder="CPF/CNPJ (opcional)" style="flex:1;" />
-                  <button id="btnOrderLookup" class="primary">Consultar</button>
+                  <button id="btnOrderLookup" class="primary" type="button">Consultar</button>
                 </div>
-                <pre id="orderLookupOut">Informe um número de pedido ou CPF/CNPJ para testar (0 chamadas upstream).</pre>
+                <div id="orderLookupCards"></div>
+                <details class="raw-json" id="orderLookupDetails">
+                  <summary>Resposta JSON</summary>
+                  <pre id="orderLookupOut">Informe um número de pedido ou CPF/CNPJ para testar (0 chamadas upstream).</pre>
+                </details>
               </div>
             </div>
 
@@ -1256,10 +1688,14 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               </div>
               <div class="box-body">
                 <div class="form-row">
-                  <input id="stockQuery" placeholder="SKU ou nome (ex: cafeteira)" style="flex:1;" />
-                  <button id="btnStockLookup" class="primary">Buscar</button>
+                  <input id="stockQuery" value="${defaultStockSample}" placeholder="SKU ou nome (ex: ${defaultStockSample})" style="flex:1;" />
+                  <button id="btnStockLookup" class="primary" type="button">Buscar</button>
                 </div>
-                <pre id="stockLookupOut">Digite um nome ou SKU para consultar o espelho local.</pre>
+                <div id="stockLookupCards"></div>
+                <details class="raw-json" id="stockLookupDetails">
+                  <summary>Resposta JSON</summary>
+                  <pre id="stockLookupOut">Digite um nome ou SKU para consultar o espelho local.</pre>
+                </details>
               </div>
             </div>
           </div>
@@ -1302,7 +1738,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
   "mcpServers": {
     "erp-sidecar": {
       "command": "npx",
-      "args": ["-y", "erp-sidecar", "mcp", "--mode", "${options.mode}"]
+      "args": ["-y", "erp-sidecar", "mcp", "--provider", "${options.provider}", "--mode", "${options.mode}"]
     }
   }
 }</pre>
@@ -1312,12 +1748,15 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <div class="box">
               <div class="box-header">
                 <div class="box-title">MCP Streamable HTTP &amp; Prometheus</div>
-                <button class="ghost small" type="button" onclick="copyPre('mcpHttpSnippet', this)">Copiar</button>
+                <div class="cmd-strip">
+                  <button id="btnMcpTestCall" class="small" type="button">Testar erp_bi_summary</button>
+                  <button class="ghost small" type="button" onclick="copyPre('mcpHttpSnippet', this)">Copiar</button>
+                </div>
               </div>
               <div class="box-body">
                 <div class="code-head">
                   <span>Endpoint JSON-RPC 2.0 ativo:</span>
-                  <a href="/_sidecar/metrics?format=prometheus" target="_blank" rel="noreferrer" class="mono" style="color:var(--text-secondary);font-size:11px;">/_sidecar/metrics?format=prometheus ↗</a>
+                  <a href="/_sidecar/metrics?format=prometheus" target="_blank" rel="noreferrer" class="mono" style="color:var(--accent);font-size:11px;text-decoration:none;">/_sidecar/metrics?format=prometheus ↗</a>
                 </div>
                 <pre id="mcpHttpSnippet">POST /_sidecar/mcp
 Content-Type: application/json
@@ -1330,10 +1769,13 @@ Content-Type: application/json
           <div class="box">
             <div class="box-header">
               <div class="box-title">Ferramentas MCP Registradas <span class="box-subtitle" id="mcpToolsMeta">POST /_sidecar/mcp</span></div>
-              <button id="btnLoadMcpTools" class="small" type="button">Inspecionar tools/list</button>
+              <div class="cmd-strip">
+                <input id="mcpFilterInput" class="search-inline" placeholder="Filtrar tools MCP..." />
+                <button id="btnLoadMcpTools" class="small" type="button">Recarregar</button>
+              </div>
             </div>
             <div class="box-body">
-              <div id="mcpToolsWrap" class="empty" style="padding:4px 0;">Clique em "Inspecionar tools/list" para consultar ao vivo as ferramentas MCP expostas por este servidor.</div>
+              <div id="mcpToolsWrap" class="empty" style="padding:4px 0;">Carregando ferramentas MCP...</div>
             </div>
           </div>
         </section>
@@ -1352,14 +1794,30 @@ Content-Type: application/json
     </div>
   </div>
 
+  <!-- Command Palette (Ctrl+K / Cmd+K) -->
+  <div id="cmdkBackdrop" class="cmdk-backdrop" role="dialog" aria-modal="true" aria-label="Paleta de Comandos">
+    <div class="cmdk-dialog">
+      <div class="cmdk-head">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="color:var(--text-muted);"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+        <input id="cmdkInput" placeholder="Ir para painel ou executar ação..." autocomplete="off" />
+        <span class="kbd">ESC</span>
+      </div>
+      <div id="cmdkList" class="cmdk-list"></div>
+    </div>
+  </div>
+
   <div id="toast" class="statusbar" role="status" aria-live="polite"></div>
 
   <script>
+    const ACTIVE_PROVIDER = ${JSON.stringify(options.provider)};
+    const ACTIVE_MODE = ${JSON.stringify(options.mode)};
     const $ = (id) => document.getElementById(id);
     const keyInput = $("adminKeyInput");
     const tenantInput = $("tenantInput");
     const toastEl = $("toast");
     let toastTimer = null;
+    let cachedOrders = [];
+    let cachedMcpTools = [];
 
     // Theme persistence
     const savedTheme = localStorage.getItem("erp_sidecar_theme") || "dark";
@@ -1397,19 +1855,26 @@ Content-Type: application/json
       toastEl.innerHTML = "<span class='dot " + (isError ? "danger" : "ok") + "'></span><span>" + esc(msg) + "</span><span style='color:var(--text-muted);'>" + ts + "</span>";
       toastEl.className = isError ? "statusbar visible error" : "statusbar visible";
       if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { toastEl.classList.remove("visible"); }, 4500);
+      toastTimer = setTimeout(() => { toastEl.classList.remove("visible"); }, 4200);
     }
 
-    window.copyPre = async function(preId, btn) {
+    window.copyText = async function(text, btn) {
       try {
-        const text = $(preId).textContent || "";
-        await navigator.clipboard.writeText(text);
-        const orig = btn.textContent;
-        btn.textContent = "Copiado";
-        setTimeout(() => { btn.textContent = orig; }, 1400);
+        await navigator.clipboard.writeText(String(text || ""));
+        if (btn) {
+          const orig = btn.textContent;
+          btn.textContent = "Copiado";
+          setTimeout(() => { btn.textContent = orig; }, 1300);
+        } else {
+          showToast("Copiado para a área de transferência.");
+        }
       } catch {
         showToast("Não foi possível copiar para a área de transferência.", true);
       }
+    };
+
+    window.copyPre = async function(preId, btn) {
+      await window.copyText(($(preId) && $(preId).textContent) || "", btn);
     };
 
     function apiHeaders(extra = {}) {
@@ -1444,14 +1909,18 @@ Content-Type: application/json
 
     async function refreshAll() {
       try {
-        const [metrics, bi, lowStock, dlq, events, oauth] = await Promise.all([
+        const [metrics, bi, lowStock, ordersRes, dlq, events, oauth] = await Promise.all([
           apiFetch("/_sidecar/metrics"),
           apiFetch("/_sidecar/bi/summary"),
           apiFetch("/_sidecar/bi/low-stock?threshold=10"),
+          apiFetch("/_sidecar/bi/orders?limit=15"),
           apiFetch("/_sidecar/webhooks/dlq"),
           apiFetch("/_sidecar/webhooks/events?limit=20"),
           apiFetch("/_sidecar/oauth/status"),
         ]);
+
+        const nowTime = new Date().toLocaleTimeString("pt-BR", { hour12: false });
+        $("lastSyncPill").textContent = "sync: " + nowTime;
 
         const rl = metrics.tenantRateLimit || {};
         const used = Number(rl.dailyUsed || 0);
@@ -1459,7 +1928,7 @@ Content-Type: application/json
         const pct = Math.min(100, (used / Math.max(limit, 1)) * 100);
         $("kpiQuota").textContent = used.toLocaleString("pt-BR") + " / " + limit.toLocaleString("pt-BR");
         const bar = $("quotaBar");
-        bar.style.width = pct.toFixed(2) + "%";
+        bar.style.width = Math.max(pct, used > 0 ? 1.5 : 0).toFixed(2) + "%";
         bar.style.background = pct > 85 ? "var(--danger)" : pct > 60 ? "var(--warn)" : "var(--ok)";
         $("rpsLabel").textContent = (rl.rpsLimit || 2.5) + " req/s";
         $("kpiQueue").textContent = "Fila: " + (rl.queueDepth || 0) + " · Erros janela: " + (rl.recentErrorsInWindow || 0);
@@ -1468,7 +1937,9 @@ Content-Type: application/json
         $("cbDot").className = rl.circuitOpen ? "dot danger" : "dot ok";
 
         const c = metrics.counters || {};
-        $("kpiCacheRate").textContent = ((metrics.cacheHitRate || 0) * 100).toFixed(1) + "%";
+        const cachePct = (metrics.cacheHitRate || 0) * 100;
+        $("kpiCacheRate").textContent = cachePct.toFixed(1) + "%";
+        $("cacheBar").style.width = cachePct.toFixed(1) + "%";
         $("kpiCacheEntries").textContent = (metrics.cacheEntries || 0) + " itens";
         $("kpiProxyStats").textContent =
           "Upstream: " + (c.proxyUpstreamCalls || 0) +
@@ -1492,13 +1963,61 @@ Content-Type: application/json
           " · Dedup: " + (c.webhooksDeduplicated || 0) +
           " · Fan-out: " + (c.webhooksFanoutSucceeded || 0);
 
+        renderSalesChart(bi.recentDailySales || []);
         renderSalesTable(bi.recentDailySales || []);
         renderLowStockTable(lowStock.items || []);
+        cachedOrders = ordersRes.orders || [];
+        renderRecentOrders();
         renderDlqTable(dlq.items || []);
         renderEventsTable(events.events || []);
       } catch (err) {
         showToast(err.message, true);
       }
+    }
+
+    function renderSalesChart(rows) {
+      const wrap = $("salesChartWrap");
+      if (!rows.length) {
+        wrap.style.display = "none";
+        $("salesChartPeak").textContent = "";
+        return;
+      }
+      const ordered = rows.slice(0, 12).reverse();
+      const maxRev = Math.max(...ordered.map((r) => Number(r.gross_revenue || 0)), 1);
+      $("salesChartPeak").textContent = "Pico: " + fmtMoney(maxRev);
+
+      const width = 460;
+      const height = 84;
+      const padBottom = 18;
+      const plotH = height - padBottom - 8;
+      const slotW = width / Math.max(ordered.length, 1);
+      const barW = Math.min(44, Math.max(12, slotW * 0.56));
+
+      const gridLines = [0.25, 0.5, 0.75, 1].map((frac) => {
+        const y = (8 + plotH * (1 - frac)).toFixed(1);
+        return "<line x1='0' y1='" + y + "' x2='" + width + "' y2='" + y + "' stroke='var(--border)' stroke-width='0.75' stroke-dasharray='2,3' />";
+      }).join("");
+
+      const bars = ordered.map((r, idx) => {
+        const val = Number(r.gross_revenue || 0);
+        const h = Math.max(4, (val / maxRev) * plotH);
+        const x = (idx * slotW + (slotW - barW) / 2).toFixed(1);
+        const y = (8 + plotH - h).toFixed(1);
+        const label = String(r.day || "").slice(5);
+        const cx = (idx * slotW + slotW / 2).toFixed(1);
+        const isLast = idx === ordered.length - 1;
+        return "<g>" +
+          "<rect x='" + x + "' y='" + y + "' width='" + barW.toFixed(1) + "' height='" + h.toFixed(1) + "' rx='2.5' fill='" + (isLast ? "var(--accent)" : "var(--border-strong)") + "'>" +
+          "<title>" + esc(r.day) + ": " + esc(fmtMoney(val)) + " (" + esc(r.orders_count) + " pedidos)</title></rect>" +
+          "<text x='" + cx + "' y='" + (height - 3) + "' text-anchor='middle' fill='var(--text-muted)' font-size='9.5' font-family='var(--mono)'>" + esc(label) + "</text>" +
+          "</g>";
+      }).join("");
+
+      wrap.style.display = "block";
+      wrap.innerHTML =
+        "<div class='chart-caption'><span>Receita bruta diária (BRL)</span><span class='mono'>" + ordered.length + " dia(s)</span></div>" +
+        "<svg class='chart-svg' viewBox='0 0 " + width + " " + height + "' preserveAspectRatio='none'>" +
+        gridLines + bars + "</svg>";
     }
 
     function renderSalesTable(rows) {
@@ -1516,17 +2035,92 @@ Content-Type: application/json
 
     function renderLowStockTable(items) {
       if (!items.length) {
-        $("lowStockTableWrap").innerHTML = '<div class="empty">Nenhum produto abaixo do limite de estoque.</div>';
+        $("lowStockTableWrap").innerHTML = '<div class="empty">Nenhum produto abaixo do limite de estoque (&le; 10 un.).</div>';
         return;
       }
       $("lowStockTableWrap").innerHTML =
         "<div class='table-wrap'><table><thead><tr><th>SKU</th><th>Produto</th><th class='num'>Preço</th><th class='num'>Saldo</th></tr></thead><tbody>" +
-        items.map((p) =>
-          "<tr><td class='mono'>" + esc(p.codigo) + "</td><td>" + esc(p.nome) +
-          "</td><td class='num'>" + esc(fmtMoney(p.preco)) + "</td><td class='num'><span class='tag " +
-          (Number(p.estoque_saldo) <= 2 ? "danger" : "warn") + "'>" + esc(p.estoque_saldo) + " un.</span></td></tr>"
-        ).join("") + "</tbody></table></div>";
+        items.map((p) => {
+          const qty = Number(p.estoque_saldo || 0);
+          const pct = Math.min(100, Math.max(8, (qty / 10) * 100));
+          const sev = qty <= 2 ? "danger" : "warn";
+          const fill = qty <= 2 ? "var(--danger)" : "var(--warn)";
+          return "<tr><td class='mono'>" + esc(p.codigo) + "</td><td>" + esc(p.nome) +
+            "</td><td class='num'>" + esc(fmtMoney(p.preco)) +
+            "</td><td class='num'><div class='stock-bar-cell'>" +
+            "<span class='stock-mini-track'><span class='stock-mini-fill' style='width:" + pct + "%;background:" + fill + ";display:block;'></span></span>" +
+            "<span class='tag " + sev + "'>" + esc(qty) + " un.</span></div></td></tr>";
+        }).join("") + "</tbody></table></div>";
     }
+
+    function renderRecentOrders() {
+      const q = ($("ordersFilterInput").value || "").trim().toLowerCase();
+      const rows = q
+        ? cachedOrders.filter((o) =>
+            String(o.order_number || o.numero || "").toLowerCase().includes(q) ||
+            String(o.contato_nome || "").toLowerCase().includes(q) ||
+            String(o.situacao_valor || "").toLowerCase().includes(q)
+          )
+        : cachedOrders;
+
+      if (!rows.length) {
+        $("recentOrdersWrap").innerHTML = '<div class="empty">Nenhum pedido encontrado no espelho local.</div>';
+        return;
+      }
+      $("recentOrdersWrap").innerHTML =
+        "<div class='table-wrap'><table><thead><tr><th class='mono'>Pedido</th><th>Cliente</th><th>Status</th><th class='num'>Total</th></tr></thead><tbody>" +
+        rows.slice(0, 8).map((o) => {
+          const num = o.order_number || o.numero || "-";
+          const st = String(o.situacao_valor || "Aberto");
+          const lower = st.toLowerCase();
+          const cls = lower.includes("aprov") || lower.includes("envi") || lower.includes("atend") ? "ok" : (lower.includes("cancel") ? "danger" : "warn");
+          const trackSub = o.codigo_rastreamento
+            ? "<div class='mono' style='font-size:10.5px;color:var(--text-muted);margin-top:2px;'>" + esc(o.codigo_rastreamento) + "</div>"
+            : (o.nfe_numero ? "<div class='mono' style='font-size:10.5px;color:var(--text-muted);margin-top:2px;'>NF " + esc(o.nfe_numero) + "</div>" : "");
+          return "<tr><td class='mono'>#" + esc(num) + trackSub + "</td><td>" + esc(o.contato_nome || "-") +
+            "</td><td><span class='tag " + cls + "'>" + esc(st) + "</span></td><td class='num'>" + esc(fmtMoney(o.total)) + "</td></tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+    $("ordersFilterInput").addEventListener("input", renderRecentOrders);
+
+    async function runProxyProbe(bypassCache) {
+      const rawPath = ($("proxyProbePath").value || "").trim();
+      if (!rawPath.startsWith("/")) {
+        showToast("Informe um caminho relativo começando com /.", true);
+        return;
+      }
+      const metaEl = $("proxyProbeMeta");
+      const outEl = $("proxyProbeOut");
+      const t0 = performance.now();
+      try {
+        const headers = apiHeaders(bypassCache ? { "X-Bypass-Cache": "true" } : {});
+        const res = await fetch(rawPath, { method: "GET", headers });
+        const elapsed = Math.round(performance.now() - t0);
+        const text = await res.text();
+        const cacheHdr = res.headers.get("x-sidecar-cache") || "-";
+        const queueHdr = res.headers.get("x-sidecar-queue-wait-ms") || "0";
+        const statusCls = res.ok ? "ok" : (res.status === 429 ? "warn" : "danger");
+        const cacheCls = cacheHdr === "HIT" ? "ok" : (cacheHdr === "MISS" ? "accent" : "warn");
+        metaEl.style.display = "flex";
+        metaEl.innerHTML =
+          "<span class='tag " + statusCls + "'>HTTP " + res.status + "</span>" +
+          "<span class='tag " + cacheCls + "'>CACHE " + esc(cacheHdr) + "</span>" +
+          "<span>Fila: " + esc(queueHdr) + "ms</span>" +
+          "<span>Latência: " + elapsed + "ms</span>" +
+          "<button class='ghost copy-mini spacer' type='button' data-target='proxyProbeOut' onclick='copyPre(this.dataset.target, this)'>Copiar</button>";
+        try {
+          outEl.textContent = JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          outEl.textContent = text;
+        }
+        await refreshAll();
+      } catch (err) {
+        metaEl.style.display = "none";
+        outEl.textContent = "Erro: " + err.message;
+      }
+    }
+    $("btnProxyProbe").addEventListener("click", () => runProxyProbe(false));
+    $("btnProxyProbeBypass").addEventListener("click", () => runProxyProbe(true));
 
     function renderDlqTable(items) {
       if (!items.length) {
@@ -1563,12 +2157,143 @@ Content-Type: application/json
         const res = await apiFetch("/_sidecar/webhooks/dlq/" + id + "/replay", { method: "POST" });
         showToast(res.ok ? "DLQ #" + id + " reenviado com sucesso." : "Falha no replay #" + id, !res.ok);
         await refreshAll();
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      } catch (err) { showToast(err.message, true); }
     };
 
-    function activateTab(tabName) {
+    // Conta Azul v2 Finance & NFS-e Panel
+    async function loadContaAzulFinancial() {
+      try {
+        const r = await apiFetch("/_sidecar/conta-azul/financial-summary");
+        const accounts = r.accounts || [];
+        const recs = (r.receivables && r.receivables.items) || [];
+        const pays = (r.payables && r.payables.items) || [];
+        const badgeEl = $("navCaBadge");
+        if (badgeEl && r.receivables && r.receivables.overdueCount > 0) {
+          badgeEl.textContent = r.receivables.overdueCount + " atras.";
+          badgeEl.className = "nav-count danger";
+        }
+        $("caFinWrap").innerHTML =
+          "<div class='summary-strip'>" +
+          "<span>Conciliações pendentes: <strong style='color:" + (r.totalPendingReconciliations > 0 ? "var(--warn)" : "var(--ok)") + ";'>" + esc(r.totalPendingReconciliations) + "</strong></span>" +
+          "<span>A receber aberto: <strong>" + esc(fmtMoney(r.receivables && r.receivables.totalOpen)) + "</strong></span>" +
+          "<span>Em atraso: <strong style='color:" + ((r.receivables && r.receivables.overdueCount > 0) ? "var(--danger)" : "var(--ok)") + ";'>" + esc((r.receivables && r.receivables.overdueCount) || 0) + " (" + esc(fmtMoney(r.receivables && r.receivables.overdueTotal)) + ")</strong></span>" +
+          "<span>A pagar aberto: <strong>" + esc(fmtMoney(r.payables && r.payables.totalOpen)) + "</strong></span>" +
+          "</div>" +
+          "<div class='table-wrap'><table><thead><tr><th>Conta Financeira</th><th class='mono'>Banco</th><th class='num'>Saldo</th><th class='num'>Conciliações</th></tr></thead><tbody>" +
+          accounts.map((a) =>
+            "<tr><td>" + esc(a.nome) + "</td><td class='mono'>" + esc(a.banco) +
+            "</td><td class='num'>" + esc(a.saldoAtual != null ? fmtMoney(a.saldoAtual) : "-") +
+            "</td><td class='num'><span class='tag " + (a.conciliacoesPendentes > 0 ? "warn" : "ok") + "'>" +
+            esc(a.conciliacoesPendentes != null ? a.conciliacoesPendentes + " pend." : "n/d") + "</span></td></tr>"
+          ).join("") + "</tbody></table></div>" +
+          "<div class='table-wrap' style='border-top:1px solid var(--border);'><table><thead><tr><th>Lançamento (Receber / Pagar)</th><th class='mono'>Vencimento</th><th class='num'>Em Aberto</th><th>Status Calculado</th></tr></thead><tbody>" +
+          [...recs.map((x) => ({ ...x, _side: "RECEBER" })), ...pays.map((x) => ({ ...x, _side: "PAGAR" }))].map((p) => {
+            const st = String(p.status_calculado || p.status || "PENDENTE");
+            const cls = st === "QUITADO" ? "ok" : (st === "ATRASADO" || st === "PERDIDO" ? "danger" : "warn");
+            return "<tr><td><span class='mono' style='color:var(--text-muted);margin-right:6px;'>[" + p._side + "]</span>" + esc(p.descricao || "-") +
+              "</td><td class='mono'>" + esc(p.data_vencimento || "-") +
+              "</td><td class='num'>" + esc(fmtMoney(p.nao_pago ?? p.total)) +
+              "</td><td><span class='tag " + cls + "'>" + esc(st) + "</span></td></tr>";
+          }).join("") + "</tbody></table></div>";
+      } catch (err) {
+        $("caFinWrap").innerHTML = "<div class='empty'>Erro ao consultar Financeiro Conta Azul: " + esc(err.message) + "</div>";
+      }
+    }
+
+    $("btnCaLoadFin").addEventListener("click", loadContaAzulFinancial);
+    const btnOpenCaFin = $("btnOpenCaFin");
+    if (btnOpenCaFin) btnOpenCaFin.addEventListener("click", () => activateTab("ca"));
+
+    const btnCaSimWh = $("btnCaSimWh");
+    if (btnCaSimWh) {
+      btnCaSimWh.addEventListener("click", async () => {
+        try {
+          showToast("Disparando parcela.atualizada (X-CA-Signature-256)...");
+          const res = await apiFetch("/_sidecar/sandbox/emit-webhook", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tipo: "parcela.atualizada",
+              includePreviousSecret: true,
+              dados: {
+                id: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
+                versao: 2,
+                status: "PENDENTE",
+                valor_pago: 400,
+                nao_pago: 538.9,
+                valor_composicao: { valor_bruto: 938.9, valor_liquido: 938.9 },
+              },
+            }),
+          });
+          const r = res.result || {};
+          $("caActionSummary").innerHTML =
+            "<div class='kv-grid cols-3'>" +
+            "<div class='kv-item'><div class='kv-label'>Evento HMAC</div><div class='kv-val'>" + esc(r.event || "parcela.atualizada") + "</div></div>" +
+            "<div class='kv-item'><div class='kv-label'>Status Derivado</div><div class='kv-val'>" + esc(r.derivedStatus || "-") + "</div></div>" +
+            "<div class='kv-item'><div class='kv-label'>Tenant</div><div class='kv-val'>" + esc(r.resolvedTenantId || "default") + "</div></div>" +
+            "</div>";
+          $("caActionOut").textContent = JSON.stringify(res, null, 2);
+          $("caJsonDetails").open = false;
+          showToast("Webhook X-CA-Signature-256 processado (" + (r.derivedStatus || "OK") + ").");
+          await refreshAll();
+        } catch (err) { showToast(err.message, true); }
+      });
+    }
+
+    $("btnCaCreateEntry").addEventListener("click", async () => {
+      try {
+        const kind = $("caEntryKind").value;
+        const descricao = $("caEntryDesc").value.trim() || "Lançamento ERP Sidecar";
+        const valor = Number($("caEntryVal").value || 100);
+        const res = await apiFetch("/_sidecar/conta-azul/financial-entry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind, payload: { descricao, valor } }),
+        });
+        const d = res.data || {};
+        const parcels = (d.condicao_pagamento && d.condicao_pagamento.parcelas) || [];
+        $("caActionSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>HTTP Síncrono</div><div class='kv-val'>" + esc(res.status || 201) + " Created</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>UUID Criado</div><div class='kv-val'>" + esc(String(d.id || "-").slice(0, 13)) + "…</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Parcelas</div><div class='kv-val'>" + esc(parcels.length) + " gerada(s)</div></div>" +
+          "</div>";
+        $("caActionOut").textContent = JSON.stringify(res, null, 2);
+        $("caJsonDetails").open = false;
+        showToast("Lançamento síncrono criado (HTTP 201, sem protocolo).");
+        await loadContaAzulFinancial();
+      } catch (err) {
+        $("caActionSummary").innerHTML = "";
+        $("caActionOut").textContent = "Erro: " + err.message;
+        $("caJsonDetails").open = true;
+      }
+    });
+
+    $("btnCaNfse").addEventListener("click", async () => {
+      try {
+        const from = $("caNfseFrom").value.trim();
+        const to = $("caNfseTo").value.trim();
+        const r = await apiFetch(
+          "/_sidecar/conta-azul/nfse?data_competencia_de=" + encodeURIComponent(from) +
+          "&data_competencia_ate=" + encodeURIComponent(to)
+        );
+        $("caActionSummary").innerHTML =
+          "<div class='kv-grid cols-3-wide'>" +
+          "<div class='kv-item'><div class='kv-label'>Janela Solicitada</div><div class='kv-val' style='font-size:12px;'>" + esc(from.slice(5) + " → " + to.slice(5)) + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Blocos &le;15d</div><div class='kv-val'>" + esc(r.chunksExecuted) + " chunk(s)</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>NFS-e</div><div class='kv-val'>" + esc(r.count) + " nota(s)</div></div>" +
+          "</div>";
+        $("caActionOut").textContent = JSON.stringify(r, null, 2);
+        $("caJsonDetails").open = false;
+        showToast("NFS-e consultada em " + r.chunksExecuted + " bloco(s) de ≤15 dias.");
+      } catch (err) {
+        $("caActionSummary").innerHTML = "";
+        $("caActionOut").textContent = "Erro: " + err.message;
+        $("caJsonDetails").open = true;
+      }
+    });
+
+    window.activateTab = function(tabName) {
       const btn = document.querySelector('.tab-btn[data-tab="' + tabName + '"]');
       if (!btn) return;
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -1577,27 +2302,108 @@ Content-Type: application/json
       $("tab-" + tabName).classList.add("active");
       $("crumbTitle").textContent = btn.dataset.title || btn.textContent.trim();
 
+      if (tabName === "ca" && ACTIVE_PROVIDER === "conta-azul-v2") loadContaAzulFinancial();
       if (tabName === "ml") loadMlPanel();
       if (tabName === "mp") loadMpReconciliation();
       if (tabName === "evo") loadEvoMessages();
       if (tabName === "mcp" && !window.__mcpToolsLoaded) loadMcpTools();
-    }
+    };
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => activateTab(btn.dataset.tab));
+      btn.addEventListener("click", () => window.activateTab(btn.dataset.tab));
     });
 
-    // Keyboard shortcuts: 1-8 switch tabs, R refreshes
-    const tabOrder = ["bi", "webhooks", "ml", "mp", "evo", "rtc", "assist", "mcp"];
+    // Command Palette (Ctrl+K / Cmd+K)
+    const cmdkBackdrop = $("cmdkBackdrop");
+    const cmdkInput = $("cmdkInput");
+    const cmdkList = $("cmdkList");
+    let cmdkIndex = 0;
+
+    const cmdkActions = [
+      { label: "Visão Geral & BI Local", group: "Painel · 1", run: () => activateTab("bi") },
+      { label: "Webhooks & Dead-Letter Queue", group: "Painel · 2", run: () => activateTab("webhooks") },
+      { label: "Conta Azul API v2 — Financeiro & NFS-e", group: "Painel · 3", run: () => activateTab("ca") },
+      { label: "Mercado Livre — Stock Drift & Q&A", group: "Painel · 4", run: () => activateTab("ml") },
+      { label: "Mercado Pago — Conciliação & PIX", group: "Painel · 5", run: () => activateTab("mp") },
+      { label: "WhatsApp · Evolution API v2", group: "Painel · 6", run: () => activateTab("evo") },
+      { label: "Reforma Tributária — Auditoria NCM & IBS/CBS", group: "Painel · 7", run: () => activateTab("rtc") },
+      { label: "Pós-Venda / Lookup Zero-Quota", group: "Painel · 8", run: () => activateTab("assist") },
+      { label: "MCP Nativo & Métricas Prometheus", group: "Painel · 9", run: () => activateTab("mcp") },
+      { label: "Executar Sync SQL/BI agora", group: "Ação", run: () => $("btnSync").click() },
+      { label: "Renovar Token OAuth2 (Single-Flight Lock)", group: "Ação", run: () => $("btnRefreshOauth").click() },
+      { label: "Auditar NCMs do Catálogo (RTC)", group: "Ação", run: () => { activateTab("rtc"); $("btnRtcAudit").click(); } },
+      { label: "Alternar Tema Claro / Escuro", group: "Aparência · T", run: () => $("themeToggle").click() },
+    ];
+
+    function getFilteredCmds() {
+      const q = (cmdkInput.value || "").trim().toLowerCase();
+      return q ? cmdkActions.filter((a) => (a.label + " " + a.group).toLowerCase().includes(q)) : cmdkActions;
+    }
+
+    function renderCmdk() {
+      const list = getFilteredCmds();
+      cmdkIndex = Math.min(cmdkIndex, Math.max(0, list.length - 1));
+      if (!list.length) {
+        cmdkList.innerHTML = "<div class='empty' style='padding:12px;'>Nenhum comando encontrado.</div>";
+        return;
+      }
+      cmdkList.innerHTML = list.map((item, i) =>
+        "<button type='button' class='cmdk-item" + (i === cmdkIndex ? " selected" : "") + "' data-idx='" + i + "'>" +
+        "<span>" + esc(item.label) + "</span>" +
+        "<span class='cmdk-item-group'>" + esc(item.group) + "</span></button>"
+      ).join("");
+      cmdkList.querySelectorAll(".cmdk-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          const item = list[Number(el.dataset.idx)];
+          closeCmdk();
+          if (item) item.run();
+        });
+      });
+    }
+
+    function openCmdk() {
+      cmdkInput.value = "";
+      cmdkIndex = 0;
+      cmdkBackdrop.classList.add("open");
+      renderCmdk();
+      cmdkInput.focus();
+    }
+    function closeCmdk() { cmdkBackdrop.classList.remove("open"); }
+
+    $("btnOpenCmdk").addEventListener("click", openCmdk);
+    cmdkBackdrop.addEventListener("click", (e) => { if (e.target === cmdkBackdrop) closeCmdk(); });
+    cmdkInput.addEventListener("input", () => { cmdkIndex = 0; renderCmdk(); });
+    cmdkInput.addEventListener("keydown", (e) => {
+      const list = getFilteredCmds();
+      if (e.key === "Escape") { closeCmdk(); return; }
+      if (e.key === "ArrowDown") { e.preventDefault(); cmdkIndex = (cmdkIndex + 1) % Math.max(1, list.length); renderCmdk(); }
+      if (e.key === "ArrowUp") { e.preventDefault(); cmdkIndex = (cmdkIndex - 1 + Math.max(1, list.length)) % Math.max(1, list.length); renderCmdk(); }
+      if (e.key === "Enter" && list[cmdkIndex]) { e.preventDefault(); const it = list[cmdkIndex]; closeCmdk(); it.run(); }
+    });
+
+    // Global shortcuts: Ctrl/Cmd+K palette, 1-9 tabs, R refresh, T theme
+    const tabOrder = ["bi", "webhooks", "ca", "ml", "mp", "evo", "rtc", "assist", "mcp"];
     document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (cmdkBackdrop.classList.contains("open")) closeCmdk();
+        else openCmdk();
+        return;
+      }
+      if (e.key === "Escape" && cmdkBackdrop.classList.contains("open")) {
+        closeCmdk();
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "r" || e.key === "R") {
         refreshAll();
         showToast("Métricas atualizadas.");
-      } else if (e.key >= "1" && e.key <= "8") {
-        activateTab(tabOrder[Number(e.key) - 1]);
+      } else if (e.key === "t" || e.key === "T") {
+        $("themeToggle").click();
+      } else if (e.key >= "1" && e.key <= "9") {
+        window.activateTab(tabOrder[Number(e.key) - 1]);
       }
     });
 
@@ -1615,14 +2421,17 @@ Content-Type: application/json
       } catch (err) { showToast(err.message, true); }
     });
 
-    $("btnHomologate").addEventListener("click", async () => {
-      try {
-        showToast("Executando homologação (5 passos)...");
-        const r = await apiFetch("/_sidecar/homologate/run", { method: "POST" });
-        showToast(r.success ? "Homologação 5/5 aprovada." : "Homologação falhou: " + r.error, !r.success);
-        await refreshAll();
-      } catch (err) { showToast(err.message, true); }
-    });
+    const btnHomologate = $("btnHomologate");
+    if (btnHomologate) {
+      btnHomologate.addEventListener("click", async () => {
+        try {
+          showToast("Executando homologação (5 passos)...");
+          const r = await apiFetch("/_sidecar/homologate/run", { method: "POST" });
+          showToast(r.success ? "Homologação 5/5 aprovada." : "Homologação falhou: " + r.error, !r.success);
+          await refreshAll();
+        } catch (err) { showToast(err.message, true); }
+      });
+    }
 
     $("btnRefreshOauth").addEventListener("click", async () => {
       try {
@@ -1637,6 +2446,17 @@ Content-Type: application/json
     if (simBtn) {
       simBtn.addEventListener("click", async () => {
         try {
+          if (ACTIVE_PROVIDER === "conta-azul-v2") {
+            showToast("Disparando parcela.atualizada (X-CA-Signature-256)...");
+            const r = await apiFetch("/_sidecar/sandbox/emit-webhook", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ tipo: "parcela.atualizada", includePreviousSecret: true }),
+            });
+            showToast("Webhook Conta Azul validado (" + ((r.result && r.result.derivedStatus) || "OK") + ").");
+            await refreshAll();
+            return;
+          }
           const randStock = Math.floor(Math.random() * 9) + 1;
           showToast("Disparando stock.updated (saldo=" + randStock + ")...");
           await apiFetch("/_sidecar/sandbox/emit-webhook", {
@@ -1656,9 +2476,24 @@ Content-Type: application/json
         if ($("orderNumero").value.trim()) qs.set("numero", $("orderNumero").value.trim());
         if ($("orderDoc").value.trim()) qs.set("documento", $("orderDoc").value.trim());
         const data = await apiFetch("/_sidecar/assist/order-status?" + qs.toString());
+        const orders = data.orders || [];
+        if (orders.length) {
+          $("orderLookupCards").innerHTML = orders.map((o) =>
+            "<div class='kv-grid cols-3'>" +
+            "<div class='kv-item'><div class='kv-label'>Pedido</div><div class='kv-val'>#" + esc(o.numero) + "</div></div>" +
+            "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(o.status) + "</div></div>" +
+            "<div class='kv-item'><div class='kv-label'>Total</div><div class='kv-val'>" + esc(fmtMoney(o.total)) + "</div></div>" +
+            "</div>" +
+            (o.summaryPtBr ? "<div class='reply-box'>" + esc(o.summaryPtBr) + "</div>" : "")
+          ).join("");
+        } else {
+          $("orderLookupCards").innerHTML = "<div class='empty' style='padding:8px 0;'>Nenhum pedido encontrado para esse filtro.</div>";
+        }
         $("orderLookupOut").textContent = JSON.stringify(data, null, 2);
       } catch (err) {
+        $("orderLookupCards").innerHTML = "";
         $("orderLookupOut").textContent = "Erro: " + err.message;
+        $("orderLookupDetails").open = true;
       }
     });
 
@@ -1666,9 +2501,22 @@ Content-Type: application/json
       try {
         const q = $("stockQuery").value.trim();
         const data = await apiFetch("/_sidecar/assist/product-stock?query=" + encodeURIComponent(q));
+        const products = data.products || [];
+        if (products.length) {
+          $("stockLookupCards").innerHTML =
+            "<div class='table-wrap' style='border:1px solid var(--border);border-radius:var(--radius);margin-bottom:8px;'><table><thead><tr><th class='mono'>SKU</th><th>Produto</th><th class='num'>Preço</th><th class='num'>Saldo</th></tr></thead><tbody>" +
+            products.map((p) =>
+              "<tr><td class='mono'>" + esc(p.codigo) + "</td><td>" + esc(p.nome) +
+              "</td><td class='num'>" + esc(fmtMoney(p.preco)) + "</td><td class='num'><span class='tag " + (p.available ? "ok" : "danger") + "'>" + esc(p.estoqueSaldo) + " un.</span></td></tr>"
+            ).join("") + "</tbody></table></div>";
+        } else {
+          $("stockLookupCards").innerHTML = "<div class='empty' style='padding:8px 0;'>Nenhum produto encontrado.</div>";
+        }
         $("stockLookupOut").textContent = JSON.stringify(data, null, 2);
       } catch (err) {
+        $("stockLookupCards").innerHTML = "";
         $("stockLookupOut").textContent = "Erro: " + err.message;
+        $("stockLookupDetails").open = true;
       }
     });
 
@@ -1690,9 +2538,7 @@ Content-Type: application/json
             "'>" + esc(i.status) + "</span></td></tr>"
           ).join("") + "</tbody></table></div>";
         showToast("Auditoria RTC concluída: " + r.issuesCount + " pendência(s).");
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      } catch (err) { showToast(err.message, true); }
     });
 
     $("btnRtcSim").addEventListener("click", async () => {
@@ -1755,9 +2601,7 @@ Content-Type: application/json
                 esc(row.reconciliation_status) + "</span></td></tr>"
               ).join("") + "</tbody></table></div>"
             : '<div class="empty">Nenhum pedido sincronizado para conciliar.</div>');
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      } catch (err) { showToast(err.message, true); }
     }
 
     $("btnMpSync").addEventListener("click", async () => {
@@ -1768,7 +2612,6 @@ Content-Type: application/json
         await loadMpReconciliation();
       } catch (err) { showToast(err.message, true); }
     });
-
     $("btnMpRecon").addEventListener("click", loadMpReconciliation);
 
     $("btnMpPix").addEventListener("click", async () => {
@@ -1781,17 +2624,21 @@ Content-Type: application/json
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ transactionAmount: amount, payerEmail: email, externalReference: extRef }),
         });
+        const pixCode = res.qrCode || (res.pointOfInteraction && res.pointOfInteraction.transactionData && res.pointOfInteraction.transactionData.qrCode) || "";
         $("mpPixSummary").innerHTML =
-          "<div class='kv-grid'>" +
+          "<div class='kv-grid cols-3'>" +
           "<div class='kv-item'><div class='kv-label'>ID Pagamento</div><div class='kv-val'>" + esc(res.id || "-") + "</div></div>" +
           "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(res.status || "-") + "</div></div>" +
           "<div class='kv-item'><div class='kv-label'>Valor</div><div class='kv-val'>" + esc(fmtMoney(res.transactionAmount || amount)) + "</div></div>" +
-          "</div>";
+          "</div>" +
+          (pixCode ? "<div class='reply-box' style='display:flex;align-items:center;justify-content:space-between;gap:8px;'><span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'>" + esc(pixCode) + "</span><button class='small copy-mini' type='button' onclick='copyText(" + JSON.stringify(pixCode) + ", this)'>Copiar PIX</button></div>" : "");
         $("mpPixOut").textContent = JSON.stringify(res, null, 2);
+        $("mpJsonDetails").open = false;
         await loadMpReconciliation();
       } catch (err) {
         $("mpPixSummary").innerHTML = "";
         $("mpPixOut").textContent = "Erro: " + err.message;
+        $("mpJsonDetails").open = true;
       }
     });
 
@@ -1838,23 +2685,18 @@ Content-Type: application/json
               "<div class='question-text'>" + esc(q.text) + "</div>" +
               "<div class='form-row'>" +
               "<input id='ml-ans-" + safeId + "' placeholder='Responder comprador...' style='flex:1;' />" +
-              "<button class='small primary' data-qid='" + safeId + "' onclick='answerMlQuestion(this.dataset.qid)'>Responder</button>" +
+              "<button class='small primary' type='button' data-qid='" + safeId + "' onclick='answerMlQuestion(this.dataset.qid)'>Responder</button>" +
               "</div></div>";
           }).join("");
         }
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      } catch (err) { showToast(err.message, true); }
     }
 
     window.answerMlQuestion = async function(qId) {
       try {
         const input = $("ml-ans-" + qId);
         const text = input ? input.value.trim() : "";
-        if (!text) {
-          showToast("Digite o texto da resposta antes de enviar.", true);
-          return;
-        }
+        if (!text) { showToast("Digite o texto da resposta antes de enviar.", true); return; }
         showToast("Enviando resposta para pergunta #" + qId + "...");
         await apiFetch("/_sidecar/mercadolivre/questions/" + encodeURIComponent(qId) + "/answer", {
           method: "POST",
@@ -1863,9 +2705,7 @@ Content-Type: application/json
         });
         showToast("Pergunta #" + qId + " respondida.");
         await loadMlPanel();
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      } catch (err) { showToast(err.message, true); }
     };
 
     $("btnMlSync").addEventListener("click", async () => {
@@ -1885,7 +2725,6 @@ Content-Type: application/json
         await loadMlPanel();
       } catch (err) { showToast(err.message, true); }
     });
-
     $("btnMlRefresh").addEventListener("click", loadMlPanel);
 
     async function loadEvoMessages() {
@@ -1895,11 +2734,13 @@ Content-Type: application/json
           apiFetch("/_sidecar/evolution/messages?limit=25"),
         ]);
         const list = msgs.messages || [];
+        const evoState = st.state || st.connectionState || (st.connected ? "open" : (st.mode === "sandbox" ? "open" : "close"));
+        const isEvoConnected = st.connected === true || evoState === "open";
         const header =
           "<div class='summary-strip'>" +
           "<span>Modo: <strong>" + esc(st.mode) + "</strong></span>" +
-          "<span>Instância: <strong class='mono'>" + esc(st.instance) + "</strong></span>" +
-          "<span>Estado: <strong style='color:var(--ok);'>" + esc(st.connectionState) + "</strong></span>" +
+          "<span>Instância: <strong>" + esc(st.instance) + "</strong></span>" +
+          "<span>Estado: <strong style='color:" + (isEvoConnected ? "var(--ok)" : "var(--warn)") + ";'>" + esc(evoState) + "</strong></span>" +
           "</div>";
         if (!list.length) {
           $("evoMsgsWrap").innerHTML = header + '<div class="empty">Nenhuma mensagem registrada ainda.</div>';
@@ -1922,7 +2763,7 @@ Content-Type: application/json
 
     $("btnEvoNotify").addEventListener("click", async () => {
       try {
-        const orderNumber = $("evoOrderNum").value.trim() || "10042";
+        const orderNumber = $("evoOrderNum").value.trim() || "${defaultOrderSample}";
         showToast("Notificando pedido #" + orderNumber + " via WhatsApp...");
         const res = await apiFetch("/_sidecar/evolution/notify-order", {
           method: "POST",
@@ -1930,7 +2771,7 @@ Content-Type: application/json
           body: JSON.stringify({ orderNumber, force: true }),
         });
         $("evoSummary").innerHTML =
-          "<div class='kv-grid'>" +
+          "<div class='kv-grid cols-3'>" +
           "<div class='kv-item'><div class='kv-label'>Pedido</div><div class='kv-val'>#" + esc(orderNumber) + "</div></div>" +
           "<div class='kv-item'><div class='kv-label'>Destino</div><div class='kv-val'>" + esc(res.phone || "-") + "</div></div>" +
           "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(res.sent ? "ENVIADO" : (res.reason || "OK")) + "</div></div>" +
@@ -1947,7 +2788,7 @@ Content-Type: application/json
 
     $("btnEvoSimIn").addEventListener("click", async () => {
       try {
-        const text = $("evoSimText").value.trim() || "Qual o rastreio do pedido 10042?";
+        const text = $("evoSimText").value.trim() || "Qual o rastreio do pedido ${defaultOrderSample}?";
         showToast("Simulando webhook Evolution API (@lid)...");
         const res = await apiFetch("/_sidecar/evolution/sandbox/simulate-inbound", {
           method: "POST",
@@ -1972,8 +2813,37 @@ Content-Type: application/json
         $("evoJsonDetails").open = true;
       }
     });
-
     $("btnEvoRefresh").addEventListener("click", loadEvoMessages);
+
+    function classifyMcpTool(name) {
+      if (name.startsWith("erp_ca_")) return "Conta Azul";
+      if (name.startsWith("erp_ml_")) return "ML";
+      if (name.startsWith("erp_mp_")) return "MP";
+      if (name.startsWith("erp_whatsapp_")) return "WhatsApp";
+      if (name.startsWith("erp_rtc_")) return "RTC";
+      return "Core";
+    }
+
+    function renderMcpTools() {
+      const q = ($("mcpFilterInput").value || "").trim().toLowerCase();
+      const filtered = q
+        ? cachedMcpTools.filter((t) => (t.name + " " + (t.description || "")).toLowerCase().includes(q))
+        : cachedMcpTools;
+      $("mcpToolsMeta").textContent = filtered.length + " de " + cachedMcpTools.length + " ferramentas";
+      if (!filtered.length) {
+        $("mcpToolsWrap").innerHTML = "<div class='empty' style='padding:6px 0;'>Nenhuma ferramenta MCP corresponde ao filtro.</div>";
+        return;
+      }
+      $("mcpToolsWrap").innerHTML =
+        "<div class='tool-list'>" +
+        filtered.map((t) =>
+          "<div class='tool-chip'>" +
+          "<div class='tool-chip-head'><span class='tool-chip-name'>" + esc(t.name) +
+          "</span><span class='tool-chip-cat'>" + esc(classifyMcpTool(t.name)) + "</span></div>" +
+          "<div class='tool-chip-desc'>" + esc(t.description || "") + "</div></div>"
+        ).join("") + "</div>";
+    }
+    $("mcpFilterInput").addEventListener("input", renderMcpTools);
 
     async function loadMcpTools() {
       try {
@@ -1982,22 +2852,26 @@ Content-Type: application/json
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         });
-        const tools = (res.result && res.result.tools) || [];
+        cachedMcpTools = (res.result && res.result.tools) || [];
         window.__mcpToolsLoaded = true;
-        $("navMcpCount").textContent = String(tools.length);
-        $("mcpToolsMeta").textContent = tools.length + " ferramentas ativas";
-        $("mcpToolsWrap").innerHTML =
-          "<div class='tool-list'>" +
-          tools.map((t) =>
-            "<div class='tool-chip'><div class='tool-chip-name'>" + esc(t.name) +
-            "</div><div class='tool-chip-desc'>" + esc(t.description || "") + "</div></div>"
-          ).join("") + "</div>";
+        $("navMcpCount").textContent = String(cachedMcpTools.length);
+        renderMcpTools();
       } catch (err) {
         $("mcpToolsWrap").innerHTML = "<div class='empty'>Erro ao listar tools MCP: " + esc(err.message) + "</div>";
       }
     }
-
     $("btnLoadMcpTools").addEventListener("click", loadMcpTools);
+    $("btnMcpTestCall").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/_sidecar/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "erp_bi_summary", arguments: {} } }),
+        });
+        $("mcpHttpSnippet").textContent = JSON.stringify(res, null, 2);
+        showToast("JSON-RPC erp_bi_summary executado com sucesso.");
+      } catch (err) { showToast(err.message, true); }
+    });
 
     refreshAll();
     setInterval(() => {
