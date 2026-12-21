@@ -6,6 +6,7 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
+import type { ContaAzulService } from "./conta-azul-service.js";
 import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
 import type { MercadoPagoService } from "./mercadopago-service.js";
@@ -60,12 +61,14 @@ export interface McpServerDeps {
   mercadoPago: MercadoPagoService;
   mercadoLivre: MercadoLivreService;
   evolution: EvolutionApiService;
+  contaAzul: ContaAzulService;
 }
 
 const LEGAL_NOTICE_TEXT =
   "ERP Sidecar is an independent, unofficial open-source project (MIT). " +
   "Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). " +
   "Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). " +
+  "Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). " +
   "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
   "Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). " +
   "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br) and official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
@@ -419,6 +422,46 @@ const MCP_TOOLS: McpToolDefinition[] = [
         transactionAmount: { type: "number", description: "Amount in BRL." },
         payerEmail: { type: "string" },
         payerDocument: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "erp_ca_financial_summary",
+    description:
+      "Fetches a consolidated Conta Azul v2 financial summary: bank accounts with pending reconciliations (conciliacoes_pendentes), accounts receivable & payable, and official derived installment statuses (ATRASADO, RECEBIDO_PARCIAL, PERDIDO).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        fromDate: { type: "string", description: "Optional start due date YYYY-MM-DD (default: 30 days ago)." },
+        toDate: { type: "string", description: "Optional end due date YYYY-MM-DD (default: 60 days ahead)." },
+      },
+    },
+  },
+  {
+    name: "erp_ca_nfse_list",
+    description:
+      "Queries Conta Azul v2 service invoices (NFS-e) across any date range by automatically chunking into <=15-day windows (official API limit) and valid tamanho_pagina enums.",
+    inputSchema: {
+      type: "object",
+      required: ["dataCompetenciaDe", "dataCompetenciaAte"],
+      properties: {
+        tenantId: { type: "string" },
+        dataCompetenciaDe: { type: "string", description: "Start competence date YYYY-MM-DD." },
+        dataCompetenciaAte: { type: "string", description: "End competence date YYYY-MM-DD." },
+        pageSize: { type: "number", description: "Page size snapped to 10, 20, 50, or 100 (default: 100)." },
+      },
+    },
+  },
+  {
+    name: "erp_ca_revoke_connection",
+    description:
+      "Programmatically revokes a connected Conta Azul company's OAuth 2.0 connection via DELETE /oauth/connections/{id_empresa} (idempotent HTTP 204).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string" },
+        companyId: { type: "string", description: "Optional id_empresa (auto-discovered via /v1/pessoas/conta-conectada if omitted)." },
       },
     },
   },
@@ -872,6 +915,34 @@ export class SidecarMcpServer {
             payerDocument:
               typeof args.payerDocument === "string" ? args.payerDocument : undefined,
           });
+          return textResult(res);
+        }
+
+        case "erp_ca_financial_summary": {
+          const report = await this.deps.contaAzul.getFinancialSummary(tenantId, {
+            fromDate: typeof args.fromDate === "string" ? args.fromDate : undefined,
+            toDate: typeof args.toDate === "string" ? args.toDate : undefined,
+          });
+          return textResult(report);
+        }
+
+        case "erp_ca_nfse_list": {
+          const from = typeof args.dataCompetenciaDe === "string" ? args.dataCompetenciaDe.trim() : "";
+          const to = typeof args.dataCompetenciaAte === "string" ? args.dataCompetenciaAte.trim() : "";
+          if (!from || !to) {
+            return errorResult("Provide both 'dataCompetenciaDe' and 'dataCompetenciaAte' (YYYY-MM-DD).");
+          }
+          const report = await this.deps.contaAzul.listNfseAcrossDateRange(tenantId, {
+            dataCompetenciaDe: from,
+            dataCompetenciaAte: to,
+            pageSize: typeof args.pageSize === "number" ? args.pageSize : undefined,
+          });
+          return textResult(report);
+        }
+
+        case "erp_ca_revoke_connection": {
+          const companyId = typeof args.companyId === "string" ? args.companyId : undefined;
+          const res = await this.deps.contaAzul.revokeConnection(tenantId, companyId);
           return textResult(res);
         }
 

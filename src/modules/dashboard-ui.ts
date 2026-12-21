@@ -1,5 +1,7 @@
+import type { ErpProviderId } from "../config.js";
+
 export interface DashboardUiOptions {
-  provider: "bling-v3" | "olist-v3";
+  provider: ErpProviderId;
   mode: "sandbox" | "live";
   storageDriver: "sqlite" | "postgres";
   requiresAdminKey: boolean;
@@ -1342,6 +1344,7 @@ Content-Type: application/json
         <a href="https://www.bling.com.br/" target="_blank" rel="noreferrer">Bling</a> pertence à
         <a href="https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa" target="_blank" rel="noreferrer">LWSA S/A</a> (CNPJ <code>02.351.877/0011-24</code>);
         <a href="https://erp.olist.com/" target="_blank" rel="noreferrer">Olist ERP</a> (antigo Tiny) à <strong>Olist Serviços Digitais LTDA</strong> (CNPJ <code>18.552.346/0001-68</code>);
+        <a href="https://contaazul.com/" target="_blank" rel="noreferrer">Conta Azul</a> à <strong>Conta Azul Software Ltda.</strong> (CNPJ <code>05.206.246/0001-38</code>) e <strong>Contaazul Instituição de Pagamento Ltda.</strong> (CNPJ <code>47.381.104/0001-57</code>);
         <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> à <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>);
         <a href="https://www.mercadolivre.com.br/" target="_blank" rel="noreferrer">Mercado Livre</a> é operado no Brasil pela <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>).
         Integrações opcionais via HTTP com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0) e APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>. Sem vínculo oficial ou direitos sobre marcas de terceiros.

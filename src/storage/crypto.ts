@@ -218,3 +218,145 @@ export function generatePkcePair(): {
     codeChallengeMethod: "S256",
   };
 }
+
+/**
+ * Signs a Conta Azul webhook payload returning the official `X-CA-Signature-256` header:
+ * `t=<unix_sec>,v1=<hex64>` (or `t=<unix_sec>,v1=<new>,v1=<previous>` during 24h secret rotation).
+ *
+ * Official spec (developers.contaazul.com/webhooks/how-it-works#assinatura):
+ * - Algorithm: HMAC-SHA256
+ * - Key: full signing secret INCLUDING the `whsec_` prefix as literal UTF-8 text (never decode!)
+ * - Message: `<t>.<raw_body_bytes>` with no spaces
+ */
+export function signContaAzulWebhook(params: {
+  rawBody: string | Buffer;
+  secret: string;
+  previousSecret?: string;
+  timestampSec?: number;
+}): { signatureHeader: string; timestampSec: number; v1: string; previousV1?: string } {
+  const timestampSec = params.timestampSec ?? Math.floor(Date.now() / 1000);
+  const rawBuf = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody
+    : Buffer.from(params.rawBody, "utf8");
+  const payload = Buffer.concat([Buffer.from(`${timestampSec}.`, "utf8"), rawBuf]);
+
+  const v1 = crypto.createHmac("sha256", params.secret).update(payload).digest("hex");
+
+  if (params.previousSecret && params.previousSecret.trim().length > 0) {
+    const previousV1 = crypto
+      .createHmac("sha256", params.previousSecret)
+      .update(payload)
+      .digest("hex");
+    return {
+      signatureHeader: `t=${timestampSec},v1=${v1},v1=${previousV1}`,
+      timestampSec,
+      v1,
+      previousV1,
+    };
+  }
+
+  return {
+    signatureHeader: `t=${timestampSec},v1=${v1}`,
+    timestampSec,
+    v1,
+  };
+}
+
+/**
+ * Timing-safe verification of Conta Azul's `X-CA-Signature-256` header:
+ * - Supports multiple `v1=` signatures sent simultaneously during 24h secret rotation
+ * - Supports checking both current (`secret`) and previous (`previousSecret`) signing keys
+ * - Enforces optional anti-replay tolerance (official recommendation: 300s / 5 minutes)
+ * - Uses literal `whsec_*` key over raw request bytes (`<t>.<rawBodyBytes>`)
+ */
+export function verifyContaAzulWebhookSignature(params: {
+  rawBody: string | Buffer;
+  signatureHeader: string | undefined | null;
+  secret: string;
+  previousSecret?: string;
+  maxAgeSeconds?: number;
+  nowMs?: number;
+}): {
+  valid: boolean;
+  reason?: string;
+  timestampSec?: number;
+  matchedSecret?: "primary" | "previous";
+} {
+  if (!params.signatureHeader || !params.signatureHeader.trim()) {
+    return { valid: false, reason: "Missing X-CA-Signature-256 header." };
+  }
+
+  let tRaw = "";
+  const v1List: string[] = [];
+
+  for (const part of params.signatureHeader.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (key === "t" && !tRaw) {
+      tRaw = val;
+    } else if (key === "v1" && val.length > 0) {
+      v1List.push(val.toLowerCase());
+    }
+  }
+
+  if (!tRaw || v1List.length === 0) {
+    return {
+      valid: false,
+      reason: "Malformed X-CA-Signature-256 header (expected t=<unix>,v1=<hex64>).",
+    };
+  }
+
+  const timestampSec = Number(tRaw);
+  if (!Number.isInteger(timestampSec) || timestampSec <= 0) {
+    return { valid: false, reason: "Invalid integer timestamp 't' in X-CA-Signature-256." };
+  }
+
+  const maxAgeSec = params.maxAgeSeconds ?? 300;
+  if (maxAgeSec > 0) {
+    const nowSec = (params.nowMs ?? Date.now()) / 1000;
+    const deltaSec = Math.abs(nowSec - timestampSec);
+    if (deltaSec > maxAgeSec) {
+      return {
+        valid: false,
+        timestampSec,
+        reason: `Webhook timestamp outside ±${maxAgeSec}s replay window (${Math.round(deltaSec)}s delta).`,
+      };
+    }
+  }
+
+  const rawBuf = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody
+    : Buffer.from(params.rawBody, "utf8");
+  const signedPayload = Buffer.concat([Buffer.from(`${tRaw}.`, "utf8"), rawBuf]);
+
+  const candidates: Array<{ label: "primary" | "previous"; secret: string }> = [
+    { label: "primary", secret: params.secret },
+  ];
+  if (params.previousSecret && params.previousSecret.trim().length > 0) {
+    candidates.push({ label: "previous", secret: params.previousSecret });
+  }
+
+  for (const candidate of candidates) {
+    const expected = crypto
+      .createHmac("sha256", candidate.secret)
+      .update(signedPayload)
+      .digest("hex");
+    for (const providedV1 of v1List) {
+      if (timingSafeStringEqual(expected, providedV1)) {
+        return {
+          valid: true,
+          timestampSec,
+          matchedSecret: candidate.label,
+        };
+      }
+    }
+  }
+
+  return {
+    valid: false,
+    timestampSec,
+    reason: "HMAC-SHA256 v1 signature mismatch.",
+  };
+}

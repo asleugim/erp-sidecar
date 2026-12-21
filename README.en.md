@@ -6,14 +6,14 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-23%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-26%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor--antigravity)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
 
 > 🇺🇸 **English** | [🇧🇷 Leia em Português (README.md)](./README.md)
 
-**Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (23 tools), Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
+**Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (26 tools), Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
 
-Built to eliminate the production infrastructure pain points shared by thousands of Brazilian SMEs and developers integrating **Bling ERP v3** and **Olist ERP v3 (formerly Tiny ERP)** across multiple concurrent apps (e-commerce storefronts, n8n workflows, BI dashboards, WhatsApp bots, and AI agents).
+Built to eliminate the production infrastructure pain points shared by thousands of Brazilian SMEs and developers integrating **Bling ERP v3**, **Olist ERP v3 (formerly Tiny ERP)**, and **Conta Azul API v2** across multiple concurrent apps (e-commerce storefronts, n8n workflows, BI dashboards, WhatsApp bots, and AI agents).
 
 <p align="center">
   <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Live /_sidecar/ui Dashboard running via npx -y erp-sidecar start --mode sandbox: Local BI, Mercado Livre Stock Drift, WhatsApp @lid Bot (Evolution API), and Brazilian Tax Reform IBS/CBS Simulator" width="100%" />
@@ -42,6 +42,7 @@ Built to eliminate the production infrastructure pain points shared by thousands
 >
 > - **Bling** ([bling.com.br](https://www.bling.com.br/)) is a trademark owned by **LWSA S/A** (Brazil **CNPJ 02.351.877/0011-24**).
 > - **Olist ERP / Tiny** ([erp.olist.com](https://erp.olist.com/)) is a trademark owned by **Olist Serviços Digitais LTDA** (Brazil **CNPJ 18.552.346/0001-68**).
+> - **Conta Azul** ([contaazul.com](https://contaazul.com/)) is a trademark owned by **Conta Azul Software Ltda.** (Brazil **CNPJ 05.206.246/0001-38**), with payment services by **Contaazul Instituição de Pagamento Ltda.** (Brazil **CNPJ 47.381.104/0001-57**).
 > - **Mercado Pago** ([mercadopago.com.br](https://www.mercadopago.com.br/)) is a trademark owned by **Mercado Pago Instituição de Pagamento Ltda.** (Brazil **CNPJ 10.573.521/0001-91**).
 > - **Mercado Livre** ([mercadolivre.com.br](https://www.mercadolivre.com.br/)) is operated in Brazil by **Ebazar.com.br Ltda.** (Brazil **CNPJ 03.007.331/0001-41**).
 > - Optional HTTP integrations connect to **[Evolution API](https://docs.evolutionfoundation.com.br/)** (open-source Apache 2.0; **WhatsApp** is a registered trademark of Meta Platforms, Inc.) and official MIT-licensed Brazilian Tax Reform calculators at **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)**.
@@ -73,7 +74,7 @@ Integrating Brazilian SMB ERPs in production breaks quickly as soon as more than
         ▼                                            ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │                              ERP SIDECAR (MIT)                               │
-│ • Multi-ERP Proxy & Sync Engine: Bling v3 (bling-v3) | Olist/Tiny (olist-v3) │
+│ • Multi-ERP Proxy & Sync: Bling v3 | Olist/Tiny (olist-v3) | Conta Azul v2   │
 │ • OAuth 2.0 (+ PKCE S256) Single-Flight Lock + Optional AES-256-GCM at Rest  │
 │ • Per-Tenant Rate Limiter (FIFO) + GET Cache + Anti-Ban Circuit Breaker      │
 │ • Verified Webhook Hub (<20ms ACK, Async Fan-Out, DLQ Replay, /missed_feeds) │
@@ -99,6 +100,9 @@ npx -y erp-sidecar start --mode sandbox
 
 # Or Olist ERP v3 (formerly Tiny ERP) Sandbox
 npx -y erp-sidecar start --provider olist-v3 --mode sandbox
+
+# Or Conta Azul API v2 Sandbox (OAuth SPA hash, Finance 201, NFS-e <=15d, X-CA-Signature-256)
+npx -y erp-sidecar start --provider conta-azul-v2 --mode sandbox
 ```
 
 ### Option 2: Docker (GHCR — `linux/amd64` & `linux/arm64`)
@@ -121,6 +125,9 @@ npm run dev:sandbox
 
 # Or switch to Olist ERP v3 (formerly Tiny ERP) Sandbox
 npm run dev:olist
+
+# Or switch to Conta Azul API v2 Sandbox
+npm run dev:conta-azul
 ```
 
 ### Option 3: Embedded TypeScript / Node.js Library
@@ -129,7 +136,7 @@ npm run dev:olist
 import { createSidecarApp, loadConfig, blingV3Preset } from "erp-sidecar";
 
 const config = loadConfig(process.env, {
-  erpProvider: "bling-v3", // or "olist-v3"
+  erpProvider: "bling-v3", // "olist-v3" or "conta-azul-v2"
   gatewayMode: "sandbox",  // or "live"
   rateLimitRps: blingV3Preset.rateLimits.recommendedSafeRps,
 });
@@ -150,7 +157,8 @@ const res = await sidecar.proxy.forward({
 
 | Module | Highlights | Main Routes |
 | :--- | :--- | :--- |
-| **ERP Proxy & OAuth2** | Drop-in `/v3/*`, `/Api/v3/*`, `/public-api/v3/*`; single-flight lock; 1-year date guard; 5-step Bling homologation runner | `/v3/*`, `/_sidecar/oauth/authorize`, `/_sidecar/homologate/run` |
+| **ERP Proxy & OAuth2** | Drop-in `/v3/*`, `/v1/*` (Conta Azul), `/Api/v3/*`, `/public-api/v3/*`; single-flight lock; date guards; 5-step Bling homologation runner | `/v3/*`, `/v1/*`, `/_sidecar/oauth/authorize`, `/_sidecar/oauth/revoke` |
+| **Conta Azul API v2** | SPA `#/oauth/authorize`, dual-`v1` `X-CA-Signature-256` webhooks, `error_subtype` + revocation, `conciliacoes_pendentes`, auto `<=15d` NFS-e chunking, built-in local sandbox | `/_sidecar/webhooks/conta-azul`, `/_sidecar/conta-azul/financial-summary`, `/_sidecar/conta-azul/nfse` |
 | **SQL/BI Mirror** | Incremental `dataAlteracaoInicial` sync; `node:sqlite` or PostgreSQL/Supabase (`DATABASE_URL` + Supavisor + RLS) | `/_sidecar/sync/run`, `/_sidecar/bi/summary`, `/_sidecar/bi/low-stock` |
 | **Mercado Pago** | Official `x-signature` HMAC manifest verification; mandatory `X-Idempotency-Key` PIX & refunds; `vw_payment_reconciliation` | `/_sidecar/webhooks/mercadopago`, `/_sidecar/mercadopago/reconciliation`, `/_sidecar/mercadopago/pix` |
 | **Mercado Livre** | OAuth 2.0 + RFC 7636 PKCE (`S256`); `<500ms` fast-ACK webhooks + `/missed_feeds`; `vw_ml_stock_drift` oversell fix & Q&A hub | `/_sidecar/webhooks/mercadolivre`, `/_sidecar/mercadolivre/stock-drift`, `/_sidecar/mercadolivre/questions` |
@@ -162,7 +170,7 @@ const res = await sidecar.proxy.forward({
 
 ## Built-in MCP Server (Claude, Cursor & Antigravity)
 
-ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **23 rate-safe tools** and **3 resources** across ERP BI, customer support, Tax Reform (RTC), Mercado Pago, Mercado Livre, and WhatsApp (Evolution API).
+ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **26 rate-safe tools** and **3 resources** across ERP BI, customer support, Conta Azul Finance/NFS-e, Tax Reform (RTC), Mercado Pago, Mercado Livre, and WhatsApp (Evolution API).
 
 ```json
 {
@@ -179,6 +187,6 @@ ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both 
 
 ## Contributing & License
 
-Contributions, bug reports, new ERP presets (e.g., Conta Azul, Omie), storage adapters (Redis), and BI/n8n templates are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) and open issues.
+Contributions, bug reports, new ERP presets (e.g., Omie, Sankhya), storage adapters (Redis), and BI/n8n templates are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) and open issues.
 
 Distributed under the **MIT License**. See [LICENSE](./LICENSE) and [NOTICE.md](./NOTICE.md).

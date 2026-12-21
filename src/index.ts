@@ -1,15 +1,18 @@
-export { loadConfig, type SidecarConfig } from "./config.js";
+export { loadConfig, type ErpProviderId, type SidecarConfig } from "./config.js";
 export { MetricsRegistry } from "./core/metrics.js";
 export {
   OAuthManager,
+  OAuthTokenError,
   type UpstreamHttpResponse,
   type UpstreamTransport,
 } from "./core/oauth-manager.js";
 export {
   BlingDateRangeError,
   BlingGatewayProxy,
+  ContaAzulDateRangeError,
   LiveUpstreamTransport,
   validateBlingDateRangeParams,
+  validateContaAzulDateRangeParams,
   type ProxyRequestInput,
   type ProxyResult,
 } from "./core/proxy.js";
@@ -27,6 +30,7 @@ export {
   WebhookHub,
   WebhookSignatureError,
   type BlingWebhookPayload,
+  type ContaAzulWebhookEnvelope,
   type WebhookProcessResult,
 } from "./core/webhook-hub.js";
 export {
@@ -34,6 +38,16 @@ export {
   type SanitizedOrderStatus,
   type SanitizedProductStock,
 } from "./modules/assist-service.js";
+export {
+  ContaAzulSandboxServer,
+  type ContaAzulSandboxOptions,
+} from "./modules/conta-azul-sandbox-server.js";
+export {
+  ContaAzulService,
+  type ContaAzulFinancialAccountSummary,
+  type ContaAzulFinancialSummaryReport,
+  type ContaAzulNfseRangeReport,
+} from "./modules/conta-azul-service.js";
 export {
   renderDashboardHtml,
   type DashboardUiOptions,
@@ -102,6 +116,8 @@ export {
 } from "./modules/sandbox-server.js";
 export {
   BlingSyncEngine,
+  resolveNumericEntityId,
+  splitDateRangeIntoChunks,
   splitDateRangeIntoYearlyChunks,
   type SyncExecutionReport,
   type SyncMode,
@@ -109,14 +125,21 @@ export {
   type SyncResource,
 } from "./modules/sync-engine.js";
 export {
+  CONTA_AZUL_VALID_PAGE_SIZES,
   blingV3Preset,
+  computeContaAzulInstallmentStatus,
+  contaAzulV2Preset,
+  contaAzulWebhookEventToPrefixes,
+  getBrasiliaDateIso,
   getProviderPreset,
   listProviderPresets,
   mercadoLivrePreset,
   mercadoLivreTopicToPrefixes,
+  normalizeContaAzulPageSize,
   olistV3Preset,
   olistWebhookEventToPrefixes,
   registerProviderPreset,
+  type ContaAzulPageSize,
   type ErpProviderPreset,
 } from "./providers/index.js";
 export { createSidecarApp, type SidecarRuntime } from "./server.js";
@@ -126,8 +149,10 @@ export {
   encryptSecret,
   generatePkcePair,
   signBlingWebhook,
+  signContaAzulWebhook,
   signMercadoPagoWebhook,
   verifyBlingWebhookSignature,
+  verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
 } from "./storage/crypto.js";
 export {

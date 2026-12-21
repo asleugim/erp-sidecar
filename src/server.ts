@@ -2,10 +2,15 @@ import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SidecarConfig } from "./config.js";
 import { MetricsRegistry } from "./core/metrics.js";
-import { OAuthManager, type UpstreamTransport } from "./core/oauth-manager.js";
+import {
+  OAuthManager,
+  OAuthTokenError,
+  type UpstreamTransport,
+} from "./core/oauth-manager.js";
 import {
   BlingDateRangeError,
   BlingGatewayProxy,
+  ContaAzulDateRangeError,
   LiveUpstreamTransport,
 } from "./core/proxy.js";
 import {
@@ -20,6 +25,8 @@ import {
   WebhookSignatureError,
 } from "./core/webhook-hub.js";
 import { AssistService } from "./modules/assist-service.js";
+import { ContaAzulSandboxServer } from "./modules/conta-azul-sandbox-server.js";
+import { ContaAzulService } from "./modules/conta-azul-service.js";
 import { renderDashboardHtml } from "./modules/dashboard-ui.js";
 import {
   EvolutionApiService,
@@ -77,9 +84,11 @@ export interface SidecarRuntime {
   mercadoPago: MercadoPagoService;
   mercadoLivre: MercadoLivreService;
   evolution: EvolutionApiService;
+  contaAzul: ContaAzulService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
+  contaAzulSandbox: ContaAzulSandboxServer | null;
   init(): Promise<void>;
   close(): Promise<void>;
 }
@@ -101,6 +110,7 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/mercadolivre/oauth/callback",
   "/_sidecar/webhooks/bling",
   "/_sidecar/webhooks/olist",
+  "/_sidecar/webhooks/conta-azul",
   "/_sidecar/webhooks/mercadopago",
   "/_sidecar/webhooks/mercadolivre",
   "/_sidecar/webhooks/evolution",
@@ -145,6 +155,7 @@ export function createSidecarApp(
 
   let sandbox: BlingSandboxServer | null = null;
   let olistSandbox: OlistSandboxServer | null = null;
+  let contaAzulSandbox: ContaAzulSandboxServer | null = null;
   let transport: UpstreamTransport;
 
   if (options.transport) {
@@ -157,6 +168,15 @@ export function createSidecarApp(
         rateLimitPerMinute: Math.max(60, Math.round(config.sandboxRateLimitRps * 60)),
       });
       transport = olistSandbox;
+    } else if (config.erpProvider === "conta-azul-v2") {
+      contaAzulSandbox = new ContaAzulSandboxServer({
+        clientId: config.blingClientId,
+        clientSecret: config.blingClientSecret,
+        webhookSecret: config.contaAzulWebhookSecret,
+        webhookPreviousSecret: config.contaAzulWebhookPreviousSecret,
+        rateLimitRps: config.sandboxRateLimitRps,
+      });
+      transport = contaAzulSandbox;
     } else {
       sandbox = new BlingSandboxServer({
         clientId: config.blingClientId,
@@ -214,6 +234,7 @@ export function createSidecarApp(
     mercadoPago,
     options.evolutionFetcher
   );
+  const contaAzul = new ContaAzulService(config, proxy, oauth);
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -227,6 +248,7 @@ export function createSidecarApp(
     mercadoPago,
     mercadoLivre,
     evolution,
+    contaAzul,
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror!
@@ -278,19 +300,24 @@ export function createSidecarApp(
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0) and Receita Federal RTC calculators (MIT). No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0) and Receita Federal RTC calculators (MIT). No affiliation or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
-        proxy: "/v3/* (or /Api/v3/* and /public-api/v3/*)",
+        proxy: "/v3/* (Bling/Olist), /v1/* (Conta Azul), /Api/v3/* and /public-api/v3/*",
         mcpHttp: "/_sidecar/mcp",
         health: "/_sidecar/health",
         metrics: "/_sidecar/metrics",
         oauthAuthorize: "/_sidecar/oauth/authorize",
+        oauthRevoke: "/_sidecar/oauth/revoke",
         webhooksBling: "/_sidecar/webhooks/bling",
         webhooksOlist: "/_sidecar/webhooks/olist",
+        webhooksContaAzul: "/_sidecar/webhooks/conta-azul",
         webhooksMercadoPago: "/_sidecar/webhooks/mercadopago",
         webhooksMercadoLivre: "/_sidecar/webhooks/mercadolivre",
         webhooksEvolution: "/_sidecar/webhooks/evolution",
+        contaAzulFinancialSummary: "/_sidecar/conta-azul/financial-summary",
+        contaAzulNfse: "/_sidecar/conta-azul/nfse",
+        contaAzulFinancialEntry: "/_sidecar/conta-azul/financial-entry",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
         assist: "/_sidecar/assist/order-status",
@@ -484,7 +511,28 @@ export function createSidecarApp(
         expiresAt: new Date(updated.expiresAt).toISOString(),
       });
     } catch (err) {
+      if (err instanceof OAuthTokenError) {
+        return c.json(
+          {
+            error: err.errorCode ?? "oauth_refresh_failed",
+            error_subtype: err.errorSubtype,
+            message: err.message,
+          },
+          400
+        );
+      }
       return c.json({ error: "oauth_refresh_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.delete("/_sidecar/oauth/revoke", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const companyId = c.req.query("companyId") ?? c.req.query("id_empresa");
+    try {
+      const result = await contaAzul.revokeConnection(tenantId, companyId);
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "oauth_revoke_failed", message: errorMessage(err) }, 400);
     }
   });
 
@@ -549,6 +597,99 @@ export function createSidecarApp(
         return c.json({ error: "invalid_webhook_token", message: err.message }, 401);
       }
       return c.json({ error: "invalid_webhook", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/webhooks/conta-azul", async (c) => {
+    const explicitTenantHeader = Boolean(
+      c.req.header("x-tenant-id") || c.req.query("tenant")
+    );
+    const tenantId = resolveTenantId(c);
+    // Read raw request bytes untouched so X-CA-Signature-256 HMAC verifies exact wire bytes
+    const rawBodyBuffer = Buffer.from(await c.req.arrayBuffer());
+    const rawBody = rawBodyBuffer.toString("utf8");
+    const signatureHeader = c.req.header("x-ca-signature-256");
+    const eventIdHeader = c.req.header("x-ca-event-id");
+    const awaitFanout =
+      c.req.query("sync") === "true"
+        ? true
+        : c.req.query("sync") === "false"
+          ? false
+          : undefined;
+
+    try {
+      const result = await webhookHub.ingestContaAzul({
+        tenantId,
+        explicitTenantHeader,
+        rawBody,
+        rawBodyBuffer,
+        signatureHeader,
+        eventIdHeader,
+        awaitFanout,
+      });
+      // Conta Azul requires HTTP 2xx within 5 seconds without 3xx redirects
+      return c.json(result, result.asyncFanout ? 202 : 200);
+    } catch (err) {
+      if (err instanceof WebhookSignatureError) {
+        return c.json({ error: "invalid_signature", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_webhook", message: errorMessage(err) }, 400);
+    }
+  });
+
+  // --- Conta Azul v2 Operational Helpers (Financial Summary, <=15d Chunked NFS-e, Sync Entry Creation) ---
+  app.get("/_sidecar/conta-azul/financial-summary", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const report = await contaAzul.getFinancialSummary(tenantId, {
+        fromDate: c.req.query("from") ?? c.req.query("data_vencimento_de"),
+        toDate: c.req.query("to") ?? c.req.query("data_vencimento_ate"),
+      });
+      return c.json(report, 200);
+    } catch (err) {
+      return c.json({ error: "conta_azul_financial_error", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.get("/_sidecar/conta-azul/nfse", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const from = c.req.query("data_competencia_de") ?? c.req.query("from") ?? "";
+    const to = c.req.query("data_competencia_ate") ?? c.req.query("to") ?? "";
+    if (!from || !to) {
+      return c.json(
+        { error: "Provide data_competencia_de and data_competencia_ate (YYYY-MM-DD)." },
+        400
+      );
+    }
+    const pageSize = c.req.query("tamanho_pagina")
+      ? Number(c.req.query("tamanho_pagina"))
+      : undefined;
+    try {
+      const report = await contaAzul.listNfseAcrossDateRange(tenantId, {
+        dataCompetenciaDe: from,
+        dataCompetenciaAte: to,
+        pageSize,
+      });
+      return c.json(report, 200);
+    } catch (err) {
+      return c.json({ error: "conta_azul_nfse_error", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/conta-azul/financial-entry", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      kind?: string;
+      payload?: Record<string, unknown>;
+    };
+    const kind = body.kind === "payable" ? "payable" : "receivable";
+    const entryPayload =
+      body.payload && typeof body.payload === "object" ? body.payload : (body as Record<string, unknown>);
+    try {
+      const result = await contaAzul.createFinancialEntry(tenantId, kind, entryPayload);
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: "conta_azul_entry_error", message: errorMessage(err) }, 400);
     }
   });
 
@@ -1404,7 +1545,7 @@ export function createSidecarApp(
 
   // --- Sandbox Utilities (enabled only in sandbox mode) ---
   app.post("/_sidecar/sandbox/emit-webhook", async (c) => {
-    if (!sandbox) {
+    if (!sandbox && !contaAzulSandbox) {
       return c.json(
         { error: "Sandbox utilities are only available when GATEWAY_MODE=sandbox." },
         404
@@ -1413,9 +1554,46 @@ export function createSidecarApp(
     const tenantId = resolveTenantId(c);
     const body = (await c.req.json().catch(() => ({}))) as {
       event?: string;
+      tipo?: string;
       eventId?: string;
+      idEmpresa?: number;
+      includePreviousSecret?: boolean;
       data?: Record<string, unknown>;
+      dados?: Record<string, unknown>;
     };
+
+    if (contaAzulSandbox) {
+      const tipo = body.tipo ?? body.event ?? "parcela.atualizada";
+      const dados = body.dados ?? body.data ?? {
+        id: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
+        versao: 1,
+        status: "PENDENTE",
+        valor_pago: 400,
+        nao_pago: 538.9,
+        data_vencimento: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+        valor_composicao: { valor_bruto: 938.9, valor_liquido: 938.9 },
+      };
+      const signed = contaAzulSandbox.createSignedWebhook({
+        tipo,
+        idNotificacao: body.eventId,
+        idEmpresa: body.idEmpresa,
+        includePreviousSecret: body.includePreviousSecret,
+        dados,
+      });
+      const result = await webhookHub.ingestContaAzul({
+        tenantId,
+        rawBody: signed.rawBody,
+        signatureHeader: signed.signatureHeader,
+        eventIdHeader: signed.eventIdHeader,
+      });
+      return c.json({
+        simulated: true,
+        provider: "conta-azul-v2",
+        signatureHeader: signed.signatureHeader,
+        eventIdHeader: signed.eventIdHeader,
+        result,
+      });
+    }
 
     const event = body.event ?? "stock.updated";
     const data = body.data ?? {
@@ -1423,7 +1601,7 @@ export function createSidecarApp(
       saldoFisicoTotal: 5,
     };
 
-    const signed = sandbox.createSignedWebhook({
+    const signed = sandbox!.createSignedWebhook({
       event,
       eventId: body.eventId,
       data,
@@ -1442,12 +1620,13 @@ export function createSidecarApp(
     });
   });
 
-  // --- Transparent ERP v3 Reverse Proxy (/v3/*, /Api/v3/* and /public-api/v3/*) ---
+  // --- Transparent ERP Reverse Proxy (/v3/*, /Api/v3/*, /public-api/v3/* and Conta Azul /v1/*) ---
   const handleProxy = async (c: Context) => {
     const tenantId = resolveTenantId(c);
     const url = new URL(c.req.url);
-    const strippedPath =
-      url.pathname.replace(/^\/(?:Api\/|public-api\/)?v3/i, "") || "/";
+    const strippedPath = url.pathname.startsWith("/v1/")
+      ? url.pathname
+      : url.pathname.replace(/^\/(?:Api\/|public-api\/)?v3/i, "") || "/";
     const pathWithQuery = `${strippedPath}${url.search}`;
 
     const rawHeaders: Record<string, string> = {};
@@ -1486,6 +1665,9 @@ export function createSidecarApp(
       if (err instanceof BlingDateRangeError) {
         return c.json(err.toBlingErrorResponse(), 400);
       }
+      if (err instanceof ContaAzulDateRangeError) {
+        return c.json(err.toContaAzulErrorResponse(), 400);
+      }
       if (err instanceof QuotaExceededError) {
         return c.json(
           { error: "quota_exceeded", message: err.message },
@@ -1507,6 +1689,7 @@ export function createSidecarApp(
     }
   };
 
+  app.all("/v1/*", handleProxy);
   app.all("/v3/*", handleProxy);
   app.all("/Api/v3/*", handleProxy);
   app.all("/public-api/v3/*", handleProxy);
@@ -1527,9 +1710,11 @@ export function createSidecarApp(
     mercadoPago,
     mercadoLivre,
     evolution,
+    contaAzul,
     mcp,
     sandbox,
     olistSandbox,
+    contaAzulSandbox,
     async init() {
       await store.init();
     },
@@ -1604,7 +1789,7 @@ function renderOAuthCallbackHtml(params: {
     <h1>${title}</h1>
     ${details}
     <a class="btn" href="/_sidecar/ui">Abrir Dashboard ERP Sidecar</a>
-    <footer>Projeto independente, open source (MIT) e nao oficial. Bling: LWSA S/A (CNPJ 02.351.877/0011-24). Olist/Tiny: Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Mercado Livre: Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41).</footer>
+    <footer>Projeto independente, open source (MIT) e nao oficial. Bling: LWSA S/A (CNPJ 02.351.877/0011-24). Olist/Tiny: Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul: Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38). Mercado Livre: Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41).</footer>
   </main>
 </body>
 </html>`;

@@ -6,12 +6,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-23%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-26%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor--antigravity)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
 
 > 🇧🇷 **Português** | [🇺🇸 Read in English (README.en.md)](./README.en.md)
 
-**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3 e Olist ERP v3 (antigo Tiny ERP), em um único projeto open source (MIT).**
+**Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3, Olist ERP v3 (antigo Tiny ERP) e Conta Azul API v2, em um único projeto open source (MIT).**
 
 <p align="center">
   <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Dashboard /_sidecar/ui rodando via npx -y erp-sidecar start --mode sandbox: Visão Geral BI, Stock Drift Mercado Livre, WhatsApp Bot @lid (Evolution API) e Simulação IBS/CBS (Reforma Tributária)" width="100%" />
@@ -40,12 +40,13 @@
 >
 > - A marca **[Bling](https://www.bling.com.br/)** (ERP / sistema de gestão) é de propriedade da **[LWSA S/A](https://www.econodata.com.br/consulta-empresa/02351877001124-lwsa-sa)**, inscrita no **CNPJ sob o nº 02.351.877/0011-24**.
 > - A marca **[Olist ERP](https://erp.olist.com/)** (antigo Tiny ERP) é de propriedade da **Olist Serviços Digitais LTDA**, inscrita no **CNPJ sob o nº 18.552.346/0001-68**.
+> - A marca **[Conta Azul](https://contaazul.com/)** é de propriedade da **Conta Azul Software Ltda.**, inscrita no **CNPJ sob o nº 05.206.246/0001-38** (serviços de pagamento pela **Contaazul Instituição de Pagamento Ltda.**, **CNPJ 47.381.104/0001-57**).
 > - A marca **[Mercado Pago](https://www.mercadopago.com.br/)** é de propriedade da **Mercado Pago Instituição de Pagamento Ltda.**, inscrita no **CNPJ sob o nº 10.573.521/0001-91**.
 > - A marca **[Mercado Livre](https://www.mercadolivre.com.br/)** é operada no Brasil pela **Ebazar.com.br Ltda.**, inscrita no **CNPJ sob o nº 03.007.331/0001-41**.
 > - A integração opcional com a **[Evolution API](https://docs.evolutionfoundation.com.br/)** (Apache 2.0) ocorre exclusivamente via HTTP; **WhatsApp** é marca registrada da Meta Platforms, Inc.
 > - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
 >
-> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
+> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Conta Azul Software Ltda., da Contaazul Instituição de Pagamento Ltda., da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
 
 ---
 
@@ -101,6 +102,9 @@ npx -y erp-sidecar start --mode sandbox
 
 # Ou Olist ERP v3 (antigo Tiny ERP) Sandbox
 npx -y erp-sidecar start --provider olist-v3 --mode sandbox
+
+# Ou Conta Azul API v2 Sandbox (inclui OAuth SPA hash, Financeiro 201, NFS-e e Webhooks X-CA-Signature-256)
+npx -y erp-sidecar start --provider conta-azul-v2 --mode sandbox
 ```
 
 ### Opção 2 — Docker (imagem oficial GHCR `amd64` / `arm64`)
@@ -340,9 +344,20 @@ RTC_DANFSE_URL=http://localhost:8083
 
 ---
 
+## Conta Azul API v2 (`--provider conta-azul-v2`)
+
+Integração completa com a nova **[API v2 da Conta Azul](https://developers.contaazul.com/)** (`https://api-v2.contaazul.com`), incluindo **Sandbox Local embutido** (já que a Conta Azul não oferece sandbox isolado):
+
+- **OAuth 2.0 atualizado (ago–out/2026):** monta a URL SPA `https://login.contaazul.com/#/oauth/authorize?...` preservando os parâmetros após `#/oauth/authorize?`, escopo fixo `openid+profile+aws.cognito.signin.user.admin`, `Authorization: Basic`, Single-Flight Lock para `refresh_token` rotativo (2 anos), leitura de `error_subtype` (`access_revoked`, `invalid_refresh_token`, `invalid_client`) e revogação programática (`DELETE /_sidecar/oauth/revoke` → `DELETE /oauth/connections/{id_empresa}`).
+- **Rate Limit & Proxy Transparente `/v1/*`:** pacing seguro de `8 req/s` (abaixo do limite oficial de `10 req/s` e `600 req/min`), suporte a `Retry-After` no formato `429 too_many_requests`, trava preventiva de janela ≤15 dias para NFS-e e ≤365 dias para financeiro.
+- **Webhooks oficiais `X-CA-Signature-256` (`POST /_sidecar/webhooks/conta-azul`):** verificação HMAC-SHA256 sobre os bytes brutos (`t.<rawBody>` com chave literal `whsec_*`), suporte a **rotação sem downtime (`dual-v1`, 24h)** via `CONTAAZUL_WEBHOOK_PREVIOUS_SECRET`, anti-replay `±5 min`, descarte limpo de evento de teste (`id_empresa: 0`), roteamento multi-tenant via `id_empresa` (`/v1/pessoas/conta-conectada`), proteção contra entregas fora de ordem (`dados.versao` + `ocorrido_em`) e cálculo automático de status derivado (`PERDIDO`, `RECEBIDO_PARCIAL`, `ATRASADO`).
+- **Financeiro síncrono (`201`) & NFS-e fatiada (≤15 dias):** `GET /_sidecar/conta-azul/financial-summary` (contas bancárias + `conciliacoes_pendentes`, contas a receber/pagar e atrasados), `POST /_sidecar/conta-azul/financial-entry` (pós-breaking-change `18/10/2026`, sem protocolo) e `GET /_sidecar/conta-azul/nfse` com fatiamento automático em blocos de 15 dias + MCP (`erp_ca_financial_summary`, `erp_ca_nfse_list`, `erp_ca_revoke_connection`).
+
+---
+
 ## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor & Antigravity)
 
-O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **23 ferramentas** seguras contra rate limit (BI/ERP, Pós-Venda, Proxy `GET`, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas e WhatsApp/Evolution API) e 3 resources.
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **26 ferramentas** seguras contra rate limit (BI/ERP, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas e WhatsApp/Evolution API) e 3 resources.
 
 Configuração via `stdio`:
 ```json

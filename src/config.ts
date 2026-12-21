@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { blingV3Preset, olistV3Preset } from "./providers/index.js";
+import {
+  blingV3Preset,
+  contaAzulV2Preset,
+  olistV3Preset,
+} from "./providers/index.js";
+
+export type ErpProviderId = "bling-v3" | "olist-v3" | "conta-azul-v2";
 
 const numberFromEnv = (fallback: number) =>
   z.preprocess((val) => {
@@ -18,7 +24,7 @@ const booleanFromEnv = (fallback: boolean | undefined) =>
   }, z.boolean().optional());
 
 const configSchema = z.object({
-  erpProvider: z.enum(["bling-v3", "olist-v3"]).default("bling-v3"),
+  erpProvider: z.enum(["bling-v3", "olist-v3", "conta-azul-v2"]).default("bling-v3"),
   gatewayMode: z.enum(["sandbox", "live"]).default("sandbox"),
   host: z.string().min(1).default("0.0.0.0"),
   port: numberFromEnv(8080).pipe(z.number().int().min(1).max(65535)),
@@ -45,6 +51,12 @@ const configSchema = z.object({
     .default("https://www.bling.com.br/Api/v3/oauth/authorize"),
   oauthTokenUrl: z.string().url().default("https://api.bling.com.br/Api/v3/oauth/token"),
   olistWebhookToken: z.string().optional(),
+  contaAzulWebhookSecret: z
+    .string()
+    .min(1)
+    .default("whsec_sandbox_contaazul_secret_key_for_local_testing"),
+  contaAzulWebhookPreviousSecret: z.string().optional(),
+  contaAzulWebhookMaxAgeSec: numberFromEnv(300).pipe(z.number().int().min(0)),
 
   // Optional Receita Federal RTC (Reforma Tributaria do Consumo - MIT) calculator services
   rtcRegularUrl: z.string().url().optional(),
@@ -88,7 +100,7 @@ const configSchema = z.object({
 
   rateLimitRps: numberFromEnv(2.5).pipe(z.number().positive().max(100)),
   rateLimitDaily: numberFromEnv(120000).pipe(z.number().int().positive()),
-  rateLimitAuthPerMin: numberFromEnv(10).pipe(z.number().int().positive().max(20)),
+  rateLimitAuthPerMin: numberFromEnv(10).pipe(z.number().int().positive().max(60)),
   circuitBreakerErrorThreshold: numberFromEnv(40).pipe(z.number().int().positive()),
   circuitBreakerWindowMs: numberFromEnv(10000).pipe(z.number().int().positive()),
   circuitBreakerCooldownMs: numberFromEnv(30000).pipe(z.number().int().positive()),
@@ -121,8 +133,13 @@ export function loadConfig(
 
   const resolvedProvider = (overrides.erpProvider ??
     env.ERP_PROVIDER ??
-    "bling-v3") as "bling-v3" | "olist-v3";
-  const preset = resolvedProvider === "olist-v3" ? olistV3Preset : blingV3Preset;
+    "bling-v3") as ErpProviderId;
+  const preset =
+    resolvedProvider === "olist-v3"
+      ? olistV3Preset
+      : resolvedProvider === "conta-azul-v2"
+        ? contaAzulV2Preset
+        : blingV3Preset;
 
   const resolvedDatabaseUrl =
     overrides.databaseUrl !== undefined
@@ -137,40 +154,64 @@ export function loadConfig(
   const resolvedClientId =
     overrides.blingClientId ??
     env.ERP_CLIENT_ID ??
-    (resolvedProvider === "olist-v3" ? env.OLIST_CLIENT_ID : undefined) ??
+    (resolvedProvider === "olist-v3"
+      ? env.OLIST_CLIENT_ID
+      : resolvedProvider === "conta-azul-v2"
+        ? env.CONTAAZUL_CLIENT_ID
+        : undefined) ??
     env.BLING_CLIENT_ID ??
     "sandbox-client-id";
 
   const resolvedClientSecret =
     overrides.blingClientSecret ??
     env.ERP_CLIENT_SECRET ??
-    (resolvedProvider === "olist-v3" ? env.OLIST_CLIENT_SECRET : undefined) ??
+    (resolvedProvider === "olist-v3"
+      ? env.OLIST_CLIENT_SECRET
+      : resolvedProvider === "conta-azul-v2"
+        ? env.CONTAAZUL_CLIENT_SECRET
+        : undefined) ??
     env.BLING_CLIENT_SECRET ??
     "sandbox-client-secret";
 
   const resolvedRedirectUri =
     overrides.blingRedirectUri ??
     env.ERP_REDIRECT_URI ??
-    (resolvedProvider === "olist-v3" ? env.OLIST_REDIRECT_URI : undefined) ??
+    (resolvedProvider === "olist-v3"
+      ? env.OLIST_REDIRECT_URI
+      : resolvedProvider === "conta-azul-v2"
+        ? env.CONTAAZUL_REDIRECT_URI
+        : undefined) ??
     env.BLING_REDIRECT_URI ??
     "http://localhost:8080/_sidecar/oauth/callback";
 
   const resolvedUpstreamBaseUrl =
     overrides.blingUpstreamBaseUrl ??
     env.ERP_UPSTREAM_BASE_URL ??
-    (resolvedProvider === "olist-v3" ? env.OLIST_UPSTREAM_BASE_URL : env.BLING_UPSTREAM_BASE_URL) ??
+    (resolvedProvider === "olist-v3"
+      ? env.OLIST_UPSTREAM_BASE_URL
+      : resolvedProvider === "conta-azul-v2"
+        ? env.CONTAAZUL_UPSTREAM_BASE_URL
+        : env.BLING_UPSTREAM_BASE_URL) ??
     preset.upstreamBaseUrl;
 
   const resolvedAuthorizeUrl =
     overrides.blingAuthorizeUrl ??
     env.ERP_AUTHORIZE_URL ??
-    (resolvedProvider === "olist-v3" ? env.OLIST_AUTHORIZE_URL : env.BLING_AUTHORIZE_URL) ??
+    (resolvedProvider === "olist-v3"
+      ? env.OLIST_AUTHORIZE_URL
+      : resolvedProvider === "conta-azul-v2"
+        ? env.CONTAAZUL_AUTHORIZE_URL
+        : env.BLING_AUTHORIZE_URL) ??
     preset.oauthAuthorizeUrl;
 
   const resolvedTokenUrl =
     overrides.oauthTokenUrl ??
     env.ERP_TOKEN_URL ??
-    (resolvedProvider === "olist-v3" ? env.OLIST_TOKEN_URL : undefined) ??
+    (resolvedProvider === "olist-v3"
+      ? env.OLIST_TOKEN_URL
+      : resolvedProvider === "conta-azul-v2"
+        ? env.CONTAAZUL_TOKEN_URL
+        : undefined) ??
     preset.oauthTokenUrl;
 
   const raw = {
@@ -195,6 +236,16 @@ export function loadConfig(
       overrides.olistWebhookToken !== undefined
         ? overrides.olistWebhookToken
         : env.OLIST_WEBHOOK_TOKEN || undefined,
+    contaAzulWebhookSecret:
+      overrides.contaAzulWebhookSecret ??
+      env.CONTAAZUL_WEBHOOK_SECRET ??
+      "whsec_sandbox_contaazul_secret_key_for_local_testing",
+    contaAzulWebhookPreviousSecret:
+      overrides.contaAzulWebhookPreviousSecret !== undefined
+        ? overrides.contaAzulWebhookPreviousSecret
+        : env.CONTAAZUL_WEBHOOK_PREVIOUS_SECRET || undefined,
+    contaAzulWebhookMaxAgeSec:
+      overrides.contaAzulWebhookMaxAgeSec ?? env.CONTAAZUL_WEBHOOK_MAX_AGE_SEC,
 
     rtcRegularUrl:
       overrides.rtcRegularUrl !== undefined
@@ -324,7 +375,10 @@ export function loadConfig(
         : true),
 
     syncIntervalMinutes: overrides.syncIntervalMinutes ?? env.SYNC_INTERVAL_MINUTES,
-    sandboxRateLimitRps: overrides.sandboxRateLimitRps ?? env.SANDBOX_RATE_LIMIT_RPS,
+    sandboxRateLimitRps:
+      overrides.sandboxRateLimitRps ??
+      env.SANDBOX_RATE_LIMIT_RPS ??
+      preset.rateLimits.officialRps,
   };
 
   return configSchema.parse(raw);

@@ -1,7 +1,15 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
+import {
+  computeContaAzulInstallmentStatus,
+  contaAzulWebhookEventToPrefixes,
+} from "../providers/conta-azul-v2.js";
 import { olistWebhookEventToPrefixes } from "../providers/olist-v3.js";
-import { timingSafeStringEqual, verifyBlingWebhookSignature } from "../storage/crypto.js";
+import {
+  timingSafeStringEqual,
+  verifyBlingWebhookSignature,
+  verifyContaAzulWebhookSignature,
+} from "../storage/crypto.js";
 import type { StorageAdapter, WebhookDlqRecord } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 import { sleep } from "./rate-limiter.js";
@@ -22,6 +30,9 @@ export interface BlingWebhookPayload {
 export interface WebhookProcessResult {
   accepted: boolean;
   deduplicated: boolean;
+  testEvent?: boolean;
+  staleOutOfOrder?: boolean;
+  derivedStatus?: string;
   asyncFanout: boolean;
   resolvedTenantId: string;
   eventId: string;
@@ -34,6 +45,21 @@ export interface WebhookProcessResult {
     error?: string;
     dlqId?: number;
   }>;
+}
+
+export interface ContaAzulWebhookEnvelope {
+  versao?: string;
+  id_notificacao?: string;
+  tipo: string;
+  id_empresa: number | string;
+  ocorrido_em?: string;
+  dados?: Record<string, unknown>;
+}
+
+interface ContaAzulVersionWatermark {
+  versao: number;
+  ocorridoEmMs: number;
+  deleted: boolean;
 }
 
 export type WebhookSyncHandler = (
@@ -59,6 +85,7 @@ export class WebhookHub {
   private readonly syncHandlers: WebhookSyncHandler[] = [];
   private readonly fetcher: FanoutFetcher;
   private readonly pendingFanouts = new Set<Promise<void>>();
+  private readonly contaAzulWatermarks = new Map<string, ContaAzulVersionWatermark>();
 
   constructor(
     private readonly config: SidecarConfig,
@@ -408,6 +435,261 @@ export class WebhookHub {
     };
   }
 
+  /**
+   * Ingests official Conta Azul v2 webhooks (`POST /_sidecar/webhooks/conta-azul`).
+   *
+   * Faithfully implements `developers.contaazul.com/webhooks`:
+   * 1. Verifies `X-CA-Signature-256` (`t=<unix>,v1=<hex>[,v1=<hex_prev>]`) over raw bytes using literal `whsec_*` key + 5-min anti-replay
+   * 2. Accepts portal test events (`id_empresa === 0`) with 2xx without mutating real tenant data
+   * 3. Auto-routes multi-tenant deliveries via `id_empresa` (matches `GET /v1/pessoas/conta-conectada`)
+   * 4. Deduplicates retries/resends via `X-CA-Event-Id` / `id_notificacao`
+   * 5. Guards against out-of-order deliveries using `dados.versao` + `ocorrido_em` tie-breaker (payments/baixas keep `versao` unchanged!)
+   * 6. Computes official derived installment status (`PERDIDO`, `RECEBIDO_PARCIAL`, `ATRASADO`)
+   * 7. Invalidates affected GET cache prefixes, updates local SQL mirror, and fans out asynchronously (<5s SLA) with DLQ
+   */
+  async ingestContaAzul(params: {
+    tenantId?: string;
+    explicitTenantHeader?: boolean;
+    rawBody: string;
+    rawBodyBuffer?: Buffer;
+    signatureHeader: string | undefined;
+    eventIdHeader?: string | undefined;
+    awaitFanout?: boolean;
+    nowMs?: number;
+  }): Promise<WebhookProcessResult> {
+    this.metrics.inc("webhooksReceived");
+
+    const verification = verifyContaAzulWebhookSignature({
+      rawBody: params.rawBodyBuffer ?? params.rawBody,
+      signatureHeader: params.signatureHeader,
+      secret: this.config.contaAzulWebhookSecret,
+      previousSecret: this.config.contaAzulWebhookPreviousSecret,
+      maxAgeSeconds: this.config.contaAzulWebhookMaxAgeSec,
+      nowMs: params.nowMs,
+    });
+
+    if (!verification.valid) {
+      this.metrics.inc("webhooksRejectedSignature");
+      throw new WebhookSignatureError(
+        verification.reason ?? "Invalid or missing X-CA-Signature-256 HMAC signature."
+      );
+    }
+
+    let envelope: ContaAzulWebhookEnvelope;
+    try {
+      envelope = JSON.parse(params.rawBody) as ContaAzulWebhookEnvelope;
+    } catch {
+      throw new Error("Conta Azul webhook body is not valid JSON.");
+    }
+
+    if (!envelope.tipo || typeof envelope.tipo !== "string") {
+      throw new Error("Conta Azul webhook JSON payload missing required 'tipo' field.");
+    }
+
+    const eventId =
+      (params.eventIdHeader && params.eventIdHeader.trim().length > 0
+        ? params.eventIdHeader.trim()
+        : undefined) ??
+      (typeof envelope.id_notificacao === "string" && envelope.id_notificacao.trim().length > 0
+        ? envelope.id_notificacao.trim()
+        : `ca-${crypto.createHash("sha256").update(params.rawBody).digest("hex").slice(0, 32)}`);
+
+    const companyIdNum = Number(envelope.id_empresa);
+    const companyIdStr =
+      envelope.id_empresa !== undefined && envelope.id_empresa !== null
+        ? String(envelope.id_empresa).trim()
+        : "";
+
+    const shouldRunAsync =
+      params.awaitFanout !== undefined
+        ? !params.awaitFanout
+        : this.config.webhookAsyncFanout;
+
+    // Official rule: Portal test events carry `id_empresa === 0`; respond 2xx and ignore persistence.
+    if (companyIdNum === 0) {
+      return {
+        accepted: true,
+        deduplicated: false,
+        testEvent: true,
+        asyncFanout: false,
+        resolvedTenantId: params.tenantId ?? "default",
+        eventId,
+        event: envelope.tipo,
+        cacheInvalidatedEntries: 0,
+        fanoutResults: [],
+      };
+    }
+
+    let resolvedTenantId = params.tenantId ?? "default";
+    if (!params.explicitTenantHeader && companyIdStr) {
+      const mapped = await this.store.getTenantByCompanyId(companyIdStr);
+      if (mapped) {
+        resolvedTenantId = mapped;
+      }
+    }
+
+    const isNew = await this.store.recordWebhookEventIfNew({
+      eventId,
+      tenantId: resolvedTenantId,
+      event: envelope.tipo,
+      companyId: companyIdStr,
+      payloadJson: params.rawBody,
+      receivedAt: Date.now(),
+    });
+
+    if (!isNew) {
+      this.metrics.inc("webhooksDeduplicated");
+      return {
+        accepted: true,
+        deduplicated: true,
+        asyncFanout: shouldRunAsync,
+        resolvedTenantId,
+        eventId,
+        event: envelope.tipo,
+        cacheInvalidatedEntries: 0,
+        fanoutResults: [],
+      };
+    }
+
+    const dados =
+      envelope.dados && typeof envelope.dados === "object" ? envelope.dados : {};
+    const entityId = typeof dados.id === "string" ? dados.id : String(dados.id ?? "");
+    const eventTipoLower = envelope.tipo.toLowerCase();
+    const isDeleteEvent = eventTipoLower.endsWith(".excluida");
+    const entityKind = eventTipoLower.split(".")[0] ?? "entity";
+    const incomingVersao = Number(dados.versao ?? 0);
+    const incomingOcorridoMs = envelope.ocorrido_em
+      ? Date.parse(envelope.ocorrido_em)
+      : Date.now();
+    const safeOcorridoMs = Number.isNaN(incomingOcorridoMs) ? Date.now() : incomingOcorridoMs;
+
+    let staleOutOfOrder = false;
+    if (entityId) {
+      const wmKey = `${resolvedTenantId}:${entityKind}:${entityId}`;
+      const prev = this.contaAzulWatermarks.get(wmKey);
+      if (prev) {
+        if (prev.deleted && incomingVersao <= prev.versao) {
+          staleOutOfOrder = true;
+        } else if (incomingVersao < prev.versao) {
+          staleOutOfOrder = true;
+        } else if (
+          incomingVersao === prev.versao &&
+          !isDeleteEvent &&
+          safeOcorridoMs < prev.ocorridoEmMs
+        ) {
+          staleOutOfOrder = true;
+        }
+      }
+      if (!staleOutOfOrder) {
+        this.contaAzulWatermarks.set(wmKey, {
+          versao: incomingVersao,
+          ocorridoEmMs: safeOcorridoMs,
+          deleted: isDeleteEvent,
+        });
+      }
+    }
+
+    const derivedStatus =
+      eventTipoLower === "parcela.criada" || eventTipoLower === "parcela.atualizada"
+        ? computeContaAzulInstallmentStatus(dados)
+        : undefined;
+
+    let invalidated = 0;
+    for (const prefix of contaAzulWebhookEventToPrefixes(envelope.tipo)) {
+      invalidated += this.cache.invalidateByResource(resolvedTenantId, prefix);
+    }
+
+    if (!staleOutOfOrder) {
+      const normalizedEvent = normalizeContaAzulEventForSync(envelope.tipo);
+      const enrichedData: Record<string, unknown> = derivedStatus
+        ? { ...dados, status_calculado: derivedStatus }
+        : dados;
+      for (const handler of this.syncHandlers) {
+        await handler(resolvedTenantId, {
+          eventId,
+          date: envelope.ocorrido_em,
+          version: envelope.versao,
+          event: normalizedEvent,
+          companyId: companyIdStr,
+          data: enrichedData,
+        });
+      }
+    }
+
+    const signature = params.signatureHeader ?? "";
+
+    const executeFanout = async (): Promise<WebhookProcessResult["fanoutResults"]> => {
+      const results: WebhookProcessResult["fanoutResults"] = [];
+      for (const targetUrl of this.config.webhookFanoutTargets) {
+        const delivery = await this.deliverWithRetry(targetUrl, params.rawBody, signature, {
+          tenantId: resolvedTenantId,
+          eventId,
+          event: envelope.tipo,
+          signatureHeaderName: "X-CA-Signature-256",
+        });
+        if (delivery.ok) {
+          this.metrics.inc("webhooksFanoutSucceeded");
+          results.push({ targetUrl, ok: true, attempts: delivery.attempts });
+        } else {
+          this.metrics.inc("webhooksFanoutFailed");
+          const now = Date.now();
+          const dlqId = await this.store.insertWebhookDlq({
+            eventId,
+            tenantId: resolvedTenantId,
+            targetUrl,
+            payloadJson: params.rawBody,
+            signature,
+            attempts: delivery.attempts,
+            lastError: delivery.error ?? "Unknown delivery error",
+            status: "failed",
+            createdAt: now,
+            updatedAt: now,
+          });
+          results.push({
+            targetUrl,
+            ok: false,
+            attempts: delivery.attempts,
+            error: delivery.error,
+            dlqId,
+          });
+        }
+      }
+      return results;
+    };
+
+    if (shouldRunAsync && this.config.webhookFanoutTargets.length > 0) {
+      const bgTask = executeFanout().then(() => undefined);
+      this.pendingFanouts.add(bgTask);
+      void bgTask.finally(() => this.pendingFanouts.delete(bgTask));
+      return {
+        accepted: true,
+        deduplicated: false,
+        staleOutOfOrder,
+        derivedStatus,
+        asyncFanout: true,
+        resolvedTenantId,
+        eventId,
+        event: envelope.tipo,
+        cacheInvalidatedEntries: invalidated,
+        fanoutResults: [],
+      };
+    }
+
+    const fanoutResults = await executeFanout();
+    return {
+      accepted: true,
+      deduplicated: false,
+      staleOutOfOrder,
+      derivedStatus,
+      asyncFanout: false,
+      resolvedTenantId,
+      eventId,
+      event: envelope.tipo,
+      cacheInvalidatedEntries: invalidated,
+      fanoutResults,
+    };
+  }
+
   async replayDlqEntry(id: number): Promise<{ ok: boolean; entry: WebhookDlqRecord; error?: string }> {
     const entry = await this.store.getWebhookDlqById(id);
     if (!entry) {
@@ -452,10 +734,16 @@ export class WebhookHub {
     targetUrl: string,
     rawBody: string,
     signature: string,
-    meta: { tenantId: string; eventId: string; event: string }
+    meta: {
+      tenantId: string;
+      eventId: string;
+      event: string;
+      signatureHeaderName?: string;
+    }
   ): Promise<{ ok: boolean; attempts: number; error?: string }> {
     let attempts = 0;
     let lastError = "";
+    const sigHeader = meta.signatureHeaderName ?? "X-Bling-Signature-256";
 
     while (attempts < this.config.webhookFanoutMaxAttempts) {
       attempts += 1;
@@ -470,7 +758,7 @@ export class WebhookHub {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Bling-Signature-256": signature,
+            [sigHeader]: signature,
             "X-Sidecar-Event-Id": meta.eventId,
             "X-Sidecar-Event": meta.event,
             "X-Sidecar-Tenant": meta.tenantId,
@@ -518,4 +806,11 @@ function normalizeOlistEventForSync(rawEvent: string): string {
   }
   if (lower.includes("produto") || lower.includes("product")) return "product.updated";
   return rawEvent;
+}
+
+function normalizeContaAzulEventForSync(rawEvent: string): string {
+  const lower = rawEvent.toLowerCase();
+  if (lower === "pessoa.atualizada") return "contact.updated";
+  if (lower === "pessoa.excluida") return "contact.deleted";
+  return lower;
 }

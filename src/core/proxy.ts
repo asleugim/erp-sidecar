@@ -113,6 +113,78 @@ export class BlingDateRangeError extends Error {
 }
 
 const MAX_BLING_DATE_RANGE_DAYS = 365;
+const MAX_CONTAAZUL_NFSE_RANGE_DAYS = 15;
+
+export class ContaAzulDateRangeError extends Error {
+  readonly status = 400;
+  readonly fieldPair: [string, string];
+  readonly maxDays: number;
+
+  constructor(startParam: string, endParam: string, daysSpan: number, maxDays: number) {
+    super(
+      `Conta Azul date filter range (${startParam} -> ${endParam}) spans ${daysSpan} days, exceeding the official maximum of ${maxDays} days.`
+    );
+    this.name = "ContaAzulDateRangeError";
+    this.fieldPair = [startParam, endParam];
+    this.maxDays = maxDays;
+  }
+
+  toContaAzulErrorResponse(): Record<string, unknown> {
+    return {
+      error: `Intervalo de datas (${this.fieldPair[0]} -> ${this.fieldPair[1]}) superior ao limite oficial de ${this.maxDays} dias da Conta Azul, bloqueado preventivamente pelo ERP Sidecar.`,
+    };
+  }
+}
+
+/**
+ * Pre-flight guard for Conta Azul API v2 documented date-range limits:
+ * - `GET /v1/notas-fiscais-servico`: `data_competencia_de`/`data_competencia_ate` <= 15 days
+ * - `GET /v1/financeiro/contas-a-pagar` & `contas-a-receber`: `*_de`/`*_ate` <= 365 days
+ */
+export function validateContaAzulDateRangeParams(pathWithQuery: string): void {
+  const queryIndex = pathWithQuery.indexOf("?");
+  if (queryIndex === -1) return;
+
+  const pathname = pathWithQuery.slice(0, queryIndex);
+  const params = new URLSearchParams(pathWithQuery.slice(queryIndex + 1));
+
+  if (pathname === "/v1/notas-fiscais-servico") {
+    const startRaw = params.get("data_competencia_de");
+    const endRaw = params.get("data_competencia_ate");
+    if (startRaw && endRaw) {
+      const startMs = Date.parse(startRaw.replace(" ", "T"));
+      const endMs = Date.parse(endRaw.replace(" ", "T"));
+      if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
+        const diffDays = Math.ceil(Math.abs(endMs - startMs) / 86_400_000);
+        if (diffDays > MAX_CONTAAZUL_NFSE_RANGE_DAYS) {
+          throw new ContaAzulDateRangeError(
+            "data_competencia_de",
+            "data_competencia_ate",
+            diffDays,
+            MAX_CONTAAZUL_NFSE_RANGE_DAYS
+          );
+        }
+      }
+    }
+    return;
+  }
+
+  if (pathname.startsWith("/v1/financeiro/")) {
+    for (const [key, startRaw] of params.entries()) {
+      if (!key.endsWith("_de")) continue;
+      const endKey = `${key.slice(0, -"_de".length)}_ate`;
+      const endRaw = params.get(endKey);
+      if (!endRaw) continue;
+      const startMs = Date.parse(startRaw.replace(" ", "T"));
+      const endMs = Date.parse(endRaw.replace(" ", "T"));
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+      const diffDays = Math.ceil(Math.abs(endMs - startMs) / 86_400_000);
+      if (diffDays > MAX_BLING_DATE_RANGE_DAYS) {
+        throw new ContaAzulDateRangeError(key, endKey, diffDays, MAX_BLING_DATE_RANGE_DAYS);
+      }
+    }
+  }
+}
 
 /**
  * Validates Bling API v3 official date-range limit (`developer.bling.com.br/limites`):
@@ -163,13 +235,13 @@ export class BlingGatewayProxy {
 
     const method = input.method.toUpperCase();
 
-    // Official Bling v3 rule: GET period filters (*Inicial/*Final) cannot exceed 1 year
-    if (
-      method === "GET" &&
-      this.config.erpProvider === "bling-v3" &&
-      this.config.validateDateRangeLimit
-    ) {
-      validateBlingDateRangeParams(input.pathWithQuery);
+    // Pre-flight guard for official ERP date-range limits (saves quota on guaranteed HTTP 400s)
+    if (method === "GET" && this.config.validateDateRangeLimit) {
+      if (this.config.erpProvider === "bling-v3") {
+        validateBlingDateRangeParams(input.pathWithQuery);
+      } else if (this.config.erpProvider === "conta-azul-v2") {
+        validateContaAzulDateRangeParams(input.pathWithQuery);
+      }
     }
 
     const isCacheableGet = method === "GET" && this.cache.isEnabled && !input.bypassCache;
@@ -293,9 +365,13 @@ export class BlingGatewayProxy {
       } else if (method !== "GET" && upstream.status >= 200 && upstream.status < 300) {
         // Write operations invalidate cached GETs for the mutated resource prefix
         const pathname = input.pathWithQuery.split("?")[0] ?? "/";
-        const firstSeg = pathname.split("/").filter(Boolean)[0];
-        if (firstSeg) {
-          this.cache.invalidateByResource(input.tenantId, `/${firstSeg}`);
+        const segments = pathname.split("/").filter(Boolean);
+        if (segments.length > 0) {
+          const prefix =
+            segments[0] === "v1" && segments[1]
+              ? `/${segments[0]}/${segments[1]}`
+              : `/${segments[0]}`;
+          this.cache.invalidateByResource(input.tenantId, prefix);
         }
       }
 

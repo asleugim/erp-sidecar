@@ -1,7 +1,13 @@
+import crypto from "node:crypto";
+import type { ErpProviderId } from "../config.js";
 import type { MetricsRegistry } from "../core/metrics.js";
 import type { BlingGatewayProxy } from "../core/proxy.js";
 import type { BlingWebhookPayload } from "../core/webhook-hub.js";
-import { blingV3Preset, olistV3Preset, type ErpProviderPreset } from "../providers/index.js";
+import {
+  blingV3Preset,
+  getProviderPreset,
+  type ErpProviderPreset,
+} from "../providers/index.js";
 import type { StorageAdapter } from "../storage/types.js";
 
 export type SyncResource = "products" | "contacts" | "orders" | "invoices" | "all";
@@ -30,12 +36,14 @@ export interface SyncExecutionReport {
 }
 
 /**
- * Splits a date interval into <= 360-day chunks so Bling API v3's strict 1-year
- * period filter limit (`developer.bling.com.br/limites`) is never exceeded.
+ * Splits a date interval into chunks of at most `maxDays` days.
+ * Used for Bling v3 (<=360d), Conta Azul financial endpoints (<=365d),
+ * and Conta Azul NFS-e (`GET /v1/notas-fiscais-servico`, strict <=15d max window).
  */
-export function splitDateRangeIntoYearlyChunks(
+export function splitDateRangeIntoChunks(
   startIso: string,
-  endIso: string
+  endIso: string,
+  maxDays = 360
 ): Array<{ start: string; end: string }> {
   const startMs = Date.parse(startIso.replace(" ", "T"));
   const endMs = Date.parse(endIso.replace(" ", "T"));
@@ -43,7 +51,8 @@ export function splitDateRangeIntoYearlyChunks(
     return [{ start: startIso, end: endIso }];
   }
 
-  const maxChunkMs = 360 * 86_400_000;
+  const safeDays = Math.max(1, Math.floor(maxDays));
+  const maxChunkMs = safeDays * 86_400_000;
   const chunks: Array<{ start: string; end: string }> = [];
   let cursor = startMs;
   while (cursor < endMs) {
@@ -57,26 +66,78 @@ export function splitDateRangeIntoYearlyChunks(
   return chunks;
 }
 
+/**
+ * Splits a date interval into <= 360-day chunks so Bling API v3's strict 1-year
+ * period filter limit (`developer.bling.com.br/limites`) is never exceeded.
+ */
+export function splitDateRangeIntoYearlyChunks(
+  startIso: string,
+  endIso: string
+): Array<{ start: string; end: string }> {
+  return splitDateRangeIntoChunks(startIso, endIso, 360);
+}
+
 function formatBlingDateTime(epochMs: number): string {
   return new Date(epochMs).toISOString().replace("T", " ").slice(0, 19);
+}
+
+function formatContaAzulDateTime(epochMs: number): string {
+  // Conta Azul expects ISO 8601 without timezone in America/Sao_Paulo (GMT-3)
+  return new Date(epochMs - 3 * 3600 * 1000).toISOString().slice(0, 19);
 }
 
 function formatBlingDate(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10);
 }
 
+/**
+ * Derives a deterministic positive safe integer ID for mirror storage.
+ * - Bling / Olist already provide numeric IDs
+ * - Conta Azul v2 uses UUID strings (plus optional numeric `id_legado`),
+ *   so we prefer `id_legado` when present and fall back to a stable 48-bit hash
+ *   while preserving the original UUID inside `rawJson`.
+ */
+export function resolveNumericEntityId(raw: Record<string, unknown>): number {
+  const direct = Number(raw.id);
+  if (Number.isSafeInteger(direct) && direct > 0) {
+    return direct;
+  }
+  const legacy = Number(raw.id_legado ?? raw.id_servico);
+  if (Number.isSafeInteger(legacy) && legacy > 0) {
+    return legacy;
+  }
+  const seed = String(
+    raw.id ?? raw.chave_acesso ?? raw.numero_nota ?? raw.numero_nfse ?? raw.codigo ?? ""
+  ).trim();
+  if (!seed) return 0;
+  const hex = crypto.createHash("sha256").update(seed, "utf8").digest("hex").slice(0, 12);
+  const parsed = Number.parseInt(hex, 16);
+  return (parsed % 900_000_000_000) + 1;
+}
+
 interface ErpListResponse {
   data?: Array<Record<string, unknown>>;
   itens?: Array<Record<string, unknown>>;
-  paginacao?: { limit?: number; offset?: number; total?: number };
+  items?: Array<Record<string, unknown>>;
+  totalItems?: number;
+  total_itens?: number;
+  itens_totais?: number;
+  paginacao?: {
+    limit?: number;
+    offset?: number;
+    total?: number;
+    total_itens?: number;
+    total_paginas?: number;
+  };
 }
 
 /**
  * Incremental SQL/BI Sync Engine powered by the Gateway Proxy itself.
  *
- * Supports both:
+ * Supports:
  * - Bling ERP API v3 (`pagina`/`limite` -> `{ data }`)
  * - Olist ERP API v3 / Tiny (`limit`/`offset` -> `{ itens, paginacao }`)
+ * - Conta Azul API v2 (`pagina`/`tamanho_pagina` -> `{ items }` or `{ itens }`)
  */
 export class BlingSyncEngine {
   private timer: NodeJS.Timeout | null = null;
@@ -87,9 +148,9 @@ export class BlingSyncEngine {
     private readonly proxy: BlingGatewayProxy,
     private readonly store: StorageAdapter,
     private readonly metrics: MetricsRegistry,
-    providerId: "bling-v3" | "olist-v3" = "bling-v3"
+    providerId: ErpProviderId = "bling-v3"
   ) {
-    this.preset = providerId === "olist-v3" ? olistV3Preset : blingV3Preset;
+    this.preset = getProviderPreset(providerId) ?? blingV3Preset;
   }
 
   startSchedule(intervalMinutes: number, tenantId = "default"): void {
@@ -108,8 +169,9 @@ export class BlingSyncEngine {
   }
 
   /**
-   * Fetches company info (`/empresas/me/dados-basicos` on Bling or `/info` on Olist)
-   * and persists the companyId -> tenantId binding for multi-tenant webhook auto-routing.
+   * Fetches company info (`/empresas/me/dados-basicos` on Bling, `/info` on Olist,
+   * or `/v1/pessoas/conta-conectada` on Conta Azul) and persists the companyId -> tenantId
+   * binding for multi-tenant webhook auto-routing.
    */
   async discoverCompanyBinding(tenantId = "default"): Promise<string | null> {
     try {
@@ -121,11 +183,19 @@ export class BlingSyncEngine {
       if (res.status < 200 || res.status >= 300) return null;
       const parsed = JSON.parse(res.body) as {
         id?: string | number;
+        id_empresa?: string | number;
         cnpj?: string;
+        documento?: string;
         data?: Record<string, unknown>;
       };
       const companyId = String(
-        parsed.data?.id ?? parsed.data?.companyId ?? parsed.id ?? parsed.cnpj ?? ""
+        parsed.id_empresa ??
+          parsed.data?.id ??
+          parsed.data?.companyId ??
+          parsed.id ??
+          parsed.cnpj ??
+          parsed.documento ??
+          ""
       ).trim();
       if (companyId) {
         await this.store.mapCompanyToTenant(companyId, tenantId);
@@ -319,9 +389,33 @@ export class BlingSyncEngine {
       return;
     }
 
-    if (event.startsWith("contact.") || event.startsWith("contato.")) {
+    if (event.startsWith("contact.") || event.startsWith("contato.") || event.startsWith("pessoa.")) {
+      if (isDeleted || event.endsWith(".excluida")) {
+        const id = resolveNumericEntityId(data);
+        if (id > 0) {
+          await this.store.upsertContact({
+            tenantId,
+            id,
+            nome: String(data.nome ?? ""),
+            numeroDocumento: String(data.documento ?? data.numeroDocumento ?? ""),
+            email: String(data.email ?? ""),
+            telefone: String(data.telefone ?? ""),
+            situacao: "E",
+            rawJson: JSON.stringify({ ...data, excluded: true }),
+            syncedAt: Date.now(),
+          });
+          this.metrics.inc("syncItemsUpserted");
+        }
+        return;
+      }
       await this.upsertContactFromApi(tenantId, data);
       this.metrics.inc("syncItemsUpserted");
+      return;
+    }
+
+    if (event.startsWith("parcela.")) {
+      // Financial installment webhooks invalidate /v1/financeiro cache via WebhookHub
+      // and carry derived status in `data.status_calculado`.
       return;
     }
 
@@ -354,7 +448,9 @@ export class BlingSyncEngine {
       const paginationParams: Record<string, string> =
         this.preset.paginationStyle === "offset"
           ? { limit: String(pageSize), offset: String((page - 1) * pageSize) }
-          : { pagina: String(page), limite: String(pageSize) };
+          : this.preset.id === "conta-azul-v2"
+            ? { pagina: String(page), tamanho_pagina: String(pageSize) }
+            : { pagina: String(page), limite: String(pageSize) };
 
       const qs = new URLSearchParams({
         ...paginationParams,
@@ -377,16 +473,21 @@ export class BlingSyncEngine {
         ? parsed.data
         : Array.isArray(parsed.itens)
           ? parsed.itens
-          : [];
+          : Array.isArray(parsed.items)
+            ? parsed.items
+            : [];
       items.push(...batch);
 
       if (batch.length < pageSize) {
         break;
       }
-      if (
-        parsed.paginacao?.total !== undefined &&
-        items.length >= Number(parsed.paginacao.total)
-      ) {
+      const knownTotal =
+        parsed.paginacao?.total ??
+        parsed.paginacao?.total_itens ??
+        parsed.totalItems ??
+        parsed.total_itens ??
+        parsed.itens_totais;
+      if (knownTotal !== undefined && items.length >= Number(knownTotal)) {
         break;
       }
     }
@@ -407,9 +508,12 @@ export class BlingSyncEngine {
       return this.fetchPaginated(tenantId, endpoint, maxPages);
     }
 
+    const isContaAzul = this.preset.id === "conta-azul-v2";
     const startStr = dateOnly
       ? formatBlingDate(sinceEpochMs)
-      : formatBlingDateTime(sinceEpochMs);
+      : isContaAzul
+        ? formatContaAzulDateTime(sinceEpochMs)
+        : formatBlingDateTime(sinceEpochMs);
 
     if (!endParam) {
       // Olist endpoints like /produtos?dataAlteracao=YYYY-MM-DD HH:mm:ss take a single lower-bound param
@@ -420,14 +524,26 @@ export class BlingSyncEngine {
 
     const endStr = dateOnly
       ? formatBlingDate(Date.now())
-      : formatBlingDateTime(Date.now());
+      : isContaAzul
+        ? formatContaAzulDateTime(Date.now())
+        : formatBlingDateTime(Date.now());
 
     const chunks = splitDateRangeIntoYearlyChunks(startStr, endStr);
     const all: Array<Record<string, unknown>> = [];
     for (const chunk of chunks) {
+      const chunkStart = dateOnly
+        ? chunk.start.slice(0, 10)
+        : isContaAzul
+          ? chunk.start.replace(" ", "T")
+          : chunk.start;
+      const chunkEnd = dateOnly
+        ? chunk.end.slice(0, 10)
+        : isContaAzul
+          ? chunk.end.replace(" ", "T")
+          : chunk.end;
       const batch = await this.fetchPaginated(tenantId, endpoint, maxPages, {
-        [startParam]: dateOnly ? chunk.start.slice(0, 10) : chunk.start,
-        [endParam]: dateOnly ? chunk.end.slice(0, 10) : chunk.end,
+        [startParam]: chunkStart,
+        [endParam]: chunkEnd,
       });
       all.push(...batch);
     }
@@ -440,13 +556,14 @@ export class BlingSyncEngine {
     sinceEpochMs: number | null
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
+    const isContaAzul = this.preset.id === "conta-azul-v2";
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.products,
       maxPages,
       sinceEpochMs,
-      isOlist ? "dataAlteracao" : "dataAlteracaoInicial",
-      isOlist ? null : "dataAlteracaoFinal",
+      isOlist ? "dataAlteracao" : isContaAzul ? "data_alteracao_de" : "dataAlteracaoInicial",
+      isOlist ? null : isContaAzul ? "data_alteracao_ate" : "dataAlteracaoFinal",
       false
     );
     for (const item of items) {
@@ -462,13 +579,14 @@ export class BlingSyncEngine {
     sinceEpochMs: number | null
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
+    const isContaAzul = this.preset.id === "conta-azul-v2";
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.contacts,
       maxPages,
       sinceEpochMs,
-      isOlist ? "dataAtualizacao" : "dataAlteracaoInicial",
-      isOlist ? null : "dataAlteracaoFinal",
+      isOlist ? "dataAtualizacao" : isContaAzul ? "data_alteracao_de" : "dataAlteracaoInicial",
+      isOlist ? null : isContaAzul ? "data_alteracao_ate" : "dataAlteracaoFinal",
       false
     );
     for (const item of items) {
@@ -484,14 +602,15 @@ export class BlingSyncEngine {
     sinceEpochMs: number | null
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
+    const isContaAzul = this.preset.id === "conta-azul-v2";
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.orders,
       maxPages,
       sinceEpochMs,
-      isOlist ? "dataAtualizacao" : "dataAlteracaoInicial",
-      isOlist ? null : "dataAlteracaoFinal",
-      true
+      isOlist ? "dataAtualizacao" : isContaAzul ? "data_alteracao_de" : "dataAlteracaoInicial",
+      isOlist ? null : isContaAzul ? "data_alteracao_ate" : "dataAlteracaoFinal",
+      !isContaAzul
     );
     for (const item of items) {
       await this.upsertOrderFromApi(tenantId, item);
@@ -506,14 +625,20 @@ export class BlingSyncEngine {
     sinceEpochMs: number | null
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
+    const isContaAzul = this.preset.id === "conta-azul-v2";
+    // Conta Azul GET /v1/notas-fiscais strictly requires data_inicial & data_final (YYYY-MM-DD)
+    const effectiveSince =
+      isContaAzul && sinceEpochMs === null
+        ? Date.now() - 360 * 86_400_000
+        : sinceEpochMs;
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.invoices,
       maxPages,
-      sinceEpochMs,
-      isOlist ? "dataInicial" : "dataEmissaoInicial",
-      isOlist ? "dataFinal" : "dataEmissaoFinal",
-      isOlist
+      effectiveSince,
+      isOlist ? "dataInicial" : isContaAzul ? "data_inicial" : "dataEmissaoInicial",
+      isOlist ? "dataFinal" : isContaAzul ? "data_final" : "dataEmissaoFinal",
+      isOlist || isContaAzul
     );
     for (const item of items) {
       await this.upsertInvoiceFromApi(tenantId, item);
@@ -526,7 +651,7 @@ export class BlingSyncEngine {
     tenantId: string,
     raw: Record<string, unknown>
   ): Promise<void> {
-    const id = Number(raw.id ?? 0);
+    const id = resolveNumericEntityId(raw);
     if (!id) return;
 
     const estoque = raw.estoque as Record<string, unknown> | undefined;
@@ -539,8 +664,11 @@ export class BlingSyncEngine {
         0
     );
     const preco = Number(
-      raw.preco ?? precos?.preco ?? precos?.precoPromocional ?? 0
+      raw.valor_venda ?? raw.preco ?? precos?.preco ?? precos?.precoPromocional ?? 0
     );
+    const rawStatus = String(raw.status ?? raw.situacao ?? "A").toUpperCase();
+    const situacao =
+      rawStatus === "INATIVO" ? "I" : rawStatus === "ATIVO" ? "A" : String(raw.situacao ?? "A");
 
     await this.store.upsertProduct({
       tenantId,
@@ -549,7 +677,7 @@ export class BlingSyncEngine {
       nome: String(raw.nome ?? raw.descricao ?? ""),
       preco: Number.isNaN(preco) ? 0 : preco,
       estoqueSaldo: Number.isNaN(saldo) ? 0 : saldo,
-      situacao: String(raw.situacao ?? "A"),
+      situacao,
       tipo: String(raw.tipo ?? "P"),
       rawJson: JSON.stringify(raw),
       syncedAt: Date.now(),
@@ -560,17 +688,24 @@ export class BlingSyncEngine {
     tenantId: string,
     raw: Record<string, unknown>
   ): Promise<void> {
-    const id = Number(raw.id ?? 0);
+    const id = resolveNumericEntityId(raw);
     if (!id) return;
+
+    const situacao =
+      typeof raw.ativo === "boolean"
+        ? raw.ativo
+          ? "A"
+          : "I"
+        : String(raw.situacao ?? "A");
 
     await this.store.upsertContact({
       tenantId,
       id,
-      nome: String(raw.nome ?? ""),
-      numeroDocumento: String(raw.numeroDocumento ?? raw.cpfCnpj ?? ""),
+      nome: String(raw.nome ?? raw.nome_empresa ?? ""),
+      numeroDocumento: String(raw.documento ?? raw.numeroDocumento ?? raw.cpfCnpj ?? ""),
       email: String(raw.email ?? ""),
       telefone: String(raw.telefone ?? raw.celular ?? ""),
-      situacao: String(raw.situacao ?? "A"),
+      situacao,
       rawJson: JSON.stringify(raw),
       syncedAt: Date.now(),
     });
@@ -580,7 +715,7 @@ export class BlingSyncEngine {
     tenantId: string,
     raw: Record<string, unknown>
   ): Promise<void> {
-    const id = Number(raw.id ?? 0);
+    const id = resolveNumericEntityId(raw);
     if (!id) return;
 
     const contato = (raw.contato ?? raw.cliente) as Record<string, unknown> | undefined;
@@ -610,7 +745,8 @@ export class BlingSyncEngine {
         : null;
 
     const situacaoValor = String(
-      situacaoObj?.valor ??
+      situacaoObj?.descricao ??
+        situacaoObj?.valor ??
         situacaoObj?.nome ??
         raw.situacaoValor ??
         raw.situacaoDescricao ??
@@ -620,15 +756,18 @@ export class BlingSyncEngine {
     );
 
     const total = Number(raw.total ?? raw.valor ?? raw.totalProdutos ?? 0);
+    const contatoNumericId = contato ? resolveNumericEntityId(contato) : 0;
 
     await this.store.upsertOrder({
       tenantId,
       id,
       numero: String(raw.numero ?? raw.numeroPedido ?? ""),
-      dataPedido: String(raw.data ?? raw.dataPedido ?? raw.dataCriacao ?? ""),
-      contatoId: contato?.id ? Number(contato.id) : null,
+      dataPedido: String(raw.data ?? raw.dataPedido ?? raw.dataCriacao ?? raw.criado_em ?? ""),
+      contatoId: contatoNumericId > 0 ? contatoNumericId : null,
       contatoNome: String(contato?.nome ?? ""),
-      contatoDocumento: String(contato?.numeroDocumento ?? contato?.cpfCnpj ?? ""),
+      contatoDocumento: String(
+        contato?.documento ?? contato?.numeroDocumento ?? contato?.cpfCnpj ?? ""
+      ),
       situacaoId,
       situacaoValor,
       total: Number.isNaN(total) ? 0 : total,
@@ -644,26 +783,30 @@ export class BlingSyncEngine {
     tenantId: string,
     raw: Record<string, unknown>
   ): Promise<void> {
-    const id = Number(raw.id ?? 0);
+    const id = resolveNumericEntityId(raw);
     if (!id) return;
 
     const pedido = raw.pedido as Record<string, unknown> | undefined;
+    const pedidoNumericId = pedido?.id
+      ? resolveNumericEntityId(pedido)
+      : raw.pedidoId
+        ? Number(raw.pedidoId)
+        : raw.idPedido
+          ? Number(raw.idPedido)
+          : raw.id_venda
+            ? resolveNumericEntityId({ id: raw.id_venda })
+            : 0;
+
     await this.store.upsertInvoice({
       tenantId,
       id,
-      numero: String(raw.numero ?? ""),
+      numero: String(raw.numero_nota ?? raw.numero_nfse ?? raw.numero ?? ""),
       serie: String(raw.serie ?? "1"),
-      chaveAcesso: String(raw.chaveAcesso ?? ""),
-      situacao: String(raw.situacao ?? ""),
-      pedidoId: pedido?.id
-        ? Number(pedido.id)
-        : raw.pedidoId
-          ? Number(raw.pedidoId)
-          : raw.idPedido
-            ? Number(raw.idPedido)
-            : null,
-      valorNota: Number(raw.valorNota ?? raw.valor ?? 0),
-      dataEmissao: String(raw.dataEmissao ?? ""),
+      chaveAcesso: String(raw.chave_acesso ?? raw.chaveAcesso ?? ""),
+      situacao: String(raw.status ?? raw.situacao ?? ""),
+      pedidoId: Number.isSafeInteger(pedidoNumericId) && pedidoNumericId > 0 ? pedidoNumericId : null,
+      valorNota: Number(raw.valor_total ?? raw.valorNota ?? raw.valor ?? 0),
+      dataEmissao: String(raw.data_emissao ?? raw.data_competencia ?? raw.dataEmissao ?? ""),
       linkDanfe: String(raw.linkDanfe ?? ""),
       rawJson: JSON.stringify(raw),
       syncedAt: Date.now(),

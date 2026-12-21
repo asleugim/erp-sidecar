@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   blingV3Preset,
   buildMercadoPagoManifest,
+  computeContaAzulInstallmentStatus,
+  contaAzulV2Preset,
   createSidecarApp,
   decryptSecret,
   encryptSecret,
@@ -12,13 +14,17 @@ import {
   listProviderPresets,
   loadConfig,
   normalizeBrazilPhone,
+  normalizeContaAzulPageSize,
   PostgresStore,
   registerProviderPreset,
   resolveEvolutionRemoteJid,
   signBlingWebhook,
+  signContaAzulWebhook,
   signMercadoPagoWebhook,
+  splitDateRangeIntoChunks,
   splitDateRangeIntoYearlyChunks,
   verifyBlingWebhookSignature,
+  verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
   type PgQueryExecutor,
   type SidecarRuntime,
@@ -389,7 +395,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(23);
+    expect(infoJson.toolsCount).toBe(26);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -1870,5 +1876,379 @@ describe("Evolution API v2 (WhatsApp Transactional, LID-Safe Webhooks & Pós-Ven
     expect(sendAttempts).toBe(2);
     const sendJson = (await sendRes.json()) as { messageId: string };
     expect(sendJson.messageId).toBe("EVO-LIVE-MSG-1");
+  });
+});
+
+describe("Conta Azul API v2 Integration (OAuth2 SPA Hash, Webhooks X-CA-Signature-256, Sync, Finance & MCP)", () => {
+  it("matches the official Conta Azul X-CA-Signature-256 HMAC test vector, supports dual-v1 rotation & replay guard", () => {
+    // Official test vector from https://developers.contaazul.com/webhooks/how-it-works#exemplo-para-conferir-a-sua-verificacao
+    const officialSecret = "whsec_cduEdlcaFMk7qP1nEMqa85ArOuUtsibddL5x4kT-OGc";
+    const officialT = 1796735703;
+    // Exact 425-byte raw JSON payload from the official documentation (preserving literal \u0026 escapes)
+    const officialRawBody =
+      '{"versao":"v1","id_notificacao":"01a255cb-17d8-7c41-9b2e-3f6a8d1e4c27","tipo":"pessoa.atualizada","id_empresa":123456,"ocorrido_em":"2026-12-08T10:15:02-03:00","dados":{"ativo":true,"codigo":"1042","documento":"00000000000000","id":"6f1d2c3b-8a4e-4f5a-9b6c-7d8e9f0a1b2c","nome":"Exemplo \\u0026 Cia Comércio Ltda","nome_empresa":"Exemplo \\u0026 Cia","perfis":[{"tipo_perfil":"Cliente"}],"tipo_pessoa":"Jurídica","versao":4}}';
+    expect(Buffer.byteLength(officialRawBody, "utf8")).toBe(425);
+
+    const officialExpectedV1 =
+      "17ae7cffe16ce9c0684569d2ca2c8541a5012cc8a9361748f070502c82c56cf6";
+
+    const signed = signContaAzulWebhook({
+      rawBody: officialRawBody,
+      secret: officialSecret,
+      timestampSec: officialT,
+    });
+    expect(signed.v1).toBe(officialExpectedV1);
+    expect(signed.signatureHeader).toBe(`t=${officialT},v1=${officialExpectedV1}`);
+
+    // Verification passes when replay tolerance is disabled (0)
+    const okNoReplay = verifyContaAzulWebhookSignature({
+      rawBody: officialRawBody,
+      signatureHeader: signed.signatureHeader,
+      secret: officialSecret,
+      maxAgeSeconds: 0,
+    });
+    expect(okNoReplay.valid).toBe(true);
+    expect(okNoReplay.matchedSecret).toBe("primary");
+
+    // Official 5-minute replay window rejects stale timestamps
+    const staleReject = verifyContaAzulWebhookSignature({
+      rawBody: officialRawBody,
+      signatureHeader: signed.signatureHeader,
+      secret: officialSecret,
+      maxAgeSeconds: 300,
+      nowMs: (officialT + 301) * 1000,
+    });
+    expect(staleReject.valid).toBe(false);
+    expect(staleReject.reason).toContain("replay window");
+
+    // 24h dual-v1 rotation: header has both new & old v1; verifier with only old or new secret passes
+    const newSecret = "whsec_new_rotated_secret_key_00000000000000000001";
+    const rotated = signContaAzulWebhook({
+      rawBody: officialRawBody,
+      secret: newSecret,
+      previousSecret: officialSecret,
+      timestampSec: officialT,
+    });
+    expect(rotated.signatureHeader.split(",v1=").length).toBe(3);
+
+    const verifyWithOldOnly = verifyContaAzulWebhookSignature({
+      rawBody: officialRawBody,
+      signatureHeader: rotated.signatureHeader,
+      secret: officialSecret,
+      maxAgeSeconds: 0,
+    });
+    expect(verifyWithOldOnly.valid).toBe(true);
+
+    const verifyWithPreviousSlot = verifyContaAzulWebhookSignature({
+      rawBody: officialRawBody,
+      signatureHeader: signed.signatureHeader,
+      secret: newSecret,
+      previousSecret: officialSecret,
+      maxAgeSeconds: 0,
+    });
+    expect(verifyWithPreviousSlot.valid).toBe(true);
+    expect(verifyWithPreviousSlot.matchedSecret).toBe("previous");
+
+    // Tampered body fails verification
+    const tampered = verifyContaAzulWebhookSignature({
+      rawBody: officialRawBody.replace("1042", "9999"),
+      signatureHeader: signed.signatureHeader,
+      secret: officialSecret,
+      maxAgeSeconds: 0,
+    });
+    expect(tampered.valid).toBe(false);
+
+    // Derived installment status & page size normalization helpers
+    expect(computeContaAzulInstallmentStatus({ status: "PENDENTE", perda: { valor: 50 } }, "2026-12-21")).toBe("PERDIDO");
+    expect(
+      computeContaAzulInstallmentStatus(
+        { status: "PENDENTE", nao_pago: 600, valor_composicao: { valor_liquido: 1000 } },
+        "2026-12-21"
+      )
+    ).toBe("RECEBIDO_PARCIAL");
+    expect(
+      computeContaAzulInstallmentStatus(
+        { status: "PENDENTE", nao_pago: 1000, data_vencimento: "2026-12-10", valor_composicao: { valor_liquido: 1000 } },
+        "2026-12-21"
+      )
+    ).toBe("ATRASADO");
+    expect(normalizeContaAzulPageSize(35)).toBe(50);
+    expect(normalizeContaAzulPageSize(200)).toBe(100);
+    expect(splitDateRangeIntoChunks("2026-11-01", "2026-12-16", 15).length).toBe(3);
+  });
+
+  it("runs full Conta Azul v2 OAuth2 (SPA hash + revocation), /v1 proxy, sync, webhooks, NFS-e chunking, finance & MCP", async () => {
+    const rt = createTestRuntime({
+      erpProvider: "conta-azul-v2",
+      contaAzulWebhookSecret: "whsec_primary_test_secret_12345678901234567890123",
+      contaAzulWebhookPreviousSecret: "whsec_previous_test_secret_1234567890123456789012",
+      contaAzulWebhookMaxAgeSec: 300,
+    });
+    await rt.init();
+
+    // 1. Verify provider metadata & trademark attribution
+    const caPreset = getProviderPreset("conta-azul-v2");
+    expect(caPreset).toBeDefined();
+    expect(caPreset?.id).toBe(contaAzulV2Preset.id);
+    expect(caPreset?.trademarkNotice).toContain("Conta Azul Software Ltda.");
+    expect(caPreset?.trademarkNotice).toContain("05.206.246/0001-38");
+    expect(caPreset?.trademarkNotice).toContain("47.381.104/0001-57");
+
+    // 2. OAuth2 authorize URL preserves SPA hash `#/oauth/authorize?` with fixed scope!
+    const authRes = await rt.app.request("/_sidecar/oauth/authorize?format=json&tenant=loja-ca");
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as { authorizeUrl: string; state: string };
+    expect(authJson.authorizeUrl).toContain("https://login.contaazul.com/#/oauth/authorize?");
+    expect(authJson.authorizeUrl).toContain("scope=openid+profile+aws.cognito.signin.user.admin");
+    expect(authJson.authorizeUrl).toContain("redirect_uri=");
+    expect(authJson.authorizeUrl.indexOf("#/oauth/authorize?")).toBeLessThan(
+      authJson.authorizeUrl.indexOf("response_type=code")
+    );
+
+    // Complete OAuth callback and verify automatic id_empresa binding (`123456`)
+    const cbRes = await rt.app.request(
+      `/_sidecar/oauth/callback?format=json&code=ca-auth-code-1&state=${encodeURIComponent(authJson.state)}`
+    );
+    expect(cbRes.status).toBe(200);
+    const cbJson = (await cbRes.json()) as { status: string; tenantId: string; companyId: string };
+    expect(cbJson.status).toBe("authorized");
+    expect(cbJson.tenantId).toBe("loja-ca");
+    expect(cbJson.companyId).toBe("123456");
+
+    // 3. Transparent /v1/* proxy preserves /v1 prefix, enforces enum tamanho_pagina & pre-flight 15d NFS-e guard
+    const peopleRes = await rt.app.request("/v1/pessoas?pagina=1&tamanho_pagina=100", {
+      headers: { "x-tenant-id": "loja-ca" },
+    });
+    expect(peopleRes.status).toBe(200);
+    const peopleJson = (await peopleRes.json()) as { items: Array<{ id: string }> };
+    expect(peopleJson.items.length).toBeGreaterThanOrEqual(2);
+
+    const badPageSize = await rt.app.request("/v1/venda/busca?pagina=1&tamanho_pagina=35", {
+      headers: { "x-tenant-id": "loja-ca" },
+    });
+    expect(badPageSize.status).toBe(400);
+
+    const badNfseSpan = await rt.app.request(
+      "/v1/notas-fiscais-servico?data_competencia_de=2026-11-01&data_competencia_ate=2026-12-15",
+      { headers: { "x-tenant-id": "loja-ca" } }
+    );
+    expect(badNfseSpan.status).toBe(400);
+
+    const deprecatedProtocol = await rt.app.request("/v1/protocolo/old-proto-123", {
+      headers: { "x-tenant-id": "loja-ca" },
+    });
+    expect(deprecatedProtocol.status).toBe(410);
+
+    // 4. Full SQL/BI sync normalizes mixed `{ items }` & `{ itens }` envelopes + UUID IDs into local mirror
+    const syncRes = await rt.app.request("/_sidecar/sync/run", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-tenant-id": "loja-ca" },
+      body: JSON.stringify({ resource: "all", mode: "full" }),
+    });
+    expect(syncRes.status).toBe(200);
+    const syncJson = (await syncRes.json()) as {
+      synced: { products: number; contacts: number; orders: number; invoices: number };
+      errors: string[];
+    };
+    expect(syncJson.errors).toEqual([]);
+    expect(syncJson.synced.products).toBe(3);
+    expect(syncJson.synced.contacts).toBe(2);
+    expect(syncJson.synced.orders).toBe(2);
+    expect(syncJson.synced.invoices).toBe(1);
+
+    // Pós-Venda Assist lookup works seamlessly with synced Conta Azul orders & products
+    const orderLookup = await rt.app.request(
+      "/_sidecar/assist/order-status?numero=2046&tenant=loja-ca"
+    );
+    const orderLookupJson = (await orderLookup.json()) as { count: number };
+    expect(orderLookupJson.count).toBe(1);
+
+    const stockLookup = await rt.app.request(
+      "/_sidecar/assist/product-stock?query=CA-ERP-001&tenant=loja-ca"
+    );
+    const stockLookupJson = (await stockLookup.json()) as { count: number };
+    expect(stockLookupJson.count).toBe(1);
+
+    // 5. Conta Azul operational endpoints: Financial Summary, Synchronous Entry 201, and <=15d Chunked NFS-e
+    const finRes = await rt.app.request(
+      "/_sidecar/conta-azul/financial-summary?tenant=loja-ca"
+    );
+    expect(finRes.status).toBe(200);
+    const finJson = (await finRes.json()) as {
+      totalPendingReconciliations: number;
+      receivables: { overdueCount: number };
+      payables: { count: number };
+    };
+    expect(finJson.totalPendingReconciliations).toBe(3);
+    expect(finJson.receivables.overdueCount).toBe(1);
+    expect(finJson.payables.count).toBe(1);
+
+    const entryRes = await rt.app.request("/_sidecar/conta-azul/financial-entry", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-tenant-id": "loja-ca" },
+      body: JSON.stringify({
+        kind: "receivable",
+        payload: { descricao: "Licenca SaaS Mensal", valor: 499.9, data_vencimento: "2026-12-30" },
+      }),
+    });
+    expect(entryRes.status).toBe(201);
+    const entryJson = (await entryRes.json()) as {
+      data: { id: string; condicao_pagamento: { parcelas: Array<{ id: string }> } };
+    };
+    expect(entryJson.data.id).toBeTruthy();
+    expect(entryJson.data.condicao_pagamento.parcelas.length).toBe(1);
+
+    const nfseRes = await rt.app.request(
+      "/_sidecar/conta-azul/nfse?data_competencia_de=2026-11-01&data_competencia_ate=2026-12-16&tenant=loja-ca"
+    );
+    expect(nfseRes.status).toBe(200);
+    const nfseJson = (await nfseRes.json()) as { chunksExecuted: number; count: number };
+    expect(nfseJson.chunksExecuted).toBe(3);
+    expect(nfseJson.count).toBe(1);
+
+    // 6. Webhooks (`POST /_sidecar/webhooks/conta-azul`): signature guard, test event (`id_empresa: 0`),
+    //    auto-routing by `id_empresa`, derived `RECEBIDO_PARCIAL`, dedup, and out-of-order `versao` protection
+    const badWh = await rt.app.request("/_sidecar/webhooks/conta-azul", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ca-signature-256": "t=123,v1=deadbeef" },
+      body: JSON.stringify({ tipo: "parcela.atualizada", id_empresa: 123456 }),
+    });
+    expect(badWh.status).toBe(401);
+
+    const testEventSigned = rt.contaAzulSandbox!.createSignedWebhook({
+      tipo: "parcela.criada",
+      idEmpresa: 0,
+      dados: { id: "00000000-0000-0000-0000-000000000000", versao: 1, status: "PENDENTE" },
+    });
+    const testEventRes = await rt.app.request("/_sidecar/webhooks/conta-azul", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-ca-signature-256": testEventSigned.signatureHeader,
+        "x-ca-event-id": testEventSigned.eventIdHeader,
+      },
+      body: testEventSigned.rawBody,
+    });
+    expect(testEventRes.status).toBe(200);
+    const testEventJson = (await testEventRes.json()) as { testEvent: boolean };
+    expect(testEventJson.testEvent).toBe(true);
+
+    // Valid partial-payment webhook with dual-v1 rotation + no explicit tenant header (auto-routes to `loja-ca`!)
+    const partialSigned = rt.contaAzulSandbox!.createSignedWebhook({
+      tipo: "parcela.atualizada",
+      idNotificacao: "ca-evt-partial-001",
+      includePreviousSecret: true,
+      ocorridoEm: "2026-12-21T12:00:00-03:00",
+      dados: {
+        id: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
+        versao: 2,
+        status: "PENDENTE",
+        valor_pago: 400,
+        nao_pago: 600,
+        valor_composicao: { valor_liquido: 1000 },
+      },
+    });
+    const partialRes = await rt.app.request("/_sidecar/webhooks/conta-azul?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-ca-signature-256": partialSigned.signatureHeader,
+        "x-ca-event-id": partialSigned.eventIdHeader,
+      },
+      body: partialSigned.rawBody,
+    });
+    expect(partialRes.status).toBe(200);
+    const partialJson = (await partialRes.json()) as {
+      resolvedTenantId: string;
+      derivedStatus: string;
+      deduplicated: boolean;
+    };
+    expect(partialJson.resolvedTenantId).toBe("loja-ca");
+    expect(partialJson.derivedStatus).toBe("RECEBIDO_PARCIAL");
+    expect(partialJson.deduplicated).toBe(false);
+
+    // Out-of-order older version (`versao: 1 < 2`) is accepted 2xx but marked `staleOutOfOrder: true`
+    const olderSigned = rt.contaAzulSandbox!.createSignedWebhook({
+      tipo: "parcela.atualizada",
+      idNotificacao: "ca-evt-stale-001",
+      ocorridoEm: "2026-12-21T11:00:00-03:00",
+      dados: {
+        id: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
+        versao: 1,
+        status: "PENDENTE",
+        valor_pago: 0,
+        nao_pago: 1000,
+        valor_composicao: { valor_liquido: 1000 },
+      },
+    });
+    const olderRes = await rt.app.request("/_sidecar/webhooks/conta-azul?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-ca-signature-256": olderSigned.signatureHeader,
+        "x-ca-event-id": olderSigned.eventIdHeader,
+      },
+      body: olderSigned.rawBody,
+    });
+    expect(olderRes.status).toBe(200);
+    const olderJson = (await olderRes.json()) as { staleOutOfOrder: boolean };
+    expect(olderJson.staleOutOfOrder).toBe(true);
+
+    // 7. MCP Tools (`erp_ca_financial_summary`, `erp_ca_nfse_list`, `erp_ca_revoke_connection`)
+    const mcpFin = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 71,
+        method: "tools/call",
+        params: { name: "erp_ca_financial_summary", arguments: { tenantId: "loja-ca" } },
+      }),
+    });
+    expect(mcpFin.status).toBe(200);
+    const mcpFinJson = (await mcpFin.json()) as { result: { content: Array<{ text: string }> } };
+    expect(mcpFinJson.result.content[0]?.text).toContain("totalPendingReconciliations");
+
+    const mcpNfse = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 72,
+        method: "tools/call",
+        params: {
+          name: "erp_ca_nfse_list",
+          arguments: {
+            tenantId: "loja-ca",
+            dataCompetenciaDe: "2026-11-01",
+            dataCompetenciaAte: "2026-12-16",
+          },
+        },
+      }),
+    });
+    expect(mcpNfse.status).toBe(200);
+    const mcpNfseJson = (await mcpNfse.json()) as { result: { content: Array<{ text: string }> } };
+    expect(mcpNfseJson.result.content[0]?.text).toContain('"chunksExecuted": 3');
+
+    // 8. Programmatic Revocation (`DELETE /_sidecar/oauth/revoke`) -> idempotent 204 & subsequent refresh fails with `access_revoked`
+    const revokeRes = await rt.app.request("/_sidecar/oauth/revoke?tenant=loja-ca", {
+      method: "DELETE",
+    });
+    expect(revokeRes.status).toBe(200);
+    const revokeJson = (await revokeRes.json()) as { revoked: boolean; status: number; companyId: string };
+    expect(revokeJson.revoked).toBe(true);
+    expect(revokeJson.status).toBe(204);
+    expect(revokeJson.companyId).toBe("123456");
+
+    const refreshAfterRevoke = await rt.app.request("/_sidecar/oauth/refresh?tenant=loja-ca", {
+      method: "POST",
+    });
+    expect(refreshAfterRevoke.status).toBe(400);
+    const refreshErrJson = (await refreshAfterRevoke.json()) as {
+      error: string;
+      error_subtype: string;
+    };
+    expect(refreshErrJson.error).toBe("invalid_grant");
+    expect(refreshErrJson.error_subtype).toBe("access_revoked");
   });
 });

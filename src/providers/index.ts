@@ -1,9 +1,19 @@
 import { blingV3Preset } from "./bling-v3.js";
+import { contaAzulV2Preset } from "./conta-azul-v2.js";
 import { mercadoLivrePreset } from "./mercado-livre.js";
 import { olistV3Preset } from "./olist-v3.js";
 import type { ErpProviderPreset } from "./types.js";
 
 export { blingV3Preset } from "./bling-v3.js";
+export {
+  CONTA_AZUL_VALID_PAGE_SIZES,
+  computeContaAzulInstallmentStatus,
+  contaAzulV2Preset,
+  contaAzulWebhookEventToPrefixes,
+  getBrasiliaDateIso,
+  normalizeContaAzulPageSize,
+  type ContaAzulPageSize,
+} from "./conta-azul-v2.js";
 export {
   mercadoLivrePreset,
   mercadoLivreTopicToPrefixes,
@@ -14,6 +24,7 @@ export type { ErpProviderPreset } from "./types.js";
 const registry = new Map<string, ErpProviderPreset>([
   [blingV3Preset.id, blingV3Preset],
   [olistV3Preset.id, olistV3Preset],
+  [contaAzulV2Preset.id, contaAzulV2Preset],
   [mercadoLivrePreset.id, mercadoLivrePreset],
 ]);
 

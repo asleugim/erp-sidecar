@@ -45,7 +45,10 @@ function parseCliArgs(argv: string[]): {
     if (arg === "--mode" && (next === "sandbox" || next === "live")) {
       overrides.gatewayMode = next;
       i++;
-    } else if (arg === "--provider" && (next === "bling-v3" || next === "olist-v3")) {
+    } else if (
+      arg === "--provider" &&
+      (next === "bling-v3" || next === "olist-v3" || next === "conta-azul-v2")
+    ) {
       overrides.erpProvider = next;
       i++;
     } else if (arg === "--port" && next) {
@@ -85,7 +88,8 @@ function printBanner(config: SidecarConfig): void {
   console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
   console.log("  Bling (bling.com.br): marca da LWSA S/A (CNPJ 02.351.877/0011-24).");
   console.log("  Olist ERP / Tiny (erp.olist.com): Olist Servicos Digitais LTDA");
-  console.log("  (CNPJ 18.552.346/0001-68).");
+  console.log("  (CNPJ 18.552.346/0001-68). Conta Azul: Conta Azul Software Ltda.");
+  console.log("  (CNPJ 05.206.246/0001-38) / Contaazul IP (CNPJ 47.381.104/0001-57).");
   console.log("  Mercado Pago: Mercado Pago Instituicao de Pagamento Ltda.");
   console.log("  (CNPJ 10.573.521/0001-91). Mercado Livre: Ebazar.com.br Ltda.");
   console.log("  (CNPJ 03.007.331/0001-41). RTC: APIs MIT da Receita Federal (RFB).");
@@ -94,7 +98,9 @@ function printBanner(config: SidecarConfig): void {
   console.log(`  Mode:         ${config.gatewayMode.toUpperCase()}`);
   console.log(`  Storage:      ${storageDisplay}`);
   console.log(`  Dashboard:    http://${hostDisplay}:${config.port}/_sidecar/ui`);
-  console.log(`  Proxy Base:   http://${hostDisplay}:${config.port}/v3`);
+  console.log(
+    `  Proxy Base:   http://${hostDisplay}:${config.port}${config.erpProvider === "conta-azul-v2" ? "/v1" : "/v3"}`
+  );
   console.log(`  MCP HTTP:     http://${hostDisplay}:${config.port}/_sidecar/mcp`);
   console.log(`  MercadoPago:  ${config.mercadoPagoAccessToken ? "LIVE CONNECTED" : "SANDBOX MODE"}`);
   console.log(`  MercadoLivre: ${config.mlClientId && config.mlClientSecret ? "LIVE OAUTH2+PKCE" : "SANDBOX MODE"}`);
@@ -122,7 +128,7 @@ Commands:
   sync         Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
 
 Options:
-  --provider <bling-v3|olist-v3> Override ERP_PROVIDER (default "bling-v3")
+  --provider <bling-v3|olist-v3|conta-azul-v2> Override ERP_PROVIDER (default "bling-v3")
   --mode <sandbox|live>          Override GATEWAY_MODE
   --storage <sqlite|postgres>    Override STORAGE_DRIVER
   --db <path>                 Override DATABASE_PATH (SQLite)

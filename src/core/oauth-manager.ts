@@ -1,9 +1,35 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
-import { blingV3Preset, olistV3Preset, type ErpProviderPreset } from "../providers/index.js";
+import {
+  blingV3Preset,
+  getProviderPreset,
+  type ErpProviderPreset,
+} from "../providers/index.js";
 import type { StorageAdapter, StoredOAuthToken } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 import type { TenantRateLimiter } from "./rate-limiter.js";
+
+export class OAuthTokenError extends Error {
+  readonly status: number;
+  readonly errorCode?: string;
+  readonly errorSubtype?: string;
+  readonly errorDescription?: string;
+
+  constructor(params: {
+    status: number;
+    message: string;
+    errorCode?: string;
+    errorSubtype?: string;
+    errorDescription?: string;
+  }) {
+    super(params.message);
+    this.name = "OAuthTokenError";
+    this.status = params.status;
+    this.errorCode = params.errorCode;
+    this.errorSubtype = params.errorSubtype;
+    this.errorDescription = params.errorDescription;
+  }
+}
 
 export interface UpstreamHttpResponse {
   status: number;
@@ -32,9 +58,10 @@ interface TokenApiResponse {
 const PROACTIVE_REFRESH_MARGIN_MS = 5 * 60 * 1000; // 5 minutes before expiration
 
 /**
- * Centralized OAuth 2.0 token manager supporting both:
+ * Centralized OAuth 2.0 token manager supporting:
  * - Bling ERP API v3 (HTTP Basic Auth, 6h access / 30d refresh)
  * - Olist ERP API v3 / Tiny (Keycloak form-body client_id+client_secret, 4h access / 1d refresh)
+ * - Conta Azul API v2 (SPA hash `#/oauth/authorize`, HTTP Basic Auth, 1h access / up to 2y rotating refresh, `error_subtype`, programmatic revocation)
  *
  * Eliminates the classic rotating refresh_token race condition (`invalid_grant`)
  * via an in-process single-flight lock per tenant + OAuth rate guard.
@@ -50,24 +77,37 @@ export class OAuthManager {
     private readonly metrics: MetricsRegistry,
     private readonly transport: UpstreamTransport
   ) {
-    this.preset =
-      config.erpProvider === "olist-v3" ? olistV3Preset : blingV3Preset;
+    this.preset = getProviderPreset(config.erpProvider) ?? blingV3Preset;
   }
 
   async buildAuthorizationUrl(tenantId = "default"): Promise<{ url: string; state: string }> {
     const state = crypto.randomBytes(24).toString("hex");
     await this.store.saveOAuthState(state, tenantId);
 
-    const url = new URL(this.config.blingAuthorizeUrl);
-    url.searchParams.set("response_type", "code");
-    url.searchParams.set("client_id", this.config.blingClientId);
-    url.searchParams.set("state", state);
-
-    if (this.preset.oauthAuthorizeScope) {
-      url.searchParams.set("scope", this.preset.oauthAuthorizeScope);
-    }
+    const params = new URLSearchParams();
+    params.set("response_type", "code");
+    params.set("client_id", this.config.blingClientId);
     if (this.preset.oauthIncludeRedirectUri) {
-      url.searchParams.set("redirect_uri", this.config.blingRedirectUri);
+      params.set("redirect_uri", this.config.blingRedirectUri);
+    }
+    params.set("state", state);
+    if (this.preset.oauthAuthorizeScope) {
+      params.set("scope", this.preset.oauthAuthorizeScope);
+    }
+
+    // Conta Azul uses an SPA hash route (`https://login.contaazul.com/#/oauth/authorize`),
+    // where OAuth query params MUST follow `#/oauth/authorize?`, NOT precede the `#`.
+    if (this.config.blingAuthorizeUrl.includes("#")) {
+      const separator = this.config.blingAuthorizeUrl.includes("?") ? "&" : "?";
+      return {
+        url: `${this.config.blingAuthorizeUrl}${separator}${params.toString()}`,
+        state,
+      };
+    }
+
+    const url = new URL(this.config.blingAuthorizeUrl);
+    for (const [k, v] of params.entries()) {
+      url.searchParams.set(k, v);
     }
 
     return { url: url.toString(), state };
@@ -197,6 +237,68 @@ export class OAuthManager {
     }
   }
 
+  /**
+   * Programmatically revokes a connected Conta Azul company connection via
+   * `DELETE https://api-v2.contaazul.com/oauth/connections/{id_empresa}`.
+   *
+   * Per developers.contaazul.com/revokingaccess:
+   * - Idempotent HTTP 204 response
+   * - Immediately invalidates the `refresh_token`; the current `access_token`
+   *   expires naturally within its 1h lifetime.
+   */
+  async revokeContaAzulConnection(
+    tenantId = "default",
+    explicitCompanyId?: string
+  ): Promise<{ revoked: boolean; status: number; companyId: string }> {
+    if (this.config.erpProvider !== "conta-azul-v2") {
+      throw new Error(
+        `Programmatic connection revocation is only supported for provider "conta-azul-v2" (active: "${this.config.erpProvider}").`
+      );
+    }
+
+    const accessToken = await this.getValidAccessToken(tenantId);
+    let companyId = (explicitCompanyId ?? "").trim();
+
+    if (!companyId) {
+      const infoRes = await this.transport.request({
+        method: "GET",
+        path: this.preset.endpoints.companyInfo,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+        },
+      });
+      if (infoRes.status < 200 || infoRes.status >= 300) {
+        throw new Error(
+          `Failed to discover Conta Azul id_empresa via ${this.preset.endpoints.companyInfo} (HTTP ${infoRes.status}).`
+        );
+      }
+      const parsed = JSON.parse(infoRes.body) as { id_empresa?: string | number };
+      companyId = String(parsed.id_empresa ?? "").trim();
+      if (!companyId) {
+        throw new Error("Conta Azul /v1/pessoas/conta-conectada did not return id_empresa.");
+      }
+    }
+
+    const revokeRes = await this.transport.request({
+      method: "DELETE",
+      path: `/oauth/connections/${encodeURIComponent(companyId)}`,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+      },
+    });
+
+    if (revokeRes.status === 204 || (revokeRes.status >= 200 && revokeRes.status < 300)) {
+      return { revoked: true, status: revokeRes.status, companyId };
+    }
+
+    throw new OAuthTokenError({
+      status: revokeRes.status,
+      message: `Conta Azul connection revocation failed with HTTP ${revokeRes.status}: ${revokeRes.body.slice(0, 300)}`,
+    });
+  }
+
   private async callTokenEndpoint(form: URLSearchParams): Promise<TokenApiResponse> {
     const headers: Record<string, string> = {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -245,9 +347,30 @@ export class OAuthManager {
     }
 
     if (response.status < 200 || response.status >= 300) {
-      throw new Error(
-        `OAuth2 token endpoint failed with HTTP ${response.status}: ${response.body.slice(0, 300)}`
-      );
+      let errorCode: string | undefined;
+      let errorSubtype: string | undefined;
+      let errorDescription: string | undefined;
+      try {
+        const parsedErr = JSON.parse(response.body) as {
+          error?: unknown;
+          error_subtype?: unknown;
+          error_description?: unknown;
+        };
+        if (typeof parsedErr.error === "string") errorCode = parsedErr.error;
+        if (typeof parsedErr.error_subtype === "string") errorSubtype = parsedErr.error_subtype;
+        if (typeof parsedErr.error_description === "string") {
+          errorDescription = parsedErr.error_description;
+        }
+      } catch {
+        // non-JSON error body
+      }
+      throw new OAuthTokenError({
+        status: response.status,
+        errorCode,
+        errorSubtype,
+        errorDescription,
+        message: `OAuth2 token endpoint failed with HTTP ${response.status}${errorSubtype ? ` (${errorSubtype})` : ""}: ${response.body.slice(0, 300)}`,
+      });
     }
 
     let parsed: TokenApiResponse;
