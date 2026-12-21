@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
+import fs, { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   blingV3Preset,
@@ -10,6 +12,7 @@ import {
   decryptSecret,
   encryptSecret,
   extractEvolutionMessageText,
+  formatDoctorReport,
   generatePkcePair,
   getProviderPreset,
   listProviderPresets,
@@ -19,14 +22,17 @@ import {
   PostgresStore,
   registerProviderPreset,
   resolveEvolutionRemoteJid,
+  runDoctor,
   signBlingWebhook,
   signContaAzulWebhook,
   signMercadoPagoWebhook,
   splitDateRangeIntoChunks,
   splitDateRangeIntoYearlyChunks,
+  SqliteStore,
   verifyBlingWebhookSignature,
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
+  type DoctorFetcher,
   type PgQueryExecutor,
   type SidecarRuntime,
   type UpstreamTransport,
@@ -2392,3 +2398,495 @@ describe("Access Control Hardening (Fail-Closed Live Mode, Tenant ACLs & Header-
     }
   });
 });
+
+describe("Doctor CLI diagnostics (#12)", () => {
+  it("fails config check cleanly without leaking secret env values when env is invalid", async () => {
+    const secretKey = "super-secret-admin-key-9999";
+    const report = await runDoctor({
+      env: {
+        PORT: "not-a-port",
+        DATABASE_URL: "not-a-valid-url",
+        SIDECAR_ADMIN_KEY: secretKey,
+      },
+      now: () => Date.UTC(2026, 11, 21, 18, 0, 0),
+    });
+
+    expect(report.ok).toBe(false);
+    expect(report.mode).toBe("unknown");
+    expect(report.provider).toBe("unknown");
+    expect(report.storageDriver).toBe("unknown");
+    expect(report.summary.fail).toBe(1);
+    const cfgCheck = report.checks.find((c) => c.id === "env.config");
+    expect(cfgCheck?.status).toBe("fail");
+    expect(cfgCheck?.message).toContain("port");
+
+    const textOutput = formatDoctorReport(report);
+    const jsonOutput = JSON.stringify(report);
+    expect(textOutput).toContain("[FAIL]");
+    expect(textOutput).toContain("FAILED");
+    expect(textOutput).not.toContain(secretKey);
+    expect(jsonOutput).not.toContain(secretKey);
+  });
+
+  it("warns in live mode when SIDECAR_ADMIN_KEY, SIDECAR_ENCRYPTION_KEY, or provider credentials are missing", async () => {
+    const report = await runDoctor({
+      env: {
+        GATEWAY_MODE: "live",
+        DATABASE_PATH: ":memory:",
+      },
+      now: () => Date.UTC(2026, 11, 21, 18, 0, 0),
+    });
+
+    expect(report.ok).toBe(true);
+    expect(report.mode).toBe("live");
+    expect(report.checks.find((c) => c.id === "security.admin_key")?.status).toBe("warn");
+    expect(report.checks.find((c) => c.id === "security.encryption_key")?.status).toBe("warn");
+    expect(report.checks.find((c) => c.id === "security.provider_credentials")?.status).toBe("warn");
+    expect(report.checks.find((c) => c.id === "oauth.erp")?.status).toBe("warn");
+    expect(report.summary.warn).toBeGreaterThanOrEqual(4);
+    expect(formatDoctorReport(report)).toContain("OK (with warnings)");
+  });
+
+  it("verifies SQLite file writability (pass on writable file, fail on unwritable path) and PostgreSQL health", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "erp-sidecar-doctor-"));
+    const writableDb = path.join(tmpDir, "healthy.db");
+    const blockingFile = path.join(tmpDir, "not-a-dir");
+    fs.writeFileSync(blockingFile, "lock");
+    const invalidNestedDb = path.join(blockingFile, "cannot-create.db");
+
+    try {
+      const okReport = await runDoctor({
+        env: {
+          GATEWAY_MODE: "sandbox",
+          DATABASE_PATH: writableDb,
+        },
+        now: () => Date.UTC(2026, 11, 21, 18, 0, 0),
+      });
+      const okStorage = okReport.checks.find((c) => c.id === "storage.sqlite");
+      expect(okReport.ok).toBe(true);
+      expect(okStorage?.status).toBe("pass");
+      expect(okStorage?.latencyMs).toBeGreaterThanOrEqual(0);
+      expect(fs.existsSync(writableDb)).toBe(true);
+
+      const failReport = await runDoctor({
+        env: {
+          GATEWAY_MODE: "sandbox",
+          DATABASE_PATH: invalidNestedDb,
+        },
+        now: () => Date.UTC(2026, 11, 21, 18, 0, 0),
+      });
+      const failStorage = failReport.checks.find((c) => c.id === "storage.sqlite");
+      expect(failReport.ok).toBe(false);
+      expect(failStorage?.status).toBe("fail");
+      expect(failStorage?.message).toContain("not writable");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // PostgreSQL connectivity & schema health check (pass + unreachable fail with password redaction)
+    const pgTables = [
+      "oauth_tokens",
+      "oauth_states",
+      "company_tenants",
+      "daily_quotas",
+      "webhook_events",
+      "webhook_dlq",
+      "sync_products",
+      "sync_contacts",
+      "sync_orders",
+      "sync_invoices",
+      "sync_runs",
+    ];
+    let pgClosed = false;
+    const healthyPgExecutor: PgQueryExecutor = {
+      async query(sql) {
+        if (sql.includes("SELECT 1")) return { rows: [{ ok: 1 }], rowCount: 1 };
+        if (sql.includes("information_schema.tables")) {
+          return { rows: pgTables.map((t) => ({ table_name: t })), rowCount: pgTables.length };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {
+        pgClosed = true;
+      },
+    };
+
+    const pgOkReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        STORAGE_DRIVER: "postgres",
+        DATABASE_URL: "postgresql://user:pg-super-secret-pass@db.example.internal:5432/erp",
+      },
+      pgExecutor: healthyPgExecutor,
+      now: () => Date.UTC(2026, 11, 21, 18, 0, 0),
+    });
+    expect(pgOkReport.ok).toBe(true);
+    expect(pgOkReport.storageDriver).toBe("postgres");
+    expect(pgOkReport.checks.find((c) => c.id === "storage.postgres")?.status).toBe("pass");
+    expect(pgClosed).toBe(true);
+
+    const brokenPgExecutor: PgQueryExecutor = {
+      async query() {
+        throw new Error(
+          "Connection refused to postgresql://user:pg-super-secret-pass@db.example.internal:5432/erp"
+        );
+      },
+      async end() {},
+    };
+    const pgFailReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        STORAGE_DRIVER: "postgres",
+        DATABASE_URL: "postgresql://user:pg-super-secret-pass@db.example.internal:5432/erp",
+      },
+      pgExecutor: brokenPgExecutor,
+      now: () => Date.UTC(2026, 11, 21, 18, 0, 0),
+    });
+    expect(pgFailReport.ok).toBe(false);
+    expect(pgFailReport.checks.find((c) => c.id === "storage.postgres")?.status).toBe("fail");
+    expect(JSON.stringify(pgFailReport)).not.toContain("pg-super-secret-pass");
+    expect(formatDoctorReport(pgFailReport)).not.toContain("pg-super-secret-pass");
+  });
+
+  it("evaluates ERP & Mercado Livre OAuth2 token lifetimes and never leaks any secret or token value", async () => {
+    const fixedNow = Date.UTC(2026, 11, 21, 18, 0, 0);
+    const secrets = {
+      adminKey: "adm-secret-do-not-leak-01",
+      encryptionKey: "enc-secret-do-not-leak-02",
+      clientSecret: "bling-secret-do-not-leak-03",
+      mlClientSecret: "ml-secret-do-not-leak-04",
+      erpAccess: "erp_access_secret_token_alpha",
+      erpRefresh: "erp_refresh_secret_token_beta",
+      mlAccess: "APP_USR-ml-secret-access-gamma",
+      mlRefresh: "TG-ml-secret-refresh-delta",
+    };
+
+    const store = new SqliteStore(":memory:", secrets.encryptionKey);
+    try {
+      const baseEnv = {
+        GATEWAY_MODE: "live",
+        SIDECAR_ADMIN_KEY: secrets.adminKey,
+        SIDECAR_ENCRYPTION_KEY: secrets.encryptionKey,
+        BLING_CLIENT_ID: "live-client-id",
+        BLING_CLIENT_SECRET: secrets.clientSecret,
+        ML_CLIENT_ID: "123456789",
+        ML_CLIENT_SECRET: secrets.mlClientSecret,
+      };
+
+      // Case 1: Both ERP and Mercado Livre tokens healthy (pass)
+      store.saveToken({
+        tenantId: "loja-a",
+        accessToken: secrets.erpAccess,
+        refreshToken: secrets.erpRefresh,
+        tokenType: "Bearer",
+        scope: "produtos pedidos",
+        expiresAt: fixedNow + 2 * 3600_000,
+        refreshExpiresAt: fixedNow + 20 * 86_400_000,
+        updatedAt: fixedNow - 60_000,
+      });
+      store.saveToken({
+        tenantId: "ml:loja-a",
+        accessToken: secrets.mlAccess,
+        refreshToken: secrets.mlRefresh,
+        tokenType: "Bearer",
+        scope: "offline_access",
+        expiresAt: fixedNow + 4 * 3600_000,
+        refreshExpiresAt: fixedNow + 90 * 86_400_000,
+        updatedAt: fixedNow - 60_000,
+      });
+
+      const healthyReport = await runDoctor({
+        env: baseEnv,
+        tenantId: "loja-a",
+        store,
+        now: () => fixedNow,
+      });
+      expect(healthyReport.ok).toBe(true);
+      expect(healthyReport.summary.warn).toBe(0);
+      expect(healthyReport.checks.find((c) => c.id === "oauth.erp")?.status).toBe("pass");
+      expect(healthyReport.checks.find((c) => c.id === "oauth.mercadolivre")?.status).toBe("pass");
+
+      const healthyJson = JSON.stringify(healthyReport);
+      const healthyText = formatDoctorReport(healthyReport);
+      for (const secretValue of Object.values(secrets)) {
+        expect(healthyJson).not.toContain(secretValue);
+        expect(healthyText).not.toContain(secretValue);
+      }
+
+      // Case 2: ERP access expiring soon (<15m -> warn), ML access expired but refresh valid (warn)
+      store.saveToken({
+        tenantId: "loja-a",
+        accessToken: secrets.erpAccess,
+        refreshToken: secrets.erpRefresh,
+        tokenType: "Bearer",
+        scope: "produtos",
+        expiresAt: fixedNow + 5 * 60_000, // 5 min left
+        refreshExpiresAt: fixedNow + 10 * 86_400_000,
+        updatedAt: fixedNow,
+      });
+      store.saveToken({
+        tenantId: "ml:loja-a",
+        accessToken: secrets.mlAccess,
+        refreshToken: secrets.mlRefresh,
+        tokenType: "Bearer",
+        scope: "offline_access",
+        expiresAt: fixedNow - 10 * 60_000, // expired 10m ago
+        refreshExpiresAt: fixedNow + 30 * 86_400_000, // refresh still valid
+        updatedAt: fixedNow,
+      });
+
+      const warnReport = await runDoctor({
+        env: baseEnv,
+        tenantId: "loja-a",
+        store,
+        now: () => fixedNow,
+      });
+      expect(warnReport.ok).toBe(true);
+      const erpWarn = warnReport.checks.find((c) => c.id === "oauth.erp");
+      const mlWarn = warnReport.checks.find((c) => c.id === "oauth.mercadolivre");
+      expect(erpWarn?.status).toBe("warn");
+      expect(erpWarn?.message).toContain("expires soon");
+      expect(mlWarn?.status).toBe("warn");
+      expect(mlWarn?.message).toContain("auto-refresh ready");
+
+      // Case 3: Refresh token expired (fail)
+      store.saveToken({
+        tenantId: "loja-a",
+        accessToken: secrets.erpAccess,
+        refreshToken: secrets.erpRefresh,
+        tokenType: "Bearer",
+        scope: "produtos",
+        expiresAt: fixedNow - 2 * 3600_000,
+        refreshExpiresAt: fixedNow - 3600_000, // expired 1h ago
+        updatedAt: fixedNow,
+      });
+
+      const expiredRefreshReport = await runDoctor({
+        env: baseEnv,
+        tenantId: "loja-a",
+        store,
+        now: () => fixedNow,
+      });
+      expect(expiredRefreshReport.ok).toBe(false);
+      const erpFail = expiredRefreshReport.checks.find((c) => c.id === "oauth.erp");
+      expect(erpFail?.status).toBe("fail");
+      expect(erpFail?.message).toContain("Refresh token expired");
+
+      const failJson = JSON.stringify(expiredRefreshReport);
+      const failText = formatDoctorReport(expiredRefreshReport);
+      for (const secretValue of Object.values(secrets)) {
+        expect(failJson).not.toContain(secretValue);
+        expect(failText).not.toContain(secretValue);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it("probes optional integrations (RTC, Mercado Pago, Evolution API) across skipped, pass, warn, and fail states", async () => {
+    const fixedNow = Date.UTC(2026, 11, 21, 18, 0, 0);
+    let fetchCalls = 0;
+    const noopFetcher: DoctorFetcher = async () => {
+      fetchCalls++;
+      return { ok: true, status: 200, text: async () => "{}" };
+    };
+
+    // 1. Unconfigured optional integrations skip network probes cleanly
+    const unconfiguredReport = await runDoctor({
+      env: { GATEWAY_MODE: "sandbox", DATABASE_PATH: ":memory:" },
+      fetchImpl: noopFetcher,
+      now: () => fixedNow,
+    });
+    expect(fetchCalls).toBe(0);
+    expect(unconfiguredReport.ok).toBe(true);
+    expect(unconfiguredReport.checks.find((c) => c.id === "integration.rtc")?.status).toBe("pass");
+    expect(unconfiguredReport.checks.find((c) => c.id === "integration.mercadopago")?.status).toBe("pass");
+    expect(unconfiguredReport.checks.find((c) => c.id === "integration.evolution")?.status).toBe("pass");
+
+    // 2. All configured & healthy (pass)
+    const mpToken = "APP_USR-mp-secret-token-xyz";
+    const evoKey = "evo-secret-apikey-xyz";
+    const seenHeaders: Array<{ url: string; auth?: string; apikey?: string }> = [];
+    const healthyFetcher: DoctorFetcher = async (url, init) => {
+      seenHeaders.push({
+        url,
+        auth: init?.headers?.Authorization,
+        apikey: init?.headers?.apikey,
+      });
+      if (url.includes("rtc-regular.local")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ descricao: "Cafeteira" }) };
+      }
+      if (url.includes("/users/me")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ id: 98765, site_id: "MLB" }),
+        };
+      }
+      if (url.includes("/instance/connectionState/loja-whats")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ instance: { instanceName: "loja-whats", state: "open" } }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => "not found" };
+    };
+
+    const allHealthy = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        RTC_REGULAR_URL: "http://rtc-regular.local:8081/api/calculadora",
+        MERCADOPAGO_ACCESS_TOKEN: mpToken,
+        MERCADOPAGO_BASE_URL: "https://mp.local",
+        EVOLUTION_API_URL: "https://evo.local",
+        EVOLUTION_API_KEY: evoKey,
+        EVOLUTION_INSTANCE: "loja-whats",
+      },
+      fetchImpl: healthyFetcher,
+      now: () => fixedNow,
+    });
+
+    expect(allHealthy.ok).toBe(true);
+    expect(allHealthy.checks.find((c) => c.id === "integration.rtc.regular")?.status).toBe("pass");
+    expect(allHealthy.checks.find((c) => c.id === "integration.mercadopago")?.status).toBe("pass");
+    expect(allHealthy.checks.find((c) => c.id === "integration.evolution")?.status).toBe("pass");
+    expect(seenHeaders.some((h) => h.url === "https://mp.local/users/me" && h.auth === `Bearer ${mpToken}`)).toBe(true);
+    expect(seenHeaders.some((h) => h.url === "https://evo.local/instance/connectionState/loja-whats" && h.apikey === evoKey)).toBe(true);
+
+    // Ensure MP token and Evolution key never leak into JSON or formatted output
+    const healthyJson = JSON.stringify(allHealthy);
+    const healthyFormatted = formatDoctorReport(allHealthy);
+    expect(healthyJson).not.toContain(mpToken);
+    expect(healthyJson).not.toContain(evoKey);
+    expect(healthyFormatted).not.toContain(mpToken);
+    expect(healthyFormatted).not.toContain(evoKey);
+    expect(() => JSON.parse(healthyJson)).not.toThrow();
+
+    // 3. Degraded warnings (RTC 404, MP 503, Evolution connecting)
+    const warnFetcher: DoctorFetcher = async (url) => {
+      if (url.includes("rtc-regular.local")) {
+        return { ok: false, status: 404, text: async () => "not found" };
+      }
+      if (url.includes("/users/me")) {
+        return { ok: false, status: 503, text: async () => "service unavailable" };
+      }
+      if (url.includes("/instance/connectionState/")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ instance: { state: "connecting" } }),
+        };
+      }
+      return { ok: false, status: 500, text: async () => "" };
+    };
+
+    const degradedReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        RTC_REGULAR_URL: "http://rtc-regular.local:8081/api/calculadora",
+        MERCADOPAGO_ACCESS_TOKEN: mpToken,
+        EVOLUTION_API_URL: "https://evo.local",
+        EVOLUTION_API_KEY: evoKey,
+      },
+      fetchImpl: warnFetcher,
+      now: () => fixedNow,
+    });
+    expect(degradedReport.ok).toBe(true);
+    expect(degradedReport.checks.find((c) => c.id === "integration.rtc.regular")?.status).toBe("warn");
+    expect(degradedReport.checks.find((c) => c.id === "integration.mercadopago")?.status).toBe("warn");
+    expect(degradedReport.checks.find((c) => c.id === "integration.evolution")?.status).toBe("warn");
+
+    // 4. Hard failures (RTC network error, MP 401 unauthorized, Evolution connectionState close)
+    const failFetcher: DoctorFetcher = async (url) => {
+      if (url.includes("rtc-regular.local")) {
+        throw new Error("ECONNREFUSED rtc-regular.local:8081");
+      }
+      if (url.includes("/users/me")) {
+        return { ok: false, status: 401, text: async () => JSON.stringify({ message: "invalid_token" }) };
+      }
+      if (url.includes("/instance/connectionState/")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ instance: { state: "close" } }),
+        };
+      }
+      return { ok: false, status: 500, text: async () => "" };
+    };
+
+    const failReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        RTC_REGULAR_URL: "http://rtc-regular.local:8081/api/calculadora",
+        MERCADOPAGO_ACCESS_TOKEN: mpToken,
+        EVOLUTION_API_URL: "https://evo.local",
+        EVOLUTION_API_KEY: evoKey,
+      },
+      fetchImpl: failFetcher,
+      now: () => fixedNow,
+    });
+    expect(failReport.ok).toBe(false);
+    expect(failReport.summary.fail).toBe(3);
+    expect(failReport.checks.find((c) => c.id === "integration.rtc.regular")?.status).toBe("fail");
+    expect(failReport.checks.find((c) => c.id === "integration.mercadopago")?.status).toBe("fail");
+    expect(failReport.checks.find((c) => c.id === "integration.evolution")?.status).toBe("fail");
+    expect(JSON.stringify(failReport)).not.toContain(mpToken);
+    expect(JSON.stringify(failReport)).not.toContain(evoKey);
+
+    // 5. Partial Evolution API configuration warns without crashing
+    const partialEvoReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        EVOLUTION_API_URL: "https://evo.local",
+      },
+      fetchImpl: noopFetcher,
+      now: () => fixedNow,
+    });
+    expect(partialEvoReport.ok).toBe(true);
+    expect(partialEvoReport.checks.find((c) => c.id === "integration.evolution")?.status).toBe("warn");
+
+    // 6. Encrypted OAuth token with wrong SIDECAR_ENCRYPTION_KEY reports fail cleanly
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "erp-sidecar-doctor-enc-"));
+    const encDbPath = path.join(tmpDir, "enc.db");
+    try {
+      const seedStore = new SqliteStore(encDbPath, "original-encryption-key");
+      seedStore.saveToken({
+        tenantId: "default",
+        accessToken: "encrypted-access-secret",
+        refreshToken: "encrypted-refresh-secret",
+        tokenType: "Bearer",
+        scope: "produtos",
+        expiresAt: fixedNow + 3600_000,
+        refreshExpiresAt: fixedNow + 86_400_000,
+        updatedAt: fixedNow,
+      });
+      seedStore.close();
+
+      const wrongKeyReport = await runDoctor({
+        env: {
+          GATEWAY_MODE: "live",
+          DATABASE_PATH: encDbPath,
+          SIDECAR_ADMIN_KEY: "admin-key-ok",
+          SIDECAR_ENCRYPTION_KEY: "wrong-encryption-key",
+          BLING_CLIENT_ID: "live-id",
+          BLING_CLIENT_SECRET: "live-secret",
+        },
+        now: () => fixedNow,
+      });
+      expect(wrongKeyReport.ok).toBe(false);
+      const oauthCheck = wrongKeyReport.checks.find((c) => c.id === "oauth.erp");
+      expect(oauthCheck?.status).toBe("fail");
+      expect(oauthCheck?.message).toContain("cannot be decrypted");
+      expect(JSON.stringify(wrongKeyReport)).not.toContain("wrong-encryption-key");
+      expect(JSON.stringify(wrongKeyReport)).not.toContain("encrypted-access-secret");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+

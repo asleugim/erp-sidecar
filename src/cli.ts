@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, type SidecarConfig } from "./config.js";
+import { formatDoctorReport, runDoctor } from "./modules/doctor.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { createSidecarApp } from "./server.js";
 
@@ -34,15 +35,23 @@ function parseCliArgs(argv: string[]): {
   command: string;
   overrides: Partial<SidecarConfig>;
   tenantId: string;
+  json: boolean;
+  help: boolean;
 } {
-  const command = argv[0] && !argv[0].startsWith("--") ? argv[0] : "start";
+  const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "start";
   const overrides: Partial<SidecarConfig> = {};
   let tenantId = "default";
+  let json = false;
+  let help = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === "--mode" && (next === "sandbox" || next === "live")) {
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--mode" && (next === "sandbox" || next === "live")) {
       overrides.gatewayMode = next;
       i++;
     } else if (
@@ -73,7 +82,7 @@ function parseCliArgs(argv: string[]): {
     }
   }
 
-  return { command, overrides, tenantId };
+  return { command, overrides, tenantId, json, help };
 }
 
 function printBanner(config: SidecarConfig): void {
@@ -115,10 +124,9 @@ function printBanner(config: SidecarConfig): void {
 
 async function main(): Promise<void> {
   loadDotEnvIfPresent();
-  const { command, overrides, tenantId } = parseCliArgs(process.argv.slice(2));
-  const config = loadConfig(process.env, overrides);
+  const { command, overrides, tenantId, json, help } = parseCliArgs(process.argv.slice(2));
 
-  if (command === "help" || command === "--help" || command === "-h") {
+  if (command === "help" || help) {
     console.log(`Usage: erp-sidecar <command> [options]
 
 Commands:
@@ -126,6 +134,7 @@ Commands:
   mcp          Run native MCP server over stdio (Claude Desktop / Claude Code / Cursor)
   homologate   Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
   sync         Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
+  doctor       Run non-destructive health & security diagnostics (env, storage, OAuth2, integrations)
 
 Options:
   --provider <bling-v3|olist-v3|conta-azul-v2> Override ERP_PROVIDER (default "bling-v3")
@@ -135,10 +144,28 @@ Options:
   --database-url <url>        PostgreSQL / Supabase connection URL
   --port <number>             Override PORT (default 8080)
   --host <address>            Override HOST (default 0.0.0.0)
-  --tenant <id>               Tenant identifier (default "default")`);
+  --tenant <id>               Tenant identifier (default "default")
+  --json                      Output machine-readable JSON (doctor command)
+  --help, -h                  Show this help message`);
     return;
   }
 
+  if (command === "doctor") {
+    const report = await runDoctor({
+      env: process.env,
+      overrides,
+      tenantId,
+    });
+    if (json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatDoctorReport(report));
+    }
+    process.exitCode = report.ok ? 0 : 1;
+    return;
+  }
+
+  const config = loadConfig(process.env, overrides);
   const runtime = createSidecarApp(config);
   await runtime.init();
 
