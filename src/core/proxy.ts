@@ -7,12 +7,13 @@ import type {
 } from "./oauth-manager.js";
 import { sleep, type TenantRateLimiter } from "./rate-limiter.js";
 import type { ResponseCache } from "./response-cache.js";
+import { stripTrailingSlashes } from "./url-utils.js";
 
 export class LiveUpstreamTransport implements UpstreamTransport {
   private readonly baseUrl: string;
 
   constructor(baseUrl: string) {
-    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.baseUrl = stripTrailingSlashes(baseUrl);
   }
 
   async request(req: {

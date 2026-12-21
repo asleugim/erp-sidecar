@@ -1,9 +1,18 @@
 import crypto from "node:crypto";
 
 const ENCRYPTED_PREFIX = "enc:v1:";
+const KEY_DERIVATION_SALT = "erp-sidecar:aes-256-gcm:v1";
+const derivedKeyCache = new Map<string, Buffer>();
 
 function deriveAesKey(secret: string): Buffer {
-  return crypto.createHash("sha256").update(secret, "utf8").digest();
+  const cached = derivedKeyCache.get(secret);
+  if (cached) return cached;
+  const derived = crypto.scryptSync(secret, KEY_DERIVATION_SALT, 32);
+  if (derivedKeyCache.size >= 32) {
+    derivedKeyCache.clear();
+  }
+  derivedKeyCache.set(secret, derived);
+  return derived;
 }
 
 /**

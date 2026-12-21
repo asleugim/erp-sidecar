@@ -60,11 +60,22 @@ export class PostgresStore implements StorageAdapter {
     if (options.executor) {
       this.pool = options.executor;
     } else {
-      const shouldUseSsl =
-        options.ssl ??
-        (options.connectionString.includes("supabase.co") ||
-          options.connectionString.includes("supabase.com") ||
-          options.connectionString.includes("sslmode=require"));
+      let inferredSsl = false;
+      try {
+        const parsed = new URL(options.connectionString);
+        const host = parsed.hostname.toLowerCase();
+        const isSupabaseHost =
+          host === "supabase.co" ||
+          host.endsWith(".supabase.co") ||
+          host === "supabase.com" ||
+          host.endsWith(".supabase.com");
+        const requiresSslParam =
+          parsed.searchParams.get("sslmode")?.toLowerCase() === "require";
+        inferredSsl = isSupabaseHost || requiresSslParam;
+      } catch {
+        inferredSsl = false;
+      }
+      const shouldUseSsl = options.ssl ?? inferredSsl;
 
       this.pool = new Pool({
         connectionString: options.connectionString,

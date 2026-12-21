@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
+import { stripTrailingSlashes } from "../core/url-utils.js";
 import type { StorageAdapter } from "../storage/types.js";
 
 export type RtcRegime = "regime-regular" | "simples-nacional";
@@ -315,10 +316,10 @@ export class RtcBridgeService {
     const targetUrl =
       regime === "simples-nacional"
         ? this.config.rtcSimplesUrl
-          ? `${this.config.rtcSimplesUrl.replace(/\/+$/, "")}/calculadora/observabilidade/simples-nacional`
+          ? `${stripTrailingSlashes(this.config.rtcSimplesUrl)}/calculadora/observabilidade/simples-nacional`
           : null
         : this.config.rtcRegularUrl
-          ? `${this.config.rtcRegularUrl.replace(/\/+$/, "")}/observabilidade/regime-geral`
+          ? `${stripTrailingSlashes(this.config.rtcRegularUrl)}/observabilidade/regime-geral`
           : null;
 
     if (targetUrl) {
@@ -434,7 +435,7 @@ export class RtcBridgeService {
    */
   async calculateUnifiedBase(input: RtcUnifiedBaseInput): Promise<Record<string, unknown>> {
     if (this.config.rtcRegularUrl) {
-      const url = `${this.config.rtcRegularUrl.replace(/\/+$/, "")}/base-calculo/base-calculo-unificada`;
+      const url = `${stripTrailingSlashes(this.config.rtcRegularUrl)}/base-calculo/base-calculo-unificada`;
       const res = await this.httpRequest(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -501,7 +502,7 @@ export class RtcBridgeService {
     }
 
     const qs = new URLSearchParams({ tipo, subtipo });
-    const url = `${this.config.rtcRegularUrl.replace(/\/+$/, "")}/xml/validate?${qs.toString()}`;
+    const url = `${stripTrailingSlashes(this.config.rtcRegularUrl)}/xml/validate?${qs.toString()}`;
     const res = await this.httpRequest(url, {
       method: "POST",
       headers: { "Content-Type": "application/xml", Accept: "application/json" },
@@ -525,7 +526,7 @@ export class RtcBridgeService {
       );
     }
 
-    const url = `${this.config.rtcDanfseUrl.replace(/\/+$/, "")}/api/danfse`;
+    const url = `${stripTrailingSlashes(this.config.rtcDanfseUrl)}/api/danfse`;
     const res = await this.httpRequest(url, {
       method: "POST",
       headers: { "Content-Type": "application/xml", Accept: "application/pdf" },
@@ -548,7 +549,7 @@ export class RtcBridgeService {
     const cached = this.ncmCache.get(key);
     if (cached) return cached;
 
-    const base = this.config.rtcRegularUrl!.replace(/\/+$/, "");
+    const base = stripTrailingSlashes(this.config.rtcRegularUrl!);
     const url = `${base}/dados-abertos/ncm?ncm=${encodeURIComponent(ncm)}&data=${encodeURIComponent(date)}`;
 
     try {

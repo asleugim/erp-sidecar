@@ -2,15 +2,39 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest minor release on the `main` branch.
+Security fixes are actively maintained and released for the latest minor release on the `main` branch:
 
-## Built-in Security Practices
-
-- **OAuth2 Token Encryption:** Always set `SIDECAR_ENCRYPTION_KEY` in production to encrypt stored `access_token` and `refresh_token` values at rest using AES-256-GCM.
-- **Admin Route Protection:** Always set `SIDECAR_ADMIN_KEY` in production to protect `/_sidecar/*` endpoints (metrics, sync triggers, DLQ replay, OAuth management, BI queries).
-- **Webhook Verification:** Incoming Bling webhooks are verified with constant-time HMAC-SHA256 (`crypto.timingSafeEqual`) against `X-Bling-Signature-256` (`sha256=<hex>`).
-- **Network Isolation:** Run ERP Sidecar on an internal private network (Docker bridge, VPC, or localhost) when exposing transparent `/v3/*` proxy routes to internal services, and expose only `/_sidecar/webhooks/bling` publicly over HTTPS if receiving webhooks.
+| Version | Supported |
+| ------- | --------- |
+| `0.3.x` | Yes       |
+| `0.2.x` | Security critical only |
+| `< 0.2` | No        |
 
 ## Reporting a Vulnerability
 
-Please **do not** open a public GitHub issue for security vulnerabilities. Report privately via GitHub Security Advisories ("Report a vulnerability" in the Security tab) with steps to reproduce and impact details.
+Please **do not** open a public GitHub issue for security vulnerabilities.
+
+Report vulnerabilities privately through GitHub Security Advisories:
+
+- **Private Advisory Form:** https://github.com/asleugim/erp-sidecar/security/advisories/new
+- **Security Overview & Advisories:** https://github.com/asleugim/erp-sidecar/security
+
+Please include:
+1. A clear description of the vulnerability and affected endpoints, providers, or modules.
+2. Steps to reproduce or a minimal proof of concept (never include real production credentials or tokens).
+3. Potential impact and any suggested remediation.
+
+### Response & Coordinated Disclosure Policy
+
+- **Acknowledgement:** Within **48 hours** of receiving your report.
+- **Triage & Assessment:** Within **5 business days**, we will confirm severity and coordinate a fix plan.
+- **Remediation Target:** Critical/High issues are targeted for patch release within **7 to 14 days**.
+- **Disclosure:** Once a patch is released, we will publish a GitHub Security Advisory crediting the reporter (unless anonymity is requested).
+
+## Built-in Security Practices
+
+- **OAuth 2.0 Token Encryption:** Always set `SIDECAR_ENCRYPTION_KEY` in production to encrypt stored `access_token` and `refresh_token` values at rest using AES-256-GCM with `scrypt` key derivation.
+- **Admin Route Protection:** Always set `SIDECAR_ADMIN_KEY` in production to protect `/_sidecar/*` operational endpoints (metrics, sync triggers, DLQ replay, OAuth management, BI queries, and MCP HTTP).
+- **Webhook Verification:** Incoming webhooks are verified with constant-time HMAC-SHA256 (`crypto.timingSafeEqual`) across Bling (`X-Bling-Signature-256`), Conta Azul (`X-CA-Signature-256` with 5-minute anti-replay and 24-hour dual-`v1` rotation), and Mercado Pago (`x-signature` manifest).
+- **Supply-Chain Security:** Automated CI, CodeQL static analysis, OpenSSF Scorecard checks, Dependabot security updates, and SHA-pinned GitHub Actions run continuously on `main`.
+- **Network Isolation:** Run ERP Sidecar on an internal private network (Docker bridge, VPC, or localhost) when exposing proxy routes to internal services, and expose only `/_sidecar/webhooks/*` publicly over HTTPS when receiving upstream webhooks.

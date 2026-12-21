@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
 import type { MetricsRegistry } from "../core/metrics.js";
 import { sleep } from "../core/rate-limiter.js";
+import { stripTrailingSlashes } from "../core/url-utils.js";
 import {
   signMercadoPagoWebhook,
   verifyMercadoPagoWebhookSignature,
@@ -618,7 +619,7 @@ export class MercadoPagoService {
     path: string,
     opts: { body?: string; idempotencyKey?: string } = {}
   ): Promise<Record<string, unknown>> {
-    const url = `${this.config.mercadoPagoBaseUrl.replace(/\/+$/, "")}${path}`;
+    const url = `${stripTrailingSlashes(this.config.mercadoPagoBaseUrl)}${path}`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.config.mercadoPagoAccessToken}`,
       Accept: "application/json",

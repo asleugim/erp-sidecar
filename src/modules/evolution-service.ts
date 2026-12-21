@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
 import type { MetricsRegistry } from "../core/metrics.js";
 import { sleep } from "../core/rate-limiter.js";
+import { stripTrailingSlashes } from "../core/url-utils.js";
 import { timingSafeStringEqual } from "../storage/crypto.js";
 import type { StorageAdapter, WhatsAppMessageRecord } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
@@ -907,7 +908,7 @@ export class EvolutionApiService {
 
     // 1. Order number intent: "pedido 10042", "rastreio #50021", "status 10042"
     const orderMatch = incomingText.match(
-      /(?:pedido|rastreio|status|nota|nf-?e|#)\s*#?\s*([0-9]{3,10})/i
+      /(?:(?:pedido|rastreio|status|nota|nf-?e)\s*#?|#)\s*([0-9]{3,10})/i
     );
     if (orderMatch?.[1]) {
       const numero = orderMatch[1];
@@ -942,7 +943,10 @@ export class EvolutionApiService {
     // 3. Product stock / price lookup: "estoque cafeteira", "preco moedor"
     const stockMatch = lower.match(/(?:estoque|pre[cç]o|tem|disponivel)\s+([a-z0-9\-\s]{3,40})/i);
     if (stockMatch?.[1]) {
-      const term = stockMatch[1].trim().replace(/[?!.,]+$/, "");
+      let term = stockMatch[1].trim();
+      while (term.length > 0 && "?!.,".includes(term[term.length - 1]!)) {
+        term = term.slice(0, -1);
+      }
       const products = await this.assist.lookupProductStock(tenantId, term, 3);
       if (products.length > 0) {
         const lines = products.map(
@@ -987,7 +991,7 @@ export class EvolutionApiService {
     path: string,
     body?: string
   ): Promise<Record<string, unknown>> {
-    const base = this.config.evolutionBaseUrl!.replace(/\/+$/, "");
+    const base = stripTrailingSlashes(this.config.evolutionBaseUrl!);
     const url = `${base}${path}`;
     const headers: Record<string, string> = {
       apikey: this.config.evolutionApiKey!,

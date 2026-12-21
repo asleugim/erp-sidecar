@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { SidecarConfig } from "../config.js";
 import type { MetricsRegistry } from "../core/metrics.js";
 import { sleep } from "../core/rate-limiter.js";
+import { stripTrailingSlashes } from "../core/url-utils.js";
 import { generatePkcePair, timingSafeStringEqual } from "../storage/crypto.js";
 import type {
   StorageAdapter,
@@ -320,7 +321,7 @@ export class MercadoLivreService {
     }
 
     const res = await this.fetcher(
-      `${this.config.mlBaseUrl.replace(/\/+$/, "")}/oauth/token`,
+      `${stripTrailingSlashes(this.config.mlBaseUrl)}/oauth/token`,
       {
         method: "POST",
         headers: {
@@ -462,7 +463,7 @@ export class MercadoLivreService {
     });
 
     const res = await this.fetcher(
-      `${this.config.mlBaseUrl.replace(/\/+$/, "")}/oauth/token`,
+      `${stripTrailingSlashes(this.config.mlBaseUrl)}/oauth/token`,
       {
         method: "POST",
         headers: {
@@ -1174,7 +1175,7 @@ export class MercadoLivreService {
     path: string,
     opts: { body?: string } = {}
   ): Promise<Record<string, unknown>> {
-    const url = `${this.config.mlBaseUrl.replace(/\/+$/, "")}${path}`;
+    const url = `${stripTrailingSlashes(this.config.mlBaseUrl)}${path}`;
     let accessToken = await this.getValidAccessToken(tenantId);
     let refreshedOn401 = false;
 
