@@ -6,6 +6,7 @@ import type {
   BiSummaryResult,
   CashflowDailyRow,
   StorageAdapter,
+  StorageHealthResult,
   StoredOAuthToken,
   SyncEntityCounts,
   SyncedAccountPayableRecord,
@@ -28,6 +29,7 @@ export type {
   BiSummaryResult,
   CashflowDailyRow,
   StorageAdapter,
+  StorageHealthResult,
   StoredOAuthToken,
   SyncEntityCounts,
   SyncedAccountPayableRecord,
@@ -463,6 +465,38 @@ export class SqliteStore implements StorageAdapter {
 
   close(): void {
     this.db.close();
+  }
+
+  checkHealth(
+    requiredTables: readonly string[] = [
+      "oauth_tokens",
+      "oauth_states",
+      "company_tenants",
+      "daily_quotas",
+      "webhook_events",
+      "webhook_dlq",
+      "sync_products",
+      "sync_contacts",
+      "sync_orders",
+      "sync_invoices",
+      "sync_runs",
+    ]
+  ): StorageHealthResult {
+    const start = performance.now();
+    this.db.prepare("SELECT 1 AS ok").get();
+    const rows = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all() as Array<Record<string, unknown>>;
+    const foundSet = new Set(rows.map((r) => String(r.name)));
+    const missingTables = requiredTables.filter((t) => !foundSet.has(t));
+    const latencyMs = Number((performance.now() - start).toFixed(2));
+    return {
+      ok: missingTables.length === 0,
+      driver: "sqlite",
+      latencyMs,
+      tablesFound: Array.from(foundSet).sort(),
+      missingTables,
+    };
   }
 
   // --- OAuth Tokens ---

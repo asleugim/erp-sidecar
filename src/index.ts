@@ -53,6 +53,17 @@ export {
   type DashboardUiOptions,
 } from "./modules/dashboard-ui.js";
 export {
+  formatDoctorReport,
+  runDoctor,
+  type DoctorCheckCategory,
+  type DoctorCheckResult,
+  type DoctorCheckStatus,
+  type DoctorFetcher,
+  type DoctorFetchResponse,
+  type DoctorOptions,
+  type DoctorReport,
+} from "./modules/doctor.js";
+export {
   EvolutionApiService,
   EvolutionWebhookAuthError,
   extractEvolutionMessageText,
@@ -166,6 +177,7 @@ export type {
   BiSummaryResult,
   CashflowDailyRow,
   StorageAdapter,
+  StorageHealthResult,
   StoredOAuthToken,
   SyncEntityCounts,
   SyncedAccountPayableRecord,

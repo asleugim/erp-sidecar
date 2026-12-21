@@ -230,6 +230,14 @@ export interface BiSummaryResult {
   recentDailySales: Array<Record<string, unknown>>;
 }
 
+export interface StorageHealthResult {
+  ok: boolean;
+  driver: "sqlite" | "postgres";
+  latencyMs: number;
+  tablesFound: string[];
+  missingTables: string[];
+}
+
 export type MaybePromise<T> = T | Promise<T>;
 
 /**
@@ -240,6 +248,7 @@ export interface StorageAdapter {
   readonly driver: "sqlite" | "postgres";
   init(): MaybePromise<void>;
   close(): MaybePromise<void>;
+  checkHealth?(requiredTables?: readonly string[]): MaybePromise<StorageHealthResult>;
 
   // OAuth tokens & CSRF states
   saveToken(token: StoredOAuthToken): MaybePromise<void>;
