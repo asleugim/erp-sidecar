@@ -3,6 +3,7 @@ import path from "node:path";
 import { ZodError } from "zod";
 import { loadConfig, type ErpProviderId, type SidecarConfig } from "../config.js";
 import { stripTrailingSlashes } from "../core/url-utils.js";
+import { validateOpenBotWebhookUrl } from "./openbot-service.js";
 import { PostgresStore, type PgQueryExecutor } from "../storage/postgres-store.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import type { StorageAdapter, StorageHealthResult, TokenStatusSummary } from "../storage/types.js";
@@ -82,6 +83,8 @@ const SECRET_ENV_KEYS = [
   "ML_WEBHOOK_TOKEN",
   "EVOLUTION_API_KEY",
   "EVOLUTION_WEBHOOK_TOKEN",
+  "OPENBOT_WEBHOOK_SECRET",
+  "OPENBOT_WEBHOOK_URL",
   "DATABASE_URL",
 ] as const;
 
@@ -188,6 +191,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   checks.push(...(await checkRtcIntegration(config, fetchImpl, timeoutMs, nowMs, secrets)));
   checks.push(await checkMercadoPagoIntegration(config, fetchImpl, timeoutMs, secrets));
   checks.push(await checkEvolutionIntegration(config, fetchImpl, timeoutMs, secrets));
+  checks.push(checkOpenBotIntegration(config, secrets));
 
   return buildReport({
     timestamp,
@@ -1298,6 +1302,92 @@ async function checkEvolutionIntegration(
   }
 }
 
+function checkOpenBotIntegration(
+  config: SidecarConfig,
+  secrets: Set<string>
+): DoctorCheckResult {
+  const hasUrl = Boolean(config.openbotWebhookUrl);
+  const hasSecret = Boolean(config.openbotWebhookSecret);
+
+  if (!hasUrl && !hasSecret) {
+    return {
+      id: "integration.openbot",
+      name: "OpenBot Webhook Bridge",
+      category: "integration",
+      status: "pass",
+      message: "OpenBot Webhook Bridge not configured (running in local sandbox mode; skipped).",
+      details: { configured: false, skipped: true },
+    };
+  }
+
+  if (!hasUrl) {
+    return {
+      id: "integration.openbot",
+      name: "OpenBot Webhook Bridge",
+      category: "integration",
+      status: "warn",
+      message:
+        "OPENBOT_WEBHOOK_SECRET is set, but OPENBOT_WEBHOOK_URL is missing. Set both to enable live routine dispatch.",
+      details: {
+        configured: false,
+        hasWebhookUrl: false,
+        hasWebhookSecret: true,
+        authMode: config.openbotAuthMode,
+      },
+    };
+  }
+
+  const urlCheck = validateOpenBotWebhookUrl(config.openbotWebhookUrl!);
+  if (!urlCheck.valid) {
+    return {
+      id: "integration.openbot",
+      name: "OpenBot Webhook Bridge",
+      category: "integration",
+      status: "fail",
+      message: sanitizeText(urlCheck.reason ?? "Invalid OPENBOT_WEBHOOK_URL.", secrets),
+      details: {
+        configured: false,
+        hasWebhookUrl: true,
+        hasWebhookSecret: hasSecret,
+        authMode: config.openbotAuthMode,
+      },
+    };
+  }
+
+  if (!hasSecret) {
+    return {
+      id: "integration.openbot",
+      name: "OpenBot Webhook Bridge",
+      category: "integration",
+      status: "warn",
+      message: `OPENBOT_WEBHOOK_URL (${urlCheck.redactedTarget}) is set without OPENBOT_WEBHOOK_SECRET. Set the routine signing secret to enable signed live delivery.`,
+      details: {
+        configured: false,
+        hasWebhookUrl: true,
+        hasWebhookSecret: false,
+        targetOrigin: urlCheck.redactedTarget,
+        authMode: config.openbotAuthMode,
+      },
+    };
+  }
+
+  return {
+    id: "integration.openbot",
+    name: "OpenBot Webhook Bridge",
+    category: "integration",
+    status: "pass",
+    message: `OpenBot Webhook Bridge configured (${urlCheck.redactedTarget}, auth=${config.openbotAuthMode}, autoForward=${config.openbotAutoForward}). Non-destructive check passed (no routine triggered).`,
+    details: {
+      configured: true,
+      targetOrigin: urlCheck.redactedTarget,
+      authMode: config.openbotAuthMode,
+      autoForward: config.openbotAutoForward,
+      eventPrefix: config.openbotEventPrefix,
+      maxAttempts: config.openbotMaxAttempts,
+    },
+  };
+}
+
 async function fetchWithTimeout(
   fetchImpl: DoctorFetcher,
   url: string,
@@ -1348,6 +1438,8 @@ function addConfigSecrets(config: SidecarConfig, secrets: Set<string>): void {
     config.mlWebhookToken,
     config.evolutionApiKey,
     config.evolutionWebhookToken,
+    config.openbotWebhookSecret,
+    config.openbotWebhookUrl,
     ...Object.values(config.tenantApiKeys),
   ];
 

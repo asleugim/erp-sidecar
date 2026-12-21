@@ -10,6 +10,7 @@ import type { ContaAzulService } from "./conta-azul-service.js";
 import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
 import type { MercadoPagoService } from "./mercadopago-service.js";
+import type { OpenBotAuthMode, OpenBotService } from "./openbot-service.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
   BlingSyncEngine,
@@ -62,6 +63,7 @@ export interface McpServerDeps {
   mercadoLivre: MercadoLivreService;
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
+  openbot: OpenBotService;
 }
 
 const LEGAL_NOTICE_TEXT =
@@ -71,7 +73,7 @@ const LEGAL_NOTICE_TEXT =
   "Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). " +
   "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
   "Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). " +
-  "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br) and official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal). " +
+  "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br), official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal), and OpenBot (github.com/openbot-hub/openbot) via standard MCP and signed webhook protocols. " +
   "No affiliation, endorsement, or trademark rights are claimed.";
 
 const MCP_TOOLS: McpToolDefinition[] = [
@@ -485,6 +487,62 @@ const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         tenantId: { type: "string" },
         companyId: { type: "string", description: "Optional id_empresa (auto-discovered via /v1/pessoas/conta-conectada if omitted)." },
+      },
+    },
+  },
+  {
+    name: "erp_openbot_status",
+    description:
+      "Returns OpenBot Webhook Routine bridge status (redacted target, auth mode, auto-forward state), recent delivery history, and ready-to-use OpenBot MCP / Agent Skill / Routine filter config.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        includeConfig: {
+          type: "boolean",
+          description: "Include OpenBot MCP, Agent Skill, and Webhook Routine recipes (default: false).",
+        },
+        limit: {
+          type: "number",
+          description: "Max recent OpenBot deliveries to include (default: 10, max: 50).",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_openbot_trigger_routine",
+    description:
+      "Triggers an OpenBot Webhook Routine with a signed request (X-OpenBot-Signature HMAC-SHA256, Standard Webhooks, or Bearer) for either a custom typed event or a zero-quota operational digest (low stock, ML oversell drift, MP reconciliation, cashflow).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        mode: {
+          type: "string",
+          enum: ["event", "digest"],
+          description: "Dispatch mode: 'event' sends a custom event; 'digest' builds and sends a zero-quota operational digest (default: 'event').",
+        },
+        type: {
+          type: "string",
+          description: "Event type (1..256 chars, e.g. 'erp.ops.alert' or 'erp.order.created'). Required when mode='event'.",
+        },
+        data: {
+          type: "object",
+          description: "Optional JSON event data payload (OpenBot routines can filter via JSON Pointers like /severity or /provider).",
+        },
+        deliveryId: {
+          type: "string",
+          description: "Optional idempotent delivery ID (1..256 ASCII [A-Za-z0-9._:-]). Reusing an ID prevents duplicate runs.",
+        },
+        authMode: {
+          type: "string",
+          enum: ["hmac", "standard-webhooks", "bearer"],
+          description: "Optional override of OPENBOT_AUTH_MODE.",
+        },
+        lowStockThreshold: {
+          type: "number",
+          description: "Optional stock threshold when mode='digest' (default: 10).",
+        },
       },
     },
   },
@@ -996,6 +1054,72 @@ export class SidecarMcpServer {
         case "erp_ca_revoke_connection": {
           const companyId = typeof args.companyId === "string" ? args.companyId : undefined;
           const res = await this.deps.contaAzul.revokeConnection(tenantId, companyId);
+          return textResult(res);
+        }
+
+        case "erp_openbot_status": {
+          const limit = clampInt(args.limit, 10, 1, 50);
+          const deliveries = await this.deps.store.listOpenBotDeliveries(tenantId, { limit });
+          const payload: Record<string, unknown> = {
+            status: this.deps.openbot.getStatus(),
+            recentDeliveriesCount: deliveries.length,
+            recentDeliveries: deliveries.map((d) => ({
+              deliveryId: d.deliveryId,
+              eventType: d.eventType,
+              mode: d.mode,
+              authMode: d.authMode,
+              status: d.status,
+              httpStatus: d.httpStatus,
+              attempts: d.attempts,
+              updatedAt: new Date(d.updatedAt).toISOString(),
+              ...(d.lastError ? { lastError: d.lastError } : {}),
+            })),
+          };
+          if (args.includeConfig === true) {
+            payload.integrationBundle = this.deps.openbot.buildIntegrationBundle({ tenantId });
+          }
+          return textResult(payload);
+        }
+
+        case "erp_openbot_trigger_routine": {
+          const dispatchMode = args.mode === "digest" ? "digest" : "event";
+          const deliveryId =
+            typeof args.deliveryId === "string" && args.deliveryId.trim()
+              ? args.deliveryId.trim()
+              : undefined;
+
+          if (dispatchMode === "digest") {
+            const threshold = clampInt(args.lowStockThreshold, 10, 0, 10000);
+            const eventType =
+              typeof args.type === "string" && args.type.trim() ? args.type.trim() : undefined;
+            const res = await this.deps.openbot.dispatchOperationalDigest({
+              tenantId,
+              lowStockThreshold: threshold,
+              eventType,
+              deliveryId,
+            });
+            return textResult(res);
+          }
+
+          const eventType = typeof args.type === "string" ? args.type.trim() : "";
+          if (!eventType) {
+            return errorResult("Provide required 'type' (e.g. 'erp.ops.alert') or set mode='digest'.");
+          }
+          const rawAuthMode = args.authMode;
+          const authMode: OpenBotAuthMode | undefined =
+            rawAuthMode === "hmac" ||
+            rawAuthMode === "standard-webhooks" ||
+            rawAuthMode === "bearer"
+              ? rawAuthMode
+              : undefined;
+
+          const res = await this.deps.openbot.sendEvent({
+            tenantId,
+            type: eventType,
+            data: args.data ?? {},
+            deliveryId,
+            authMode,
+          });
           return textResult(res);
         }
 

@@ -1,0 +1,44 @@
+{
+  "slug": "erp-sidecar",
+  "name": "ERP Sidecar",
+  "tagline": "Brazilian ERPs, marketplaces, PIX & tax tools via MCP",
+  "description": "Connects OpenBot agents to Brazilian ERPs (Bling v3, Olist/Tiny v3, Conta Azul v2), Mercado Livre stock-drift & Q&A, Mercado Pago PIX reconciliation, Evolution API WhatsApp, and Receita Federal IBS/CBS calculators through a local rate-limited MCP server with a zero-quota SQL/BI mirror.",
+  "category": "productivity",
+  "creatorName": "asleugim",
+  "version": "0.5.0",
+  "prompts": [
+    {
+      "id": "prompt-ops-triage",
+      "text": "Give me a daily ERP summary: revenue, 7-day cashflow, low-stock SKUs, and any Mercado Livre oversell risks."
+    },
+    {
+      "id": "prompt-mp-reconcile",
+      "text": "Reconcile our synced ERP orders with Mercado Pago payments and list any unpaid or mismatched orders."
+    },
+    {
+      "id": "prompt-rtc-audit",
+      "text": "Audit our ERP product catalog for NCM readiness and simulate IBS/CBS taxes for our latest order."
+    }
+  ],
+  "apps": [
+    {
+      "id": "app-erp-sidecar-mcp",
+      "name": "ERP Sidecar",
+      "description": "29 MCP tools for Bling v3, Olist/Tiny v3, Conta Azul v2, Mercado Livre, Mercado Pago, WhatsApp (Evolution API), Receita Federal RTC, and OpenBot routines.",
+      "server": {
+        "name": "erp-sidecar",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "erp-sidecar@0.5.0", "mcp", "--mode", "sandbox"],
+        "env": {
+          "ERP_PROVIDER": "bling-v3",
+          "GATEWAY_MODE": "sandbox"
+        }
+      }
+    }
+  ],
+  "skills": [],
+  "websiteUrl": "https://github.com/asleugim/erp-sidecar",
+  "privacyPolicyUrl": "https://github.com/asleugim/erp-sidecar/blob/main/SECURITY.md",
+  "termsUrl": "https://github.com/asleugim/erp-sidecar/blob/main/LICENSE"
+}

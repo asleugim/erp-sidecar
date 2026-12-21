@@ -95,6 +95,19 @@ const configSchema = z.object({
   evolutionMinDelayMs: numberFromEnv(1200).pipe(z.number().int().min(0).max(30000)),
   evolutionDefaultCountryCode: z.string().min(1).max(4).default("55"),
 
+  // Optional OpenBot Webhook Routine & MCP integration (github.com/openbot-hub/openbot)
+  openbotWebhookUrl: z.string().url().optional(),
+  openbotWebhookSecret: z.string().optional(),
+  openbotAuthMode: z.enum(["hmac", "standard-webhooks", "bearer"]).default("hmac"),
+  openbotAutoForward: z.boolean().default(true),
+  openbotEventPrefix: z
+    .string()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/)
+    .default("erp"),
+  openbotMaxAttempts: numberFromEnv(3).pipe(z.number().int().min(1).max(6)),
+  openbotTimeoutMs: numberFromEnv(5000).pipe(z.number().int().min(500).max(30000)),
+  openbotRetryBaseDelayMs: numberFromEnv(400).pipe(z.number().int().min(0).max(30000)),
+
   adminKey: z.string().min(1).optional(),
   tenantApiKeys: z.record(z.string().min(1), z.string().min(1)).default({}),
   allowedTenants: z.array(z.string().min(1)).default([]),
@@ -355,6 +368,30 @@ export function loadConfig(
       overrides.evolutionDefaultCountryCode ??
       env.EVOLUTION_DEFAULT_COUNTRY_CODE ??
       "55",
+
+    openbotWebhookUrl:
+      overrides.openbotWebhookUrl !== undefined
+        ? overrides.openbotWebhookUrl
+        : env.OPENBOT_WEBHOOK_URL || undefined,
+    openbotWebhookSecret:
+      overrides.openbotWebhookSecret !== undefined
+        ? overrides.openbotWebhookSecret
+        : env.OPENBOT_WEBHOOK_SECRET || undefined,
+    openbotAuthMode:
+      overrides.openbotAuthMode ??
+      (env.OPENBOT_AUTH_MODE as "hmac" | "standard-webhooks" | "bearer" | undefined) ??
+      "hmac",
+    openbotAutoForward:
+      overrides.openbotAutoForward ??
+      (env.OPENBOT_AUTO_FORWARD !== undefined
+        ? env.OPENBOT_AUTO_FORWARD !== "false" && env.OPENBOT_AUTO_FORWARD !== "0"
+        : true),
+    openbotEventPrefix:
+      overrides.openbotEventPrefix ?? env.OPENBOT_EVENT_PREFIX ?? "erp",
+    openbotMaxAttempts: overrides.openbotMaxAttempts ?? env.OPENBOT_MAX_ATTEMPTS,
+    openbotTimeoutMs: overrides.openbotTimeoutMs ?? env.OPENBOT_TIMEOUT_MS,
+    openbotRetryBaseDelayMs:
+      overrides.openbotRetryBaseDelayMs ?? env.OPENBOT_RETRY_BASE_DELAY_MS,
 
     adminKey:
       overrides.adminKey !== undefined

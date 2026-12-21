@@ -274,6 +274,27 @@ CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_created ON whatsapp_messages (t
 CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages (tenant_id, phone, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_order ON whatsapp_messages (tenant_id, order_number, event_type);
 
+CREATE TABLE IF NOT EXISTS openbot_deliveries (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  delivery_id TEXT NOT NULL,
+  event_type TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'sandbox',
+  auth_mode TEXT NOT NULL DEFAULT 'hmac',
+  target_origin TEXT NOT NULL DEFAULT '',
+  http_status INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'simulated',
+  attempts INTEGER NOT NULL DEFAULT 1,
+  payload_json JSONB NOT NULL,
+  response_snippet TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, delivery_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries (tenant_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries (tenant_id, event_type, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -441,4 +462,5 @@ ALTER TABLE sync_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE openbot_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

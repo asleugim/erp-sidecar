@@ -5,6 +5,7 @@ import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
   BiSummaryResult,
   CashflowDailyRow,
+  OpenBotDeliveryRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -28,6 +29,7 @@ import type {
 export type {
   BiSummaryResult,
   CashflowDailyRow,
+  OpenBotDeliveryRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -312,6 +314,27 @@ export class SqliteStore implements StorageAdapter {
       CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_created ON whatsapp_messages(tenant_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages(tenant_id, phone, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_order ON whatsapp_messages(tenant_id, order_number, event_type);
+
+      CREATE TABLE IF NOT EXISTS openbot_deliveries (
+        tenant_id TEXT NOT NULL,
+        delivery_id TEXT NOT NULL,
+        event_type TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'sandbox',
+        auth_mode TEXT NOT NULL DEFAULT 'hmac',
+        target_origin TEXT NOT NULL DEFAULT '',
+        http_status INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'simulated',
+        attempts INTEGER NOT NULL DEFAULT 1,
+        payload_json TEXT NOT NULL,
+        response_snippet TEXT NOT NULL DEFAULT '',
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, delivery_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries(tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries(tenant_id, event_type, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1633,6 +1656,120 @@ export class SqliteStore implements StorageAdapter {
       .get(tenantId, orderNumber.trim(), eventType.trim()) as Record<string, unknown> | undefined;
     return Boolean(row);
   }
+
+  // --- OpenBot Webhook Deliveries ---
+
+  upsertOpenBotDelivery(record: OpenBotDeliveryRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO openbot_deliveries (
+          tenant_id, delivery_id, event_type, mode, auth_mode, target_origin,
+          http_status, status, attempts, payload_json, response_snippet,
+          last_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, delivery_id) DO UPDATE SET
+          event_type = excluded.event_type,
+          mode = excluded.mode,
+          auth_mode = excluded.auth_mode,
+          target_origin = excluded.target_origin,
+          http_status = excluded.http_status,
+          status = excluded.status,
+          attempts = excluded.attempts,
+          payload_json = excluded.payload_json,
+          response_snippet = excluded.response_snippet,
+          last_error = excluded.last_error,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        record.tenantId,
+        record.deliveryId,
+        record.eventType,
+        record.mode,
+        record.authMode,
+        record.targetOrigin,
+        record.httpStatus,
+        record.status,
+        record.attempts,
+        record.payloadJson,
+        record.responseSnippet,
+        record.lastError,
+        record.createdAt,
+        record.updatedAt
+      );
+  }
+
+  getOpenBotDelivery(tenantId: string, deliveryId: string): OpenBotDeliveryRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM openbot_deliveries WHERE tenant_id = ? AND delivery_id = ?`
+      )
+      .get(tenantId, deliveryId) as Record<string, unknown> | undefined;
+    return row ? mapSqliteOpenBotDelivery(row) : null;
+  }
+
+  listOpenBotDeliveries(
+    tenantId: string,
+    filters: {
+      eventType?: string;
+      status?: "accepted" | "duplicate" | "simulated" | "failed";
+      limit?: number;
+    } = {}
+  ): OpenBotDeliveryRecord[] {
+    const clauses: string[] = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.eventType) {
+      clauses.push("event_type = ?");
+      params.push(filters.eventType.trim());
+    }
+    if (filters.status) {
+      clauses.push("status = ?");
+      params.push(filters.status);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM openbot_deliveries
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY updated_at DESC, delivery_id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqliteOpenBotDelivery);
+  }
+}
+
+function mapSqliteOpenBotDelivery(r: Record<string, unknown>): OpenBotDeliveryRecord {
+  const rawAuth = String(r.auth_mode);
+  const authMode: OpenBotDeliveryRecord["authMode"] =
+    rawAuth === "standard-webhooks" || rawAuth === "bearer" ? rawAuth : "hmac";
+  const rawStatus = String(r.status);
+  const status: OpenBotDeliveryRecord["status"] =
+    rawStatus === "accepted" ||
+    rawStatus === "duplicate" ||
+    rawStatus === "failed"
+      ? rawStatus
+      : "simulated";
+  return {
+    tenantId: String(r.tenant_id),
+    deliveryId: String(r.delivery_id),
+    eventType: String(r.event_type),
+    mode: String(r.mode) === "live" ? "live" : "sandbox",
+    authMode,
+    targetOrigin: String(r.target_origin),
+    httpStatus: Number(r.http_status),
+    status,
+    attempts: Number(r.attempts),
+    payloadJson: String(r.payload_json),
+    responseSnippet: String(r.response_snippet),
+    lastError: String(r.last_error),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
 }
 
 function mapSqlitePaymentRow(r: Record<string, unknown>): SyncedPayment {

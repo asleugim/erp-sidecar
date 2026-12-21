@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-27%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-29%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor-openbot--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
@@ -55,8 +55,9 @@
 > - A marca **[Mercado Livre](https://www.mercadolivre.com.br/)** é operada no Brasil pela **Ebazar.com.br Ltda.**, inscrita no **CNPJ sob o nº 03.007.331/0001-41**.
 > - A integração opcional com a **[Evolution API](https://docs.evolutionfoundation.com.br/)** (Apache 2.0) ocorre exclusivamente via HTTP; **WhatsApp** é marca registrada da Meta Platforms, Inc.
 > - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
+> - A integração opcional com o **[OpenBot](https://github.com/openbot-hub/openbot)** usa exclusivamente protocolos abertos (MCP `stdio`/HTTP, Agent Skills `SKILL.md` e Webhooks assinados `X-OpenBot-Signature`), sem código copiado do repositório OpenBot.
 >
-> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Conta Azul Software Ltda., da Contaazul Instituição de Pagamento Ltda., da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda. ou da Receita Federal do Brasil. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
+> O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Conta Azul Software Ltda., da Contaazul Instituição de Pagamento Ltda., da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda., da Receita Federal do Brasil ou dos mantenedores do OpenBot. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
 
 ---
 
@@ -369,9 +370,9 @@ Integração completa com a nova **[API v2 da Conta Azul](https://developers.con
 
 ---
 
-## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor & Antigravity)
+## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor, OpenBot & Antigravity)
 
-O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **27 ferramentas** seguras contra rate limit (BI/ERP + fluxo de caixa diário `erp_bi_cashflow`, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas e WhatsApp/Evolution API) e 3 resources.
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **29 ferramentas** seguras contra rate limit (BI/ERP + fluxo de caixa diário `erp_bi_cashflow`, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas, WhatsApp/Evolution API e ponte OpenBot) e 3 resources.
 
 Configuração via `stdio`:
 ```json
@@ -387,8 +388,20 @@ Configuração via `stdio`:
 
 ---
 
+## Integração Nativa com OpenBot (MCP, Agent Skill & Webhook Routines)
+
+O ERP Sidecar integra-se ao **[OpenBot](https://github.com/openbot-hub/openbot)** por meio de protocolos abertos (sem acoplamento de licença):
+
+- **MCP (`stdio` ou Streamable HTTP `/_sidecar/mcp`) + CLI `openbot-config`:** rode `npx -y erp-sidecar openbot-config` (ou `--json`) para gerar a configuração pronta para o OpenBot.
+- **Agent Skill compartilhada (`SKILL.md`):** copie [integrations/openbot/skills/erp-sidecar/SKILL.md](./integrations/openbot/skills/erp-sidecar/SKILL.md) para `~/.agents/skills/erp-sidecar/SKILL.md` — lida automaticamente por todos os provedores suportados no OpenBot.
+- **Webhook Routines assinadas (`X-OpenBot-Signature`):** encaminha automaticamente webhooks validados do ERP (`erp.stock.updated`, `erp.order.created`, `erp.parcela.atualizada`) e digests operacionais zero-quota (`POST /_sidecar/openbot/dispatch-digest`, `erp_openbot_trigger_routine`) usando HMAC-SHA256 sobre `<timestamp>.<deliveryId>.<body>`, com suporte a Standard Webhooks (`webhook-signature`), retry idempotente em `429`/`503`/`504` (mantendo o mesmo `deliveryId` e payload exato) e filtros JSON Pointer (`/alertKind`, `/severity`, `/provider`).
+- **Aba OpenBot no Console `/_sidecar/ui` + Guia Completo:** veja [integrations/openbot/README.md](./integrations/openbot/README.md) e [integrations/openbot/plugin.template.json](./integrations/openbot/plugin.template.json).
+
+---
+
 ## Integrações Prontas (`integrations/`)
 
+- **OpenBot (MCP, Agent Skill `SKILL.md` & Plugin Template):** [integrations/openbot/README.md](./integrations/openbot/README.md)
 - **n8n + WhatsApp (Evolution API):**
   - Consulta reativa de pedidos: [integrations/n8n/bling-sidecar-order-tracking.workflow.json](./integrations/n8n/bling-sidecar-order-tracking.workflow.json)
   - Alertas proativos de atualização de pedido: [integrations/n8n/evolution-proactive-order-alerts.workflow.json](./integrations/n8n/evolution-proactive-order-alerts.workflow.json)

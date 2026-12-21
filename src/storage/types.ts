@@ -202,6 +202,23 @@ export interface WhatsAppMessageRecord {
   createdAt: number;
 }
 
+export interface OpenBotDeliveryRecord {
+  tenantId: string;
+  deliveryId: string;
+  eventType: string;
+  mode: "sandbox" | "live";
+  authMode: "hmac" | "standard-webhooks" | "bearer";
+  targetOrigin: string;
+  httpStatus: number;
+  status: "accepted" | "duplicate" | "simulated" | "failed";
+  attempts: number;
+  payloadJson: string;
+  responseSnippet: string;
+  lastError: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SyncRunRecord {
   id: number;
   tenantId: string;
@@ -382,4 +399,19 @@ export interface StorageAdapter {
     orderNumber: string,
     eventType: string
   ): MaybePromise<boolean>;
+
+  // OpenBot Webhook Routine Deliveries & Idempotency Log
+  upsertOpenBotDelivery(record: OpenBotDeliveryRecord): MaybePromise<void>;
+  getOpenBotDelivery(
+    tenantId: string,
+    deliveryId: string
+  ): MaybePromise<OpenBotDeliveryRecord | null>;
+  listOpenBotDeliveries(
+    tenantId: string,
+    filters?: {
+      eventType?: string;
+      status?: "accepted" | "duplicate" | "simulated" | "failed";
+      limit?: number;
+    }
+  ): MaybePromise<OpenBotDeliveryRecord[]>;
 }

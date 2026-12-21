@@ -1221,7 +1221,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
         <div class="brand-meta">
           <div class="brand-title-row">
             <h1>ERP Sidecar</h1>
-            <span class="version-chip">v0.3</span>
+            <span class="version-chip">v0.5</span>
           </div>
           <div class="brand-sub">
             <span>${providerLabel}</span>
@@ -1306,7 +1306,12 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <button class="tab-btn" data-tab="mcp" data-title="MCP Nativo &amp; Métricas Prometheus">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5L2 8l3 3M11 5l3 3-3 3M9 3.5l-2 9"/></svg>
             <span>MCP &amp; Integrações</span>
-            <span class="nav-count" id="navMcpCount">27</span>
+            <span class="nav-count" id="navMcpCount">29</span>
+          </button>
+          <button class="tab-btn" data-tab="openbot" data-title="OpenBot — Webhook Routines, MCP &amp; Skill">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="11" height="9" rx="2"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><path d="M8 1.5v2"/></svg>
+            <span>OpenBot</span>
+            <span class="nav-count accent empty-zero" id="navOpenbotBadge">0</span>
           </button>
         </div>
       </nav>
@@ -1779,6 +1784,66 @@ Content-Type: application/json
             </div>
           </div>
         </section>
+
+        <!-- TAB: OPENBOT -->
+        <section id="tab-openbot" class="panel">
+          <div class="split-wide">
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">OpenBot Webhook Routines <span class="box-subtitle">X-OpenBot-Signature (HMAC-SHA256)</span></div>
+                <div class="cmd-strip">
+                  <button id="btnObDigest" class="primary small" type="button">Enviar Digest Operacional</button>
+                  <button id="btnObRefresh" class="ghost small" type="button">Atualizar</button>
+                </div>
+              </div>
+              <div class="box-body">
+                <div id="obStatusStrip"></div>
+                <div class="form-row" style="margin-top:10px;">
+                  <select id="obEventPreset" style="width:190px;">
+                    <option value="erp.ops.alert">erp.ops.alert</option>
+                    <option value="erp.stock.updated">erp.stock.updated</option>
+                    <option value="erp.order.created">erp.order.created</option>
+                    <option value="erp.ops.digest">erp.ops.digest</option>
+                  </select>
+                  <input id="obDeliveryId" class="mono" placeholder="Delivery ID (opcional — testa dedup)" style="flex:1;" />
+                  <button id="btnObSend" class="small" type="button">Disparar Evento</button>
+                </div>
+                <div id="obDispatchSummary"></div>
+                <details class="raw-json" id="obJsonDetails">
+                  <summary>Resposta JSON</summary>
+                  <pre id="obOut">Envie um evento assinado ou um digest operacional (0 chamadas na API do ERP) para testar sua Webhook Routine do OpenBot.</pre>
+                </details>
+              </div>
+              <div class="box-header" style="border-top:1px solid var(--border);">
+                <div class="box-title">Histórico de Entregas <span class="box-subtitle">openbot_deliveries</span></div>
+              </div>
+              <div class="box-body flush">
+                <div id="obDeliveriesWrap" class="empty">Nenhuma entrega registrada ainda.</div>
+              </div>
+            </div>
+
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Setup Rápido no OpenBot <span class="box-subtitle">MCP + Agent Skill + Filtros</span></div>
+                <button class="ghost small" type="button" onclick="copyPre('obMcpSnippet', this)">Copiar MCP</button>
+              </div>
+              <div class="box-body">
+                <div class="code-head"><strong>1. Servidor MCP (stdio ou Streamable HTTP)</strong></div>
+                <pre id="obMcpSnippet">Carregando configuração do OpenBot...</pre>
+
+                <div class="code-head" style="margin-top:12px;">
+                  <strong>2. Agent Skill compartilhada (todos os provedores OpenBot)</strong>
+                  <button class="ghost small" type="button" onclick="copyPre('obSkillSnippet', this)">Copiar</button>
+                </div>
+                <pre id="obSkillSnippet">mkdir -p ~/.agents/skills/erp-sidecar
+cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar/SKILL.md</pre>
+
+                <div class="code-head" style="margin-top:12px;"><strong>3. Filtros JSON Pointer para Webhook Routines</strong></div>
+                <div id="obRecipesWrap" class="empty" style="padding:6px 0;">Carregando receitas...</div>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer class="legal">
@@ -1789,7 +1854,7 @@ Content-Type: application/json
         <a href="https://contaazul.com/" target="_blank" rel="noreferrer">Conta Azul</a> à <strong>Conta Azul Software Ltda.</strong> (CNPJ <code>05.206.246/0001-38</code>) e <strong>Contaazul Instituição de Pagamento Ltda.</strong> (CNPJ <code>47.381.104/0001-57</code>);
         <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> à <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>);
         <a href="https://www.mercadolivre.com.br/" target="_blank" rel="noreferrer">Mercado Livre</a> é operado no Brasil pela <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>).
-        Integrações opcionais via HTTP com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0) e APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>. Sem vínculo oficial ou direitos sobre marcas de terceiros.
+        Integrações opcionais via HTTP/protocolos abertos com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0), APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a> e <a href="https://github.com/openbot-hub/openbot" target="_blank" rel="noreferrer">OpenBot</a> (MCP &amp; Webhooks). Sem vínculo oficial ou direitos sobre marcas de terceiros.
       </footer>
     </div>
   </div>
@@ -2307,6 +2372,7 @@ Content-Type: application/json
       if (tabName === "mp") loadMpReconciliation();
       if (tabName === "evo") loadEvoMessages();
       if (tabName === "mcp" && !window.__mcpToolsLoaded) loadMcpTools();
+      if (tabName === "openbot") loadOpenBotPanel();
     };
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -2329,6 +2395,8 @@ Content-Type: application/json
       { label: "Reforma Tributária — Auditoria NCM & IBS/CBS", group: "Painel · 7", run: () => activateTab("rtc") },
       { label: "Pós-Venda / Lookup Zero-Quota", group: "Painel · 8", run: () => activateTab("assist") },
       { label: "MCP Nativo & Métricas Prometheus", group: "Painel · 9", run: () => activateTab("mcp") },
+      { label: "OpenBot — Webhook Routines, MCP & Skill", group: "Painel · 0", run: () => activateTab("openbot") },
+      { label: "Enviar Digest Operacional para OpenBot", group: "Ação", run: () => { activateTab("openbot"); $("btnObDigest").click(); } },
       { label: "Executar Sync SQL/BI agora", group: "Ação", run: () => $("btnSync").click() },
       { label: "Renovar Token OAuth2 (Single-Flight Lock)", group: "Ação", run: () => $("btnRefreshOauth").click() },
       { label: "Auditar NCMs do Catálogo (RTC)", group: "Ação", run: () => { activateTab("rtc"); $("btnRtcAudit").click(); } },
@@ -2381,8 +2449,8 @@ Content-Type: application/json
       if (e.key === "Enter" && list[cmdkIndex]) { e.preventDefault(); const it = list[cmdkIndex]; closeCmdk(); it.run(); }
     });
 
-    // Global shortcuts: Ctrl/Cmd+K palette, 1-9 tabs, R refresh, T theme
-    const tabOrder = ["bi", "webhooks", "ca", "ml", "mp", "evo", "rtc", "assist", "mcp"];
+    // Global shortcuts: Ctrl/Cmd+K palette, 1-9/0 tabs, R refresh, T theme
+    const tabOrder = ["bi", "webhooks", "ca", "ml", "mp", "evo", "rtc", "assist", "mcp", "openbot"];
     document.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -2404,6 +2472,8 @@ Content-Type: application/json
         $("themeToggle").click();
       } else if (e.key >= "1" && e.key <= "9") {
         window.activateTab(tabOrder[Number(e.key) - 1]);
+      } else if (e.key === "0") {
+        window.activateTab("openbot");
       }
     });
 
@@ -2816,6 +2886,7 @@ Content-Type: application/json
     $("btnEvoRefresh").addEventListener("click", loadEvoMessages);
 
     function classifyMcpTool(name) {
+      if (name.startsWith("erp_openbot_")) return "OpenBot";
       if (name.startsWith("erp_ca_")) return "Conta Azul";
       if (name.startsWith("erp_ml_")) return "ML";
       if (name.startsWith("erp_mp_")) return "MP";
@@ -2871,6 +2942,133 @@ Content-Type: application/json
         $("mcpHttpSnippet").textContent = JSON.stringify(res, null, 2);
         showToast("JSON-RPC erp_bi_summary executado com sucesso.");
       } catch (err) { showToast(err.message, true); }
+    });
+
+    async function loadOpenBotPanel() {
+      try {
+        const [st, cfg, evs] = await Promise.all([
+          apiFetch("/_sidecar/openbot/status"),
+          apiFetch("/_sidecar/openbot/config"),
+          apiFetch("/_sidecar/openbot/events?limit=25"),
+        ]);
+        const sum = st.deliveriesSummary || {};
+        setNavCount("navOpenbotBadge", sum.total || 0);
+        $("obStatusStrip").innerHTML =
+          "<div class='kv-grid cols-4'>" +
+          "<div class='kv-item'><div class='kv-label'>Modo</div><div class='kv-val'>" + esc(st.mode || "sandbox") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Assinatura</div><div class='kv-val'>" + esc(st.authMode || "hmac") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Auto-Forward</div><div class='kv-val'>" + (st.autoForward ? "ON" : "OFF") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Entregas</div><div class='kv-val'>" + esc(sum.total || 0) + " (" + esc(sum.failed || 0) + " falha)</div></div>" +
+          "</div>";
+
+        $("obMcpSnippet").textContent = JSON.stringify(
+          { stdio: cfg.mcpStdio, http: cfg.mcpStreamableHttp },
+          null,
+          2
+        );
+
+        const recipes = (cfg.webhookRoutines && cfg.webhookRoutines.recipes) || [];
+        $("obRecipesWrap").innerHTML = recipes.length
+          ? "<div class='tool-list'>" +
+            recipes.map((rc) =>
+              "<div class='tool-chip'>" +
+              "<div class='tool-chip-head'><span class='tool-chip-name'>" + esc(rc.eventType) +
+              "</span><span class='tool-chip-cat'>" + esc(rc.title) + "</span></div>" +
+              "<div class='tool-chip-desc'>" +
+              (rc.filters || []).map((f) => "<code>" + esc(f.pointer) + " = " + esc(JSON.stringify(f.value)) + "</code>").join(" · ") +
+              "</div></div>"
+            ).join("") + "</div>"
+          : "<div class='empty' style='padding:4px 0;'>Nenhuma receita disponível.</div>";
+
+        const deliveries = evs.deliveries || [];
+        if (!deliveries.length) {
+          $("obDeliveriesWrap").innerHTML = '<div class="empty">Nenhuma entrega registrada ainda. Clique em <strong>Enviar Digest Operacional</strong> ou <strong>Disparar Evento</strong>.</div>';
+        } else {
+          $("obDeliveriesWrap").innerHTML =
+            "<div class='table-wrap'><table><thead><tr><th class='mono'>Delivery ID</th><th class='mono'>Event Type</th><th class='num'>HTTP</th><th>Status</th><th>Ação</th></tr></thead><tbody>" +
+            deliveries.map((d) => {
+              const cls = d.status === "accepted" || d.status === "simulated" ? "ok" : (d.status === "duplicate" ? "accent" : "danger");
+              const safeId = esc(d.deliveryId);
+              return "<tr><td class='mono'>" + esc(d.deliveryId.slice(0, 22)) + "</td><td class='mono'>" + esc(d.eventType) +
+                "</td><td class='num'>" + esc(d.httpStatus) + "</td><td><span class='tag " + cls + "'>" + esc(d.status) +
+                "</span></td><td><button class='small' type='button' data-did='" + safeId + "' onclick='retryOpenBotDelivery(this.dataset.did)'>Reenviar</button></td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    window.retryOpenBotDelivery = async function(deliveryId) {
+      try {
+        showToast("Reenviando delivery " + deliveryId + " com mesmo ID e novo timestamp...");
+        const res = await apiFetch("/_sidecar/openbot/deliveries/" + encodeURIComponent(deliveryId) + "/retry", {
+          method: "POST",
+        });
+        $("obOut").textContent = JSON.stringify(res, null, 2);
+        showToast("Retry concluído: " + res.status + " (HTTP " + res.httpStatus + ").");
+        await loadOpenBotPanel();
+      } catch (err) { showToast(err.message, true); }
+    };
+
+    $("btnObRefresh").addEventListener("click", loadOpenBotPanel);
+
+    $("btnObSend").addEventListener("click", async () => {
+      try {
+        const type = $("obEventPreset").value;
+        const deliveryId = $("obDeliveryId").value.trim() || undefined;
+        showToast("Assinando e enviando " + type + " para OpenBot...");
+        const res = await apiFetch("/_sidecar/openbot/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type,
+            deliveryId,
+            data: { provider: ACTIVE_PROVIDER, source: "erp-sidecar-ui", sampleOrder: "${defaultOrderSample}" },
+          }),
+        });
+        $("obDispatchSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Delivery ID</div><div class='kv-val'>" + esc(res.deliveryId.slice(0, 18)) + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(res.status) + " (" + esc(res.httpStatus) + ")</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Assinatura</div><div class='kv-val'>" + esc(res.signaturePreview || "-") + "</div></div>" +
+          "</div>";
+        $("obOut").textContent = JSON.stringify(res, null, 2);
+        $("obJsonDetails").open = false;
+        showToast("Evento OpenBot processado: " + res.status + " (HTTP " + res.httpStatus + ").");
+        await loadOpenBotPanel();
+      } catch (err) {
+        $("obDispatchSummary").innerHTML = "";
+        $("obOut").textContent = "Erro: " + err.message;
+        $("obJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
+    $("btnObDigest").addEventListener("click", async () => {
+      try {
+        showToast("Montando digest operacional zero-quota para OpenBot...");
+        const res = await apiFetch("/_sidecar/openbot/dispatch-digest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const d = res.delivery || {};
+        const dig = res.digest || {};
+        $("obDispatchSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Evento</div><div class='kv-val'>" + esc(d.eventType || "-") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Severidade</div><div class='kv-val'>" + esc(dig.severity || "-") + " · " + esc(dig.alertKind || "-") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(d.status || "-") + " (" + esc(d.httpStatus || 0) + ")</div></div>" +
+          "</div>";
+        $("obOut").textContent = JSON.stringify(res, null, 2);
+        $("obJsonDetails").open = false;
+        showToast("Digest enviado ao OpenBot (" + (dig.severity || "info") + ").");
+        await loadOpenBotPanel();
+      } catch (err) {
+        $("obDispatchSummary").innerHTML = "";
+        $("obOut").textContent = "Erro: " + err.message;
+        $("obJsonDetails").open = true;
+        showToast(err.message, true);
+      }
     });
 
     refreshAll();

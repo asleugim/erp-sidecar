@@ -5,6 +5,7 @@ import path from "node:path";
 import { loadConfig, type SidecarConfig } from "./config.js";
 import { formatDoctorReport, runDoctor } from "./modules/doctor.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
+import { OpenBotService } from "./modules/openbot-service.js";
 import { createSidecarApp } from "./server.js";
 
 function loadDotEnvIfPresent(): void {
@@ -92,7 +93,7 @@ function printBanner(config: SidecarConfig): void {
 
   console.log("");
   console.log("=======================================================================");
-  console.log("  ERP SIDECAR v0.4.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC");
+  console.log("  ERP SIDECAR v0.5.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC");
   console.log("-----------------------------------------------------------------------");
   console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
   console.log("  Bling (bling.com.br): marca da LWSA S/A (CNPJ 02.351.877/0011-24).");
@@ -114,6 +115,7 @@ function printBanner(config: SidecarConfig): void {
   console.log(`  MercadoPago:  ${config.mercadoPagoAccessToken ? "LIVE CONNECTED" : "SANDBOX MODE"}`);
   console.log(`  MercadoLivre: ${config.mlClientId && config.mlClientSecret ? "LIVE OAUTH2+PKCE" : "SANDBOX MODE"}`);
   console.log(`  EvolutionAPI: ${config.evolutionBaseUrl && config.evolutionApiKey ? `LIVE (${config.evolutionInstance})` : "SANDBOX MODE"}`);
+  console.log(`  OpenBot:      ${config.openbotWebhookUrl && config.openbotWebhookSecret ? `LIVE WEBHOOK (${config.openbotAuthMode})` : "SANDBOX / MCP READY"}`);
   console.log(`  RTC Bridge:   ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
   console.log(`  Rate Limit:   ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
   console.log(`  GET Cache:    ${config.cacheGetTtlSeconds}s TTL`);
@@ -133,8 +135,9 @@ Commands:
   start        Start the HTTP gateway, Web Dashboard (/_sidecar/ui), MCP HTTP & Sandbox
   mcp          Run native MCP server over stdio (Claude Desktop / Claude Code / Cursor)
   homologate   Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
-  sync         Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
-  doctor       Run non-destructive health & security diagnostics (env, storage, OAuth2, integrations)
+  sync           Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
+  doctor         Run non-destructive health & security diagnostics (env, storage, OAuth2, integrations)
+  openbot-config Print ready-to-use OpenBot MCP, Agent Skill & Webhook Routine configuration
 
 Options:
   --provider <bling-v3|olist-v3|conta-azul-v2> Override ERP_PROVIDER (default "bling-v3")
@@ -162,6 +165,34 @@ Options:
       console.log(formatDoctorReport(report));
     }
     process.exitCode = report.ok ? 0 : 1;
+    return;
+  }
+
+  if (command === "openbot-config") {
+    const config = loadConfig(process.env, overrides);
+    const openbot = new OpenBotService(config, null as never);
+    const bundle = openbot.buildIntegrationBundle({ tenantId });
+    if (json) {
+      console.log(JSON.stringify(bundle, null, 2));
+    } else {
+      console.log("ERP Sidecar — OpenBot Integration Bundle");
+      console.log("=======================================================================");
+      console.log("1) OpenBot MCP Server (stdio):");
+      console.log(JSON.stringify(bundle.mcpStdio, null, 2));
+      console.log("");
+      console.log("2) OpenBot MCP Server (Streamable HTTP):");
+      console.log(JSON.stringify(bundle.mcpStreamableHttp, null, 2));
+      console.log("");
+      console.log("3) OpenBot Agent Skill (shared across all OpenBot providers):");
+      console.log("   Copy integrations/openbot/skills/erp-sidecar/SKILL.md to:");
+      console.log("   ~/.agents/skills/erp-sidecar/SKILL.md");
+      console.log("");
+      console.log("4) Signed Webhook Routine Env Vars:");
+      for (const line of (bundle.webhookRoutines as { envVars: string[] }).envVars) {
+        console.log(`   ${line}`);
+      }
+      console.log("=======================================================================");
+    }
     return;
   }
 

@@ -20,19 +20,25 @@ import {
   normalizeBrazilPhone,
   normalizeContaAzulPageSize,
   PostgresStore,
+  redactOpenBotWebhookTarget,
   registerProviderPreset,
   resolveEvolutionRemoteJid,
   runDoctor,
   signBlingWebhook,
   signContaAzulWebhook,
   signMercadoPagoWebhook,
+  signOpenBotWebhook,
+  signStandardWebhook,
   splitDateRangeIntoChunks,
   splitDateRangeIntoYearlyChunks,
   SqliteStore,
+  validateOpenBotWebhookUrl,
   verifyBlingWebhookSignature,
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
+  verifyOpenBotWebhookSignature,
   type DoctorFetcher,
+  type OpenBotFetcher,
   type PgQueryExecutor,
   type SidecarRuntime,
   type UpstreamTransport,
@@ -410,7 +416,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(27);
+    expect(infoJson.toolsCount).toBe(29);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -3325,4 +3331,502 @@ describe("Doctor CLI diagnostics (#12)", () => {
     }
   });
 });
+
+describe("OpenBot integration (Webhook Routines, HMAC/Standard Webhooks, Digest, MCP, Doctor & Schema Parity)", () => {
+  it("signs and verifies OpenBot HMAC-SHA256 & Standard Webhooks headers and enforces fail-closed URL validation", () => {
+    const secret = "whsec_dGVzdF9vcGVuYm90X3JvdXRpbmVfc2VjcmV0X2tleV8xMjM=";
+    const rawBody = JSON.stringify({
+      type: "erp.ops.alert",
+      occurredAt: "2026-12-21T20:00:00.000Z",
+      data: { severity: "critical", alertKind: "oversell_risk" },
+    });
+    const deliveryId = "erp-bling-evt-001";
+    const fixedTs = 1797883200;
+
+    const signed = signOpenBotWebhook({
+      rawBody,
+      deliveryId,
+      secret,
+      timestampSec: fixedTs,
+    });
+    expect(signed.signatureHeader).toMatch(/^sha256=[a-f0-9]{64}$/);
+    expect(signed.timestamp).toBe(String(fixedTs));
+
+    const okCheck = verifyOpenBotWebhookSignature({
+      rawBody,
+      timestamp: signed.timestamp,
+      deliveryId: signed.deliveryId,
+      signatureHeader: signed.signatureHeader,
+      secret,
+      nowMs: fixedTs * 1000 + 60_000,
+    });
+    expect(okCheck.valid).toBe(true);
+
+    // Replay window (>300s) rejected
+    const expiredCheck = verifyOpenBotWebhookSignature({
+      rawBody,
+      timestamp: signed.timestamp,
+      deliveryId: signed.deliveryId,
+      signatureHeader: signed.signatureHeader,
+      secret,
+      maxAgeSeconds: 300,
+      nowMs: fixedTs * 1000 + 400_000,
+    });
+    expect(expiredCheck.valid).toBe(false);
+    expect(expiredCheck.reason).toContain("replay window");
+
+    // Tampered body rejected
+    const tamperedCheck = verifyOpenBotWebhookSignature({
+      rawBody: rawBody.replace("critical", "info"),
+      timestamp: signed.timestamp,
+      deliveryId: signed.deliveryId,
+      signatureHeader: signed.signatureHeader,
+      secret,
+      nowMs: fixedTs * 1000,
+    });
+    expect(tamperedCheck.valid).toBe(false);
+
+    // Standard Webhooks v1 signature format
+    const std = signStandardWebhook({
+      rawBody,
+      webhookId: deliveryId,
+      secret,
+      timestampSec: fixedTs,
+    });
+    expect(std.webhookId).toBe(deliveryId);
+    expect(std.webhookSignature).toMatch(/^v1,[A-Za-z0-9+/]+=*$/);
+
+    // URL validation & secret path redaction
+    expect(validateOpenBotWebhookUrl("https://hooks.openbot.run/v1/webhooks/abc123def456").valid).toBe(true);
+    expect(validateOpenBotWebhookUrl("http://127.0.0.1:4100/v1/webhooks/local").valid).toBe(true);
+    expect(validateOpenBotWebhookUrl("http://hooks.example.com/v1/webhooks/abc").valid).toBe(false);
+    expect(validateOpenBotWebhookUrl("https://hooks.openbot.run/v1/webhooks/abc?token=leak").valid).toBe(false);
+    expect(validateOpenBotWebhookUrl("https://user:pass@hooks.openbot.run/v1/webhooks/abc").valid).toBe(false);
+
+    const redactedWithToken = redactOpenBotWebhookTarget(
+      "https://hooks.openbot.run/v1/webhooks/route-99/super-secret-url-token"
+    );
+    expect(redactedWithToken).toBe("https://hooks.openbot.run/v1/webhooks/route-99/[REDACTED]");
+    expect(redactedWithToken).not.toContain("super-secret-url-token");
+  });
+
+  it("supports sandbox event dispatch, duplicate deliveryId detection, operational digest, config bundle, and MCP tools", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+    await rt.mercadoPago.syncPayments("default");
+    await rt.mercadoLivre.syncListingsAndQuestions("default");
+
+    // 1. Status & config bundle
+    const statusRes = await rt.app.request("/_sidecar/openbot/status");
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as { mode: string; configured: boolean; authMode: string };
+    expect(statusJson.mode).toBe("sandbox");
+    expect(statusJson.configured).toBe(false);
+    expect(statusJson.authMode).toBe("hmac");
+
+    const cfgRes = await rt.app.request("/_sidecar/openbot/config?tenant=default");
+    expect(cfgRes.status).toBe(200);
+    const cfgJson = (await cfgRes.json()) as {
+      mcpStdio: { command: string; args: string[] };
+      mcpStreamableHttp: { url: string };
+      agentSkill: { recommendedSharedPath: string };
+      webhookRoutines: { recipes: Array<{ id: string; eventType: string }> };
+    };
+    expect(cfgJson.mcpStdio.command).toBe("npx");
+    expect(cfgJson.mcpStreamableHttp.url).toContain("/_sidecar/mcp");
+    expect(cfgJson.agentSkill.recommendedSharedPath).toBe("~/.agents/skills/erp-sidecar/SKILL.md");
+    expect(cfgJson.webhookRoutines.recipes.length).toBeGreaterThanOrEqual(3);
+
+    // 2. Send custom event & verify duplicate detection on repeated deliveryId
+    const send1 = await rt.app.request("/_sidecar/openbot/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "erp.order.created",
+        deliveryId: "ord-dedup-10042",
+        data: { orderNumber: "10042", provider: "bling-v3" },
+      }),
+    });
+    expect(send1.status).toBe(202);
+    const send1Json = (await send1.json()) as { status: string; deliveryId: string; signaturePreview: string };
+    expect(send1Json.status).toBe("simulated");
+    expect(send1Json.deliveryId).toBe("ord-dedup-10042");
+    expect(send1Json.signaturePreview).toMatch(/^sha256=/);
+
+    const send2 = await rt.app.request("/_sidecar/openbot/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "erp.order.created",
+        deliveryId: "ord-dedup-10042",
+        data: { orderNumber: "10042", provider: "bling-v3" },
+      }),
+    });
+    expect(send2.status).toBe(200);
+    const send2Json = (await send2.json()) as { status: string; httpStatus: number };
+    expect(send2Json.status).toBe("duplicate");
+    expect(send2Json.httpStatus).toBe(200);
+
+    // 3. Operational digest (zero ERP calls) detects ML OVERSELL_RISK in sandbox mirror
+    const digestRes = await rt.app.request("/_sidecar/openbot/dispatch-digest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ lowStockThreshold: 10 }),
+    });
+    expect(digestRes.status).toBe(202);
+    const digestJson = (await digestRes.json()) as {
+      delivery: { ok: boolean; eventType: string };
+      digest: { severity: string; alertKind: string; kpis: { mlOversellRiskCount: number } };
+    };
+    expect(digestJson.delivery.ok).toBe(true);
+    expect(digestJson.digest.kpis.mlOversellRiskCount).toBeGreaterThanOrEqual(1);
+    expect(digestJson.digest.severity).toBe("critical");
+    expect(digestJson.digest.alertKind).toBe("oversell_risk");
+    expect(digestJson.delivery.eventType).toBe("erp.ops.alert");
+
+    // 4. Native MCP tools (erp_openbot_status & erp_openbot_trigger_routine)
+    const toolsListRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const toolsListJson = (await toolsListRes.json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    const toolNames = toolsListJson.result.tools.map((t) => t.name);
+    expect(toolNames.length).toBeGreaterThanOrEqual(29);
+    expect(toolNames).toContain("erp_openbot_status");
+    expect(toolNames).toContain("erp_openbot_trigger_routine");
+
+    const mcpStatus = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "erp_openbot_status", arguments: { includeConfig: true } },
+      }),
+    });
+    expect(mcpStatus.status).toBe(200);
+    const mcpStatusJson = (await mcpStatus.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedStatus = JSON.parse(mcpStatusJson.result.content[0]?.text ?? "{}") as {
+      recentDeliveriesCount: number;
+      integrationBundle?: { agentSkill: { recommendedSharedPath: string } };
+    };
+    expect(parsedStatus.recentDeliveriesCount).toBeGreaterThanOrEqual(2);
+    expect(parsedStatus.integrationBundle?.agentSkill.recommendedSharedPath).toContain("SKILL.md");
+
+    const mcpTrigger = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "erp_openbot_trigger_routine", arguments: { mode: "digest" } },
+      }),
+    });
+    expect(mcpTrigger.status).toBe(200);
+    const mcpTriggerJson = (await mcpTrigger.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedTrigger = JSON.parse(mcpTriggerJson.result.content[0]?.text ?? "{}") as {
+      delivery: { ok: boolean };
+      digest: { alertKind: string };
+    };
+    expect(parsedTrigger.delivery.ok).toBe(true);
+    expect(parsedTrigger.digest.alertKind).toBe("oversell_risk");
+
+    // 5. Dashboard UI exposes OpenBot panel
+    const uiRes = await rt.app.request("/_sidecar/ui");
+    const uiHtml = await uiRes.text();
+    expect(uiHtml).toContain('id="tab-openbot"');
+    expect(uiHtml).toContain("OpenBot Webhook Routines");
+  });
+
+  it("retries 503/504 with identical deliveryId and raw body, supports Standard Webhooks, manual retry, and ERP webhook auto-forwarding", async () => {
+    const routineSecret = "whsec_bGl2ZV9vcGVuYm90X3Rlc3Rfc2VjcmV0XzIwMjY=";
+    const routineUrl = "https://hooks.openbot.run/v1/webhooks/rt-live-01";
+    const captured: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body: string;
+    }> = [];
+
+    let callIndex = 0;
+    const mockFetcher: OpenBotFetcher = async (url, init) => {
+      callIndex++;
+      captured.push({
+        url,
+        headers: init?.headers ?? {},
+        body: init?.body ?? "",
+      });
+      // Attempt 1 -> 503 (sleeping host), Attempt 2 -> 504 (relay timeout), Attempt 3 -> 202 (accepted)
+      if (callIndex === 1) return { ok: false, status: 503, text: async () => "waking host" };
+      if (callIndex === 2) return { ok: false, status: 504, text: async () => "relay timeout" };
+      // Call 4 -> 401 non-retryable failure; Call 5 -> manual retry succeeds with 202
+      if (callIndex === 4) return { ok: false, status: 401, text: async () => "invalid secret" };
+      return { ok: true, status: 202, text: async () => '{"accepted":true}' };
+    };
+
+    const rt = createTestRuntime(
+      {
+        openbotWebhookUrl: routineUrl,
+        openbotWebhookSecret: routineSecret,
+        openbotAuthMode: "hmac",
+        openbotAutoForward: true,
+        openbotMaxAttempts: 3,
+        openbotRetryBaseDelayMs: 0,
+      },
+      { openbotFetcher: mockFetcher }
+    );
+    await rt.init();
+
+    // 1. Live send retries 503 -> 504 -> 202 keeping exact deliveryId & body with valid HMAC on every attempt
+    const res = await rt.app.request("/_sidecar/openbot/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "erp.ops.alert",
+        deliveryId: "retry-delivery-001",
+        data: { severity: "critical" },
+      }),
+    });
+    expect(res.status).toBe(202);
+    const json = (await res.json()) as { ok: boolean; status: string; attempts: number };
+    expect(json.ok).toBe(true);
+    expect(json.status).toBe("accepted");
+    expect(json.attempts).toBe(3);
+    expect(captured.length).toBe(3);
+
+    for (const attempt of captured) {
+      expect(attempt.url).toBe(routineUrl);
+      expect(attempt.headers["X-OpenBot-Delivery-Id"]).toBe("retry-delivery-001");
+      expect(attempt.body).toBe(captured[0]!.body);
+      const verified = verifyOpenBotWebhookSignature({
+        rawBody: attempt.body,
+        timestamp: attempt.headers["X-OpenBot-Timestamp"],
+        deliveryId: attempt.headers["X-OpenBot-Delivery-Id"],
+        signatureHeader: attempt.headers["X-OpenBot-Signature"],
+        secret: routineSecret,
+      });
+      expect(verified.valid).toBe(true);
+    }
+
+    // 2. Non-retryable 401 stops immediately (1 attempt), then manual retry replays exact body & deliveryId
+    const failRes = await rt.app.request("/_sidecar/openbot/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "erp.order.created",
+        deliveryId: "manual-retry-002",
+        data: { numero: "10042" },
+      }),
+    });
+    expect(failRes.status).toBe(502);
+    const failJson = (await failRes.json()) as { ok: boolean; status: string; attempts: number; httpStatus: number };
+    expect(failJson.ok).toBe(false);
+    expect(failJson.status).toBe("failed");
+    expect(failJson.attempts).toBe(1);
+    expect(failJson.httpStatus).toBe(401);
+
+    const retryRes = await rt.app.request("/_sidecar/openbot/deliveries/manual-retry-002/retry", {
+      method: "POST",
+    });
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as { ok: boolean; status: string; deliveryId: string };
+    expect(retryJson.ok).toBe(true);
+    expect(retryJson.status).toBe("accepted");
+    expect(retryJson.deliveryId).toBe("manual-retry-002");
+    expect(captured[4]!.body).toBe(captured[3]!.body);
+    expect(captured[4]!.headers["X-OpenBot-Delivery-Id"]).toBe("manual-retry-002");
+
+    // 3. Verified ERP webhook auto-forwards asynchronously to OpenBot with deterministic deliveryId
+    const emitRes = await rt.app.request("/_sidecar/sandbox/emit-webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        event: "stock.updated",
+        eventId: "bling-evt-9988",
+        data: { produto: { id: 1001 }, saldoFisicoTotal: 3 },
+      }),
+    });
+    expect(emitRes.status).toBe(200);
+    await rt.openbot.flushPendingForwards();
+
+    const forwarded = captured.find(
+      (c) => c.headers["X-OpenBot-Delivery-Id"] === "erp-bling-v3-bling-evt-9988"
+    );
+    expect(forwarded).toBeDefined();
+    const forwardedBody = JSON.parse(forwarded!.body) as {
+      type: string;
+      data: { provider: string; erpEvent: string };
+    };
+    expect(forwardedBody.type).toBe("erp.stock.updated");
+    expect(forwardedBody.data.provider).toBe("bling-v3");
+    expect(forwardedBody.data.erpEvent).toBe("stock.updated");
+
+    // 4. Standard Webhooks mode sends webhook-id / webhook-timestamp / webhook-signature and accepts HTTP 200
+    const stdCaptured: Array<Record<string, string>> = [];
+    const rtStd = createTestRuntime(
+      {
+        openbotWebhookUrl: routineUrl,
+        openbotWebhookSecret: routineSecret,
+        openbotAuthMode: "standard-webhooks",
+        openbotRetryBaseDelayMs: 0,
+      },
+      {
+        openbotFetcher: async (_url, init) => {
+          stdCaptured.push(init?.headers ?? {});
+          return { ok: true, status: 200, text: async () => '{"ok":true}' };
+        },
+      }
+    );
+    await rtStd.init();
+    const stdRes = await rtStd.openbot.sendEvent({
+      type: "erp.ops.digest",
+      deliveryId: "std-wh-001",
+      data: { ok: true },
+    });
+    expect(stdRes.ok).toBe(true);
+    expect(stdRes.status).toBe("accepted");
+    expect(stdCaptured[0]?.["webhook-id"]).toBe("std-wh-001");
+    expect(stdCaptured[0]?.["webhook-signature"]).toMatch(/^v1,/);
+  });
+
+  it("validates OpenBot config in doctor without firing network calls or leaking secrets, and maintains Postgres/Skill/Plugin parity", async () => {
+    const fixedNow = Date.UTC(2026, 11, 21, 20, 0, 0);
+    const obSecret = "whsec_super_secret_openbot_key_do_not_leak";
+    const obUrlWithToken = "https://hooks.openbot.run/v1/webhooks/rt-123/secret-path-token-xyz";
+    let networkCalls = 0;
+
+    // 1. Valid live OpenBot config -> pass, 0 network calls, zero secret leak
+    const okReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        OPENBOT_WEBHOOK_URL: obUrlWithToken,
+        OPENBOT_WEBHOOK_SECRET: obSecret,
+        OPENBOT_AUTH_MODE: "hmac",
+      },
+      fetchImpl: async () => {
+        networkCalls++;
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      now: () => fixedNow,
+    });
+    expect(networkCalls).toBe(0);
+    expect(okReport.ok).toBe(true);
+    const obCheck = okReport.checks.find((c) => c.id === "integration.openbot");
+    expect(obCheck?.status).toBe("pass");
+    expect(obCheck?.message).toContain("[REDACTED]");
+    expect(JSON.stringify(okReport)).not.toContain(obSecret);
+    expect(JSON.stringify(okReport)).not.toContain("secret-path-token-xyz");
+    expect(formatDoctorReport(okReport)).not.toContain(obSecret);
+
+    // 2. Partial config (URL without secret) -> warn
+    const warnReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        OPENBOT_WEBHOOK_URL: "https://hooks.openbot.run/v1/webhooks/rt-123",
+      },
+      now: () => fixedNow,
+    });
+    expect(warnReport.ok).toBe(true);
+    expect(warnReport.checks.find((c) => c.id === "integration.openbot")?.status).toBe("warn");
+
+    // 3. Insecure plain HTTP on non-loopback host -> fail
+    const failReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        OPENBOT_WEBHOOK_URL: "http://hooks.example.com/v1/webhooks/rt-123",
+        OPENBOT_WEBHOOK_SECRET: obSecret,
+      },
+      now: () => fixedNow,
+    });
+    expect(failReport.ok).toBe(false);
+    expect(failReport.checks.find((c) => c.id === "integration.openbot")?.status).toBe("fail");
+    expect(JSON.stringify(failReport)).not.toContain(obSecret);
+
+    // 4. PostgreSQL / Supabase schema parity (table + indexes + RLS)
+    const schemaSql = readFileSync("integrations/sql/postgres-supabase-schema.sql", "utf8");
+    expect(schemaSql).toContain("CREATE TABLE IF NOT EXISTS openbot_deliveries");
+    expect(schemaSql).toContain("idx_openbot_deliveries_created");
+    expect(schemaSql).toContain("ALTER TABLE openbot_deliveries ENABLE ROW LEVEL SECURITY;");
+
+    const executed: Array<{ sql: string; params?: unknown[] }> = [];
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://postgres:test@localhost:5432/erp",
+      executor: {
+        async query(sql, params) {
+          executed.push({ sql, params });
+          if (sql.includes("FROM openbot_deliveries")) {
+            return {
+              rows: [
+                {
+                  tenant_id: "default",
+                  delivery_id: "pg-ob-1",
+                  event_type: "erp.ops.digest",
+                  mode: "live",
+                  auth_mode: "hmac",
+                  target_origin: "https://hooks.openbot.run/v1/webhooks/rt-1...",
+                  http_status: 202,
+                  status: "accepted",
+                  attempts: 1,
+                  payload_json_text: '{"type":"erp.ops.digest"}',
+                  response_snippet: "ok",
+                  last_error: "",
+                  created_at: new Date(fixedNow).toISOString(),
+                  updated_at: new Date(fixedNow).toISOString(),
+                },
+              ],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        async end() {},
+      },
+    });
+    await pgStore.init();
+    expect(executed.map((e) => e.sql).join("\n")).toContain("CREATE TABLE IF NOT EXISTS openbot_deliveries");
+    await pgStore.upsertOpenBotDelivery({
+      tenantId: "default",
+      deliveryId: "pg-ob-1",
+      eventType: "erp.ops.digest",
+      mode: "live",
+      authMode: "hmac",
+      targetOrigin: "https://hooks.openbot.run/v1/webhooks/rt-1...",
+      httpStatus: 202,
+      status: "accepted",
+      attempts: 1,
+      payloadJson: '{"type":"erp.ops.digest"}',
+      responseSnippet: "ok",
+      lastError: "",
+      createdAt: fixedNow,
+      updatedAt: fixedNow,
+    });
+    const pgDeliveries = await pgStore.listOpenBotDeliveries("default", { limit: 10 });
+    expect(pgDeliveries).toHaveLength(1);
+    expect(pgDeliveries[0]?.deliveryId).toBe("pg-ob-1");
+    await pgStore.close();
+
+    // 5. OpenBot Agent Skill & Plugin template artifacts exist and follow spec
+    const skillMd = readFileSync("integrations/openbot/skills/erp-sidecar/SKILL.md", "utf8");
+    expect(skillMd).toMatch(/^---\r?\nname: erp-sidecar\r?\ndescription: "/);
+    const pluginTemplate = JSON.parse(
+      readFileSync("integrations/openbot/plugin.template.json", "utf8")
+    ) as { slug: string; apps: Array<{ server: { transport: string; command: string } }> };
+    expect(pluginTemplate.slug).toBe("erp-sidecar");
+    expect(pluginTemplate.apps[0]?.server.transport).toBe("stdio");
+    expect(pluginTemplate.apps[0]?.server.command).toBe("npx");
+  });
+});
+
 

@@ -369,3 +369,155 @@ export function verifyContaAzulWebhookSignature(params: {
     reason: "HMAC-SHA256 v1 signature mismatch.",
   };
 }
+
+const OPENBOT_DELIVERY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+export function isValidOpenBotDeliveryId(value: string): boolean {
+  return OPENBOT_DELIVERY_ID_RE.test(value);
+}
+
+/**
+ * Signs an outgoing OpenBot Webhook Routine request per OpenBot's documented format:
+ * - Headers: X-OpenBot-Timestamp, X-OpenBot-Delivery-Id, X-OpenBot-Signature (`sha256=<hex>`)
+ * - Signed bytes: `<timestamp>.<deliveryId>.<rawBodyBytes>`
+ * - HMAC key: routine signing secret as literal UTF-8 text (e.g. `whsec_...`)
+ */
+export function signOpenBotWebhook(params: {
+  rawBody: string | Buffer;
+  deliveryId: string;
+  secret: string;
+  timestampSec?: number;
+}): {
+  timestamp: string;
+  deliveryId: string;
+  signatureHeader: string;
+  signatureHex: string;
+} {
+  if (!isValidOpenBotDeliveryId(params.deliveryId)) {
+    throw new Error(
+      "Invalid OpenBot deliveryId: must be 1..256 ASCII chars [A-Za-z0-9._:-] starting with a letter or digit."
+    );
+  }
+  const timestamp = String(params.timestampSec ?? Math.floor(Date.now() / 1000));
+  const rawBuf = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody
+    : Buffer.from(params.rawBody, "utf8");
+  const signedPayload = Buffer.concat([
+    Buffer.from(`${timestamp}.${params.deliveryId}.`, "utf8"),
+    rawBuf,
+  ]);
+  const signatureHex = crypto
+    .createHmac("sha256", params.secret)
+    .update(signedPayload)
+    .digest("hex");
+
+  return {
+    timestamp,
+    deliveryId: params.deliveryId,
+    signatureHeader: `sha256=${signatureHex}`,
+    signatureHex,
+  };
+}
+
+/**
+ * Timing-safe verification of OpenBot webhook headers (`X-OpenBot-Timestamp`,
+ * `X-OpenBot-Delivery-Id`, `X-OpenBot-Signature`) with ±300s default replay window.
+ */
+export function verifyOpenBotWebhookSignature(params: {
+  rawBody: string | Buffer;
+  timestamp: string | undefined | null;
+  deliveryId: string | undefined | null;
+  signatureHeader: string | undefined | null;
+  secret: string;
+  maxAgeSeconds?: number;
+  nowMs?: number;
+}): { valid: boolean; reason?: string; timestampSec?: number } {
+  const tsRaw = (params.timestamp ?? "").trim();
+  const deliveryId = (params.deliveryId ?? "").trim();
+  const sigHeader = (params.signatureHeader ?? "").trim();
+
+  if (!tsRaw || !deliveryId || !sigHeader) {
+    return {
+      valid: false,
+      reason: "Missing required OpenBot signature headers (X-OpenBot-Timestamp, X-OpenBot-Delivery-Id, X-OpenBot-Signature).",
+    };
+  }
+  if (!isValidOpenBotDeliveryId(deliveryId)) {
+    return { valid: false, reason: "Invalid X-OpenBot-Delivery-Id format." };
+  }
+  if (!sigHeader.startsWith("sha256=")) {
+    return { valid: false, reason: "X-OpenBot-Signature must start with 'sha256='." };
+  }
+
+  const timestampSec = Number(tsRaw);
+  if (!Number.isInteger(timestampSec) || timestampSec <= 0) {
+    return { valid: false, reason: "Invalid integer X-OpenBot-Timestamp." };
+  }
+
+  const maxAgeSec = params.maxAgeSeconds ?? 300;
+  if (maxAgeSec > 0) {
+    const nowSec = (params.nowMs ?? Date.now()) / 1000;
+    const deltaSec = Math.abs(nowSec - timestampSec);
+    if (deltaSec > maxAgeSec) {
+      return {
+        valid: false,
+        timestampSec,
+        reason: `OpenBot timestamp outside ±${maxAgeSec}s replay window (${Math.round(deltaSec)}s delta).`,
+      };
+    }
+  }
+
+  const expected = signOpenBotWebhook({
+    rawBody: params.rawBody,
+    deliveryId,
+    secret: params.secret,
+    timestampSec,
+  });
+
+  const valid = timingSafeStringEqual(expected.signatureHeader, sigHeader.toLowerCase());
+  return valid
+    ? { valid: true, timestampSec }
+    : { valid: false, timestampSec, reason: "OpenBot HMAC-SHA256 signature mismatch." };
+}
+
+/**
+ * Signs a Standard Webhooks v1 request (`webhook-id`, `webhook-timestamp`,
+ * `webhook-signature: v1,<base64>`), which OpenBot webhook routines also accept.
+ */
+export function signStandardWebhook(params: {
+  rawBody: string | Buffer;
+  webhookId: string;
+  secret: string;
+  timestampSec?: number;
+}): {
+  webhookId: string;
+  webhookTimestamp: string;
+  webhookSignature: string;
+} {
+  if (!isValidOpenBotDeliveryId(params.webhookId)) {
+    throw new Error(
+      "Invalid Standard Webhooks webhookId: must be 1..256 ASCII chars [A-Za-z0-9._:-] starting with a letter or digit."
+    );
+  }
+  const webhookTimestamp = String(params.timestampSec ?? Math.floor(Date.now() / 1000));
+  const rawBuf = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody
+    : Buffer.from(params.rawBody, "utf8");
+  const signedPayload = Buffer.concat([
+    Buffer.from(`${params.webhookId}.${webhookTimestamp}.`, "utf8"),
+    rawBuf,
+  ]);
+  const keyBytes = params.secret.startsWith("whsec_")
+    ? Buffer.from(params.secret.slice(6), "base64")
+    : Buffer.from(params.secret, "utf8");
+  const digestB64 = crypto
+    .createHmac("sha256", keyBytes)
+    .update(signedPayload)
+    .digest("base64");
+
+  return {
+    webhookId: params.webhookId,
+    webhookTimestamp,
+    webhookSignature: `v1,${digestB64}`,
+  };
+}

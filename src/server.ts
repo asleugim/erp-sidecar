@@ -51,6 +51,12 @@ import {
 } from "./modules/mercadopago-service.js";
 import { OlistSandboxServer } from "./modules/olist-sandbox-server.js";
 import {
+  OpenBotConfigError,
+  OpenBotService,
+  type OpenBotAuthMode,
+  type OpenBotFetcher,
+} from "./modules/openbot-service.js";
+import {
   RtcBridgeService,
   RtcServiceUnavailableError,
   type RtcFetcher,
@@ -85,6 +91,7 @@ export interface SidecarRuntime {
   mercadoLivre: MercadoLivreService;
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
+  openbot: OpenBotService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
@@ -101,6 +108,7 @@ export interface CreateSidecarOptions {
   mercadoPagoFetcher?: MpFetcher;
   mercadoLivreFetcher?: MlFetcher;
   evolutionFetcher?: EvolutionFetcher;
+  openbotFetcher?: OpenBotFetcher;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
@@ -235,6 +243,7 @@ export function createSidecarApp(
     options.evolutionFetcher
   );
   const contaAzul = new ContaAzulService(config, proxy, oauth);
+  const openbot = new OpenBotService(config, store, options.openbotFetcher);
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -249,11 +258,13 @@ export function createSidecarApp(
     mercadoLivre,
     evolution,
     contaAzul,
+    openbot,
   });
 
-  // Wire real-time webhooks directly into the SQL/BI mirror!
+  // Wire real-time webhooks directly into the SQL/BI mirror and optional OpenBot routine bridge!
   webhookHub.onVerifiedWebhook(async (tenantId, payload) => {
     await syncEngine.applyWebhookEvent(tenantId, payload);
+    openbot.scheduleErpWebhookForward(tenantId, payload);
   });
 
   if (config.syncIntervalMinutes > 0) {
@@ -391,12 +402,12 @@ export function createSidecarApp(
   app.get("/", (c) =>
     c.json({
       service: "erp-sidecar",
-      version: "0.4.0",
+      version: "0.5.0",
       provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0) and Receita Federal RTC calculators (MIT). No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0), Receita Federal RTC calculators (MIT), and OpenBot (github.com/openbot-hub/openbot) over open MCP and signed webhook protocols. No affiliation or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (Bling/Olist), /v1/* (Conta Azul), /Api/v3/* and /public-api/v3/*",
@@ -429,6 +440,11 @@ export function createSidecarApp(
         evolutionStatus: "/_sidecar/evolution/status",
         evolutionNotifyOrder: "/_sidecar/evolution/notify-order",
         evolutionSendPix: "/_sidecar/evolution/send-pix",
+        openbotStatus: "/_sidecar/openbot/status",
+        openbotConfig: "/_sidecar/openbot/config",
+        openbotSend: "/_sidecar/openbot/send",
+        openbotDigest: "/_sidecar/openbot/dispatch-digest",
+        openbotEvents: "/_sidecar/openbot/events",
       },
     })
   );
@@ -450,7 +466,7 @@ export function createSidecarApp(
   app.get("/_sidecar/mcp", (c) =>
     c.json({
       name: "erp-sidecar",
-      version: "0.4.0",
+      version: "0.5.0",
       transport: ["streamable-http", "stdio"],
       stdioCommand: "erp-sidecar mcp",
       toolsCount: mcp.listTools().length,
@@ -1702,6 +1718,135 @@ export function createSidecarApp(
     return c.json({ simulated: true, result }, 200);
   });
 
+  // --- OpenBot Integration (Signed Webhook Routines, Operational Digest & MCP/Skill Setup) ---
+  app.get("/_sidecar/openbot/status", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const recent = await store.listOpenBotDeliveries(tenantId, { limit: 100 });
+    let accepted = 0;
+    let duplicate = 0;
+    let simulated = 0;
+    let failed = 0;
+    for (const d of recent) {
+      if (d.status === "accepted") accepted++;
+      else if (d.status === "duplicate") duplicate++;
+      else if (d.status === "failed") failed++;
+      else simulated++;
+    }
+    return c.json({
+      ...openbot.getStatus(),
+      tenantId,
+      deliveriesSummary: {
+        total: recent.length,
+        accepted,
+        duplicate,
+        simulated,
+        failed,
+      },
+    });
+  });
+
+  app.get("/_sidecar/openbot/config", (c) => {
+    const tenantId = resolveTenantId(c);
+    const reqUrl = new URL(c.req.url);
+    const baseUrl = c.req.query("base_url")?.trim() || reqUrl.origin;
+    return c.json(openbot.buildIntegrationBundle({ baseUrl, tenantId }), 200);
+  });
+
+  app.get("/_sidecar/openbot/events", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const rawStatus = c.req.query("status");
+    const status =
+      rawStatus === "accepted" ||
+      rawStatus === "duplicate" ||
+      rawStatus === "simulated" ||
+      rawStatus === "failed"
+        ? rawStatus
+        : undefined;
+    const deliveries = await store.listOpenBotDeliveries(tenantId, {
+      eventType: c.req.query("event_type"),
+      status,
+      limit: Number(c.req.query("limit") ?? 50),
+    });
+    return c.json({ count: deliveries.length, deliveries }, 200);
+  });
+
+  app.post("/_sidecar/openbot/send", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      type?: string;
+      data?: unknown;
+      occurredAt?: string;
+      deliveryId?: string;
+      authMode?: string;
+    };
+    if (!body.type || typeof body.type !== "string" || !body.type.trim()) {
+      return c.json({ error: "Required non-empty string field: 'type'." }, 400);
+    }
+    const authMode: OpenBotAuthMode | undefined =
+      body.authMode === "hmac" ||
+      body.authMode === "standard-webhooks" ||
+      body.authMode === "bearer"
+        ? body.authMode
+        : undefined;
+    try {
+      const result = await openbot.sendEvent({
+        tenantId,
+        type: body.type,
+        data: body.data,
+        occurredAt: body.occurredAt,
+        deliveryId: body.deliveryId,
+        authMode,
+      });
+      return c.json(result, result.ok ? (result.httpStatus === 200 ? 200 : 202) : 502);
+    } catch (err) {
+      if (err instanceof OpenBotConfigError) {
+        return c.json({ error: "openbot_invalid_request", message: err.message }, 400);
+      }
+      return c.json({ error: "openbot_send_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/openbot/dispatch-digest", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      lowStockThreshold?: number;
+      eventType?: string;
+      deliveryId?: string;
+    };
+    try {
+      const result = await openbot.dispatchOperationalDigest({
+        tenantId,
+        lowStockThreshold:
+          typeof body.lowStockThreshold === "number" ? body.lowStockThreshold : undefined,
+        eventType: typeof body.eventType === "string" ? body.eventType : undefined,
+        deliveryId: typeof body.deliveryId === "string" ? body.deliveryId : undefined,
+      });
+      return c.json(
+        result,
+        result.delivery.ok ? (result.delivery.httpStatus === 200 ? 200 : 202) : 502
+      );
+    } catch (err) {
+      if (err instanceof OpenBotConfigError) {
+        return c.json({ error: "openbot_invalid_request", message: err.message }, 400);
+      }
+      return c.json({ error: "openbot_digest_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/openbot/deliveries/:deliveryId/retry", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const deliveryId = c.req.param("deliveryId");
+    try {
+      const result = await openbot.retryDelivery(tenantId, deliveryId);
+      return c.json(result, result.ok ? 200 : 502);
+    } catch (err) {
+      if (err instanceof OpenBotConfigError) {
+        return c.json({ error: "openbot_invalid_request", message: err.message }, 400);
+      }
+      return c.json({ error: "openbot_retry_failed", message: errorMessage(err) }, 404);
+    }
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -1878,6 +2023,7 @@ export function createSidecarApp(
     mercadoLivre,
     evolution,
     contaAzul,
+    openbot,
     mcp,
     sandbox,
     olistSandbox,
@@ -1889,6 +2035,7 @@ export function createSidecarApp(
       syncEngine.stopSchedule();
       await webhookHub.flushPendingFanouts();
       await mercadoLivre.flushPendingHydrations();
+      await openbot.flushPendingForwards();
       await store.close();
     },
   };

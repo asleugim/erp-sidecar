@@ -110,6 +110,20 @@ export {
   type OlistSandboxOptions,
 } from "./modules/olist-sandbox-server.js";
 export {
+  OpenBotConfigError,
+  OpenBotService,
+  redactOpenBotWebhookTarget,
+  sanitizeOpenBotDeliveryId,
+  validateOpenBotWebhookUrl,
+  type OpenBotAuthMode,
+  type OpenBotDigestOptions,
+  type OpenBotFetcher,
+  type OpenBotFetchResponse,
+  type OpenBotSendEventInput,
+  type OpenBotSendEventResult,
+  type OpenBotUrlValidationResult,
+} from "./modules/openbot-service.js";
+export {
   RtcBridgeService,
   RtcServiceUnavailableError,
   type RtcCatalogAuditItem,
@@ -159,12 +173,16 @@ export {
   decryptSecret,
   encryptSecret,
   generatePkcePair,
+  isValidOpenBotDeliveryId,
   signBlingWebhook,
   signContaAzulWebhook,
   signMercadoPagoWebhook,
+  signOpenBotWebhook,
+  signStandardWebhook,
   verifyBlingWebhookSignature,
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
+  verifyOpenBotWebhookSignature,
 } from "./storage/crypto.js";
 export {
   PostgresStore,
@@ -176,6 +194,7 @@ export { SqliteStore } from "./storage/sqlite-store.js";
 export type {
   BiSummaryResult,
   CashflowDailyRow,
+  OpenBotDeliveryRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,

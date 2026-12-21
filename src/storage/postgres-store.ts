@@ -3,6 +3,7 @@ import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
   BiSummaryResult,
   CashflowDailyRow,
+  OpenBotDeliveryRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -317,6 +318,25 @@ export class PostgresStore implements StorageAdapter {
       `CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_created ON whatsapp_messages (tenant_id, created_at DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_phone ON whatsapp_messages (tenant_id, phone, created_at DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_order ON whatsapp_messages (tenant_id, order_number, event_type)`,
+      `CREATE TABLE IF NOT EXISTS openbot_deliveries (
+        tenant_id TEXT NOT NULL,
+        delivery_id TEXT NOT NULL,
+        event_type TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'sandbox',
+        auth_mode TEXT NOT NULL DEFAULT 'hmac',
+        target_origin TEXT NOT NULL DEFAULT '',
+        http_status INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'simulated',
+        attempts INTEGER NOT NULL DEFAULT 1,
+        payload_json JSONB NOT NULL,
+        response_snippet TEXT NOT NULL DEFAULT '',
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, delivery_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries (tenant_id, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries (tenant_id, event_type, updated_at DESC)`,
       `CREATE TABLE IF NOT EXISTS sync_runs (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -1668,6 +1688,124 @@ export class PostgresStore implements StorageAdapter {
     );
     return res.rows.length > 0;
   }
+
+  // --- OpenBot Webhook Deliveries ---
+
+  async upsertOpenBotDelivery(record: OpenBotDeliveryRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO openbot_deliveries (
+         tenant_id, delivery_id, event_type, mode, auth_mode, target_origin,
+         http_status, status, attempts, payload_json, response_snippet,
+         last_error, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14)
+       ON CONFLICT (tenant_id, delivery_id) DO UPDATE SET
+         event_type = EXCLUDED.event_type,
+         mode = EXCLUDED.mode,
+         auth_mode = EXCLUDED.auth_mode,
+         target_origin = EXCLUDED.target_origin,
+         http_status = EXCLUDED.http_status,
+         status = EXCLUDED.status,
+         attempts = EXCLUDED.attempts,
+         payload_json = EXCLUDED.payload_json,
+         response_snippet = EXCLUDED.response_snippet,
+         last_error = EXCLUDED.last_error,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        record.tenantId,
+        record.deliveryId,
+        record.eventType,
+        record.mode,
+        record.authMode,
+        record.targetOrigin,
+        record.httpStatus,
+        record.status,
+        record.attempts,
+        record.payloadJson,
+        record.responseSnippet,
+        record.lastError,
+        new Date(record.createdAt).toISOString(),
+        new Date(record.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getOpenBotDelivery(
+    tenantId: string,
+    deliveryId: string
+  ): Promise<OpenBotDeliveryRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, payload_json::TEXT AS payload_json_text
+       FROM openbot_deliveries
+       WHERE tenant_id = $1 AND delivery_id = $2`,
+      [tenantId, deliveryId]
+    );
+    const row = res.rows[0];
+    return row ? mapPgOpenBotDelivery(row) : null;
+  }
+
+  async listOpenBotDeliveries(
+    tenantId: string,
+    filters: {
+      eventType?: string;
+      status?: "accepted" | "duplicate" | "simulated" | "failed";
+      limit?: number;
+    } = {}
+  ): Promise<OpenBotDeliveryRecord[]> {
+    const clauses: string[] = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.eventType) {
+      params.push(filters.eventType.trim());
+      clauses.push(`event_type = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status);
+      clauses.push(`status = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, payload_json::TEXT AS payload_json_text
+       FROM openbot_deliveries
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY updated_at DESC, delivery_id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map(mapPgOpenBotDelivery);
+  }
+}
+
+function mapPgOpenBotDelivery(r: Record<string, unknown>): OpenBotDeliveryRecord {
+  const rawAuth = String(r.auth_mode);
+  const authMode: OpenBotDeliveryRecord["authMode"] =
+    rawAuth === "standard-webhooks" || rawAuth === "bearer" ? rawAuth : "hmac";
+  const rawStatus = String(r.status);
+  const status: OpenBotDeliveryRecord["status"] =
+    rawStatus === "accepted" ||
+    rawStatus === "duplicate" ||
+    rawStatus === "failed"
+      ? rawStatus
+      : "simulated";
+  return {
+    tenantId: String(r.tenant_id),
+    deliveryId: String(r.delivery_id),
+    eventType: String(r.event_type),
+    mode: String(r.mode) === "live" ? "live" : "sandbox",
+    authMode,
+    targetOrigin: String(r.target_origin),
+    httpStatus: Number(r.http_status),
+    status,
+    attempts: Number(r.attempts),
+    payloadJson: String(r.payload_json_text ?? r.payload_json ?? "{}"),
+    responseSnippet: String(r.response_snippet),
+    lastError: String(r.last_error),
+    createdAt: toEpochMs(r.created_at),
+    updatedAt: toEpochMs(r.updated_at),
+  };
 }
 
 function mapPgPaymentRow(r: Record<string, unknown>): SyncedPayment {

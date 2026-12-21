@@ -10,14 +10,14 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-27%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-29%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor-openbot--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
 
 > 🇺🇸 **English** | [🇧🇷 Leia em Português (README.md)](./README.md)
 
-**Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (27 tools), Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
+**Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (29 tools), OpenBot Webhook Routine & Skill bridge, Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
 
 Built to eliminate the production infrastructure pain points shared by thousands of Brazilian SMEs and developers integrating **Bling ERP v3**, **Olist ERP v3 (formerly Tiny ERP)**, and **Conta Azul API v2** across multiple concurrent apps (e-commerce storefronts, n8n workflows, BI dashboards, WhatsApp bots, and AI agents).
 
@@ -55,7 +55,7 @@ Built to eliminate the production infrastructure pain points shared by thousands
 > - **Conta Azul** ([contaazul.com](https://contaazul.com/)) is a trademark owned by **Conta Azul Software Ltda.** (Brazil **CNPJ 05.206.246/0001-38**), with payment services by **Contaazul Instituição de Pagamento Ltda.** (Brazil **CNPJ 47.381.104/0001-57**).
 > - **Mercado Pago** ([mercadopago.com.br](https://www.mercadopago.com.br/)) is a trademark owned by **Mercado Pago Instituição de Pagamento Ltda.** (Brazil **CNPJ 10.573.521/0001-91**).
 > - **Mercado Livre** ([mercadolivre.com.br](https://www.mercadolivre.com.br/)) is operated in Brazil by **Ebazar.com.br Ltda.** (Brazil **CNPJ 03.007.331/0001-41**).
-> - Optional HTTP integrations connect to **[Evolution API](https://docs.evolutionfoundation.com.br/)** (open-source Apache 2.0; **WhatsApp** is a registered trademark of Meta Platforms, Inc.) and official MIT-licensed Brazilian Tax Reform calculators at **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)**.
+> - Optional HTTP/open-protocol integrations connect to **[Evolution API](https://docs.evolutionfoundation.com.br/)** (open-source Apache 2.0; **WhatsApp** is a registered trademark of Meta Platforms, Inc.), official MIT-licensed Brazilian Tax Reform calculators at **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)**, and **[OpenBot](https://github.com/openbot-hub/openbot)** (MCP, Agent Skills, and signed webhooks — zero OpenBot source code bundled).
 >
 > No affiliation, endorsement, sponsorship, or trademark ownership is claimed. See [NOTICE.md](./NOTICE.md) for the complete disclosure.
 
@@ -177,13 +177,14 @@ const res = await sidecar.proxy.forward({
 | **Mercado Livre** | OAuth 2.0 + RFC 7636 PKCE (`S256`); `<500ms` fast-ACK webhooks + `/missed_feeds`; `vw_ml_stock_drift` oversell fix & Q&A hub | `/_sidecar/webhooks/mercadolivre`, `/_sidecar/mercadolivre/stock-drift`, `/_sidecar/mercadolivre/questions` |
 | **Evolution API v2 (WhatsApp)** | `@lid → remoteJidAlt` fix; BR phone normalization; deduplicated order alerts; PIX via WhatsApp; zero-quota pós-venda auto-reply bot | `/_sidecar/webhooks/evolution`, `/_sidecar/evolution/notify-order`, `/_sidecar/evolution/send-pix` |
 | **Tax Reform (RFB RTC)** | Optional HTTP bridge to official MIT calculators (`github.com/ReceitaFederal`): NCM catalog audit, 2026/2027 IBS/CBS simulator, XSD & DANFSe PDF | `/_sidecar/rtc/audit-catalog`, `/_sidecar/rtc/simulate`, `/_sidecar/rtc/danfse` |
+| **OpenBot Bridge** | Signed Webhook Routines (`X-OpenBot-Signature` HMAC-SHA256 & Standard Webhooks), idempotent `429`/`503`/`504` retries, JSON Pointer operational digests, shared Agent Skill (`SKILL.md`), and `erp-sidecar openbot-config` CLI | `/_sidecar/openbot/status`, `/_sidecar/openbot/config`, `/_sidecar/openbot/send`, `/_sidecar/openbot/dispatch-digest` |
 | **Observability & UI** | Zero-CDN self-contained Dashboard, `erp-sidecar doctor` CLI diagnostics (`--json`, `--tenant`), JSON & Prometheus metrics, DLQ replay | `/_sidecar/ui`, `/_sidecar/metrics?format=prometheus`, `/_sidecar/webhooks/dlq` |
 
 ---
 
-## Built-in MCP Server (Claude, Cursor & Antigravity)
+## Built-in MCP Server (Claude, Cursor, OpenBot & Antigravity)
 
-ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **27 rate-safe tools** and **3 resources** across ERP BI (including daily cashflow `erp_bi_cashflow`), customer support, Conta Azul Finance/NFS-e, Tax Reform (RTC), Mercado Pago, Mercado Livre, and WhatsApp (Evolution API).
+ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **29 rate-safe tools** and **3 resources** across ERP BI (including daily cashflow `erp_bi_cashflow`), customer support, Conta Azul Finance/NFS-e, Tax Reform (RTC), Mercado Pago, Mercado Livre, WhatsApp (Evolution API), and OpenBot routines.
 
 ```json
 {
@@ -195,6 +196,8 @@ ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both 
   }
 }
 ```
+
+For **OpenBot** setup (MCP `stdio`/HTTP, shared `~/.agents/skills/erp-sidecar/SKILL.md`, and signed Webhook Routine JSON Pointer filters), run `npx -y erp-sidecar openbot-config` or see [integrations/openbot/README.md](./integrations/openbot/README.md).
 
 ---
 

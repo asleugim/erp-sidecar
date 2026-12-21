@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+### Added
+- **Native OpenBot Integration (MIT, open-protocols only)** (`src/modules/openbot-service.ts`, `src/storage/crypto.ts`, `src/server.ts`, `src/modules/mcp-server.ts`, `src/modules/doctor.ts`, `src/cli.ts`, `src/modules/dashboard-ui.ts`, `integrations/openbot/`):
+  - Signed **OpenBot Webhook Routine** bridge implementing `X-OpenBot-Timestamp`, `X-OpenBot-Delivery-Id`, and `X-OpenBot-Signature` (`sha256=<hex>` over `<timestamp>.<deliveryId>.<body>`), plus optional **Standard Webhooks v1** (`webhook-signature: v1,<base64>`) and `Authorization: Bearer` modes.
+  - Idempotent retries on HTTP `429`, `503`, and `504` preserving the exact `deliveryId` and raw wire body bytes across attempts with fresh timestamps/signatures, plus manual replay (`POST /_sidecar/openbot/deliveries/:deliveryId/retry`).
+  - Asynchronous ERP webhook auto-forwarding (`OPENBOT_AUTO_FORWARD=true`) with deterministic `deliveryId`s and a zero-quota operational digest dispatcher (`POST /_sidecar/openbot/dispatch-digest`) exposing JSON Pointer-filterable fields (`/alertKind`, `/severity`, `/provider`, `/tenantId`).
+  - Full `openbot_deliveries` persistence in both **SQLite** and **PostgreSQL / Supabase** (with RLS in `integrations/sql/postgres-supabase-schema.sql`).
+  - Two new native MCP tools (`erp_openbot_status`, `erp_openbot_trigger_routine` — **29 total MCP tools**), `erp-sidecar openbot-config [--json]` CLI command, non-destructive `integration.openbot` check in `erp-sidecar doctor` (with full secret/path-token redaction), and a dedicated **OpenBot** tab in `/_sidecar/ui`.
+  - Ready-to-use OpenBot artifacts: shared Agent Skill (`integrations/openbot/skills/erp-sidecar/SKILL.md`), Marketplace plugin template (`integrations/openbot/plugin.template.json`), and setup guide (`integrations/openbot/README.md`).
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
