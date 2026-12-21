@@ -3,7 +3,7 @@
   "name": "io.github.asleugim/erp-sidecar",
   "title": "ERP Sidecar",
   "description": "Multi-ERP MCP server for Bling v3, Olist/Tiny, Conta Azul v2, PIX, ML, WhatsApp & RTC",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "websiteUrl": "https://github.com/asleugim/erp-sidecar",
   "repository": {
     "url": "https://github.com/asleugim/erp-sidecar",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "erp-sidecar",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

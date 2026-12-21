@@ -54,6 +54,23 @@
         "type": "object",
         "properties": {}
       }
+    },
+    {
+      "name": "erp_bi_cashflow",
+      "description": "Returns daily cashflow summary (inflows, outflows, net cashflow, and overdue receivables/payables) from vw_cashflow_daily without hitting upstream ERP API rate limits.",
+      "http": {
+        "method": "GET",
+        "path": "/_sidecar/bi/cashflow"
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "number",
+            "description": "Optional number of recent days to return (default: 30)"
+          }
+        }
+      }
     }
   ]
 }

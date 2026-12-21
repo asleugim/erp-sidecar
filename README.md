@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-26%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-27%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
@@ -20,11 +20,11 @@
 **Proxy Inteligente Multi-ERP, Lock de OAuth 2.0 (+ PKCE), Rate Limiter, Webhook Fan-Out, Sync SQL/BI, Dashboard Web, Servidor MCP Nativo, Mercado Pago, Mercado Livre, WhatsApp (Evolution API v2) e Ponte para a Reforma Tributária (Receita Federal) — compatível com Bling ERP v3, Olist ERP v3 (antigo Tiny ERP) e Conta Azul API v2, em um único projeto open source (MIT).**
 
 <p align="center">
-  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Console /_sidecar/ui rodando via npx -y erp-sidecar start --mode sandbox: Visão Geral BI + Inspetor de Proxy ao Vivo, Paleta Ctrl+K, Conta Azul v2 Financeiro, Mercado Livre Stock Drift, WhatsApp Bot @lid (Evolution API), Reforma Tributária IBS/CBS e 26 ferramentas MCP" width="100%" />
+  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Console /_sidecar/ui rodando via npx -y erp-sidecar start --mode sandbox: Visão Geral BI + Inspetor de Proxy ao Vivo, Paleta Ctrl+K, Conta Azul v2 Financeiro, Mercado Livre Stock Drift, WhatsApp Bot @lid (Evolution API), Reforma Tributária IBS/CBS e 27 ferramentas MCP" width="100%" />
 </p>
 
 <p align="center">
-  <sub>Demo real rodando com <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Visão Geral BI & Inspetor de Proxy → Paleta <code>Ctrl+K</code> → Conta Azul API v2 Financeiro & NFS-e → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Evolution API → Reforma Tributária IBS/CBS → Servidor MCP 26 tools).</sub>
+  <sub>Demo real rodando com <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Visão Geral BI & Inspetor de Proxy → Paleta <code>Ctrl+K</code> → Conta Azul API v2 Financeiro & NFS-e → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Evolution API → Reforma Tributária IBS/CBS → Servidor MCP 27 tools).</sub>
 </p>
 
 <details>
@@ -40,8 +40,8 @@
   <img src="./docs/assets/03-evolution-whatsapp.png" alt="WhatsApp Evolution API Bot @lid e Histórico" width="100%" />
   <p><strong>5. Reforma Tributária (RTC — LC 214/2025) — Auditoria Fiscal NCM &amp; Simulador IBS/CBS</strong></p>
   <img src="./docs/assets/04-reforma-tributaria.png" alt="Reforma Tributária Auditoria NCM e Simulador IBS/CBS" width="100%" />
-  <p><strong>6. Servidor MCP Nativo — Catálogo Pesquisável de 26 Ferramentas (<code>stdio</code> + <code>Streamable HTTP</code>)</strong></p>
-  <img src="./docs/assets/06-mcp-tools.png" alt="Servidor MCP Nativo com 26 ferramentas pesquisáveis" width="100%" />
+  <p><strong>6. Servidor MCP Nativo — Catálogo Pesquisável de 27 Ferramentas (<code>stdio</code> + <code>Streamable HTTP</code>)</strong></p>
+  <img src="./docs/assets/06-mcp-tools.png" alt="Servidor MCP Nativo com 27 ferramentas pesquisáveis" width="100%" />
 </details>
 
 > ### Aviso Legal e de Marca / Legal & Trademark Notice
@@ -115,6 +115,9 @@ npx -y erp-sidecar start --provider olist-v3 --mode sandbox
 
 # Ou Conta Azul API v2 Sandbox (inclui OAuth SPA hash, Financeiro 201, NFS-e e Webhooks X-CA-Signature-256)
 npx -y erp-sidecar start --provider conta-azul-v2 --mode sandbox
+
+# Diagnóstico rápido do ambiente, banco, OAuth2 e segurança (suporta --json e --tenant)
+npx -y erp-sidecar doctor --mode sandbox
 ```
 
 ### Opção 2 — Docker (imagem oficial GHCR `amd64` / `arm64`)
@@ -194,7 +197,7 @@ npm run homologate
 | Rota | Método | Descrição |
 | :--- | :--- | :--- |
 | `/_sidecar/ui` | `GET` | **Dashboard Web leve** (fila, cota diária, circuit breaker, BI, pós-venda, DLQ com replay e guia MCP) |
-| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 23 tools e 3 resources) |
+| `/_sidecar/mcp` | `GET` / `POST` | **Servidor MCP nativo** (Streamable HTTP JSON-RPC 2.0 com 27 tools e 3 resources) |
 | `/v3/*` ou `/Api/v3/*` | `ALL` | Proxy transparente com OAuth2 automático, fila `2.5 req/s`, retry `429/401` e cache de `GET` |
 | `/_sidecar/health` | `GET` | Status, modo (`sandbox`/`live`) e uptime |
 | `/_sidecar/metrics` | `GET` | Métricas JSON (ou Prometheus com `?format=prometheus`) |
@@ -234,6 +237,7 @@ npm run homologate
 | `/_sidecar/sync/status` | `GET` | Última execução e contagens sincronizadas |
 | `/_sidecar/bi/summary` | `GET` | KPIs prontos (faturamento, pedidos, estoque baixo, top produtos) |
 | `/_sidecar/bi/sales-daily` | `GET` | Série diária de vendas (`vw_sales_daily`) |
+| `/_sidecar/bi/cashflow` | `GET` | Fluxo de caixa diário a partir de Contas a Pagar e a Receber (`vw_cashflow_daily`) |
 | `/_sidecar/bi/low-stock` | `GET` | Produtos abaixo do limite de estoque (`vw_low_stock_products`) |
 | `/_sidecar/bi/orders` | `GET` | Busca de pedidos no espelho SQL sem consumir cota da API |
 | `/_sidecar/assist/order-status` | `GET` | Endpoint sanitizado para pós-venda (WhatsApp/Evolution/n8n/IA) |
@@ -285,7 +289,7 @@ DATABASE_URL=postgresql://postgres.<ref>:<senha>@aws-0-sa-east-1.pooler.supabase
 ```
 
 - Compatível com **Supabase Transaction Pooler (Supavisor porta 6543)** e detecção automática de SSL.
-- Cria automaticamente tabelas (`TIMESTAMPTZ`, `NUMERIC(14,2)`, `JSONB`, índices parciais) e views BI (`vw_sales_daily`, `vw_low_stock_products`, `vw_order_fulfillment`) no startup.
+- Cria automaticamente tabelas (`TIMESTAMPTZ`, `NUMERIC(14,2)`, `JSONB`, índices parciais — incluindo `sync_accounts_payable` e `sync_accounts_receivable`) e views BI (`vw_sales_daily`, `vw_cashflow_daily`, `vw_low_stock_products`, `vw_order_fulfillment`) no startup.
 - Para aplicar também hardening de **Row-Level Security (RLS)** no Supabase, rode [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql).
 
 ---
@@ -367,7 +371,7 @@ Integração completa com a nova **[API v2 da Conta Azul](https://developers.con
 
 ## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor & Antigravity)
 
-O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **26 ferramentas** seguras contra rate limit (BI/ERP, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas e WhatsApp/Evolution API) e 3 resources.
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **27 ferramentas** seguras contra rate limit (BI/ERP + fluxo de caixa diário `erp_bi_cashflow`, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas e WhatsApp/Evolution API) e 3 resources.
 
 Configuração via `stdio`:
 ```json

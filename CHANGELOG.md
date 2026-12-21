@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
+### Added
+- **`erp-sidecar doctor` CLI diagnostics command** (`src/modules/doctor.ts`, `src/cli.ts`, `storage.checkHealth()`) — verifies Node.js version (`>=22.5`), active ERP provider and credentials, SQLite/PostgreSQL connectivity, OAuth2 token status & expiry per `--tenant`, encryption/admin-key hardening, and webhook secrets with redacted secret output plus machine-readable `--json` mode and CI-friendly exit codes (`0` healthy, `1` critical failure) (PR #28, closes #12 — thanks `@pedrohfonsecad-jpg`).
+- **Accounts Payable & Receivable sync + Daily Cashflow BI view (`vw_cashflow_daily`)** (`src/modules/sync-engine.ts`, `src/storage/sqlite-store.ts`, `src/storage/postgres-store.ts`, `integrations/sql/postgres-supabase-schema.sql`, `src/server.ts`, `src/modules/mcp-server.ts`):
+  - Mirrors `/contas/pagar` & `/contas/receber` (Bling v3), `/contas-pagar` & `/contas-receber` (Olist v3), and `/v1/financeiro/eventos-financeiros/...` (Conta Azul v2) into `sync_accounts_payable` and `sync_accounts_receivable` tables (SQLite + PostgreSQL/Supabase with RLS).
+  - Adds the `vw_cashflow_daily` SQL view aggregating daily inflows, outflows, open receivables/payables, overdue balances, and net cashflow.
+  - Exposes `GET /_sidecar/bi/cashflow` and the native MCP tool `erp_bi_cashflow` (**27 total MCP tools**) (PR #29, closes #8 — thanks `@pedrohfonsecad-jpg`).
+
 ## [0.3.1] - 2026-12-21
 
 ### Security

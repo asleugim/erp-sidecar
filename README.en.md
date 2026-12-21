@@ -10,23 +10,23 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-26%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-27%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
 
 > 🇺🇸 **English** | [🇧🇷 Leia em Português (README.md)](./README.md)
 
-**Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (26 tools), Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
+**Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (27 tools), Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
 
 Built to eliminate the production infrastructure pain points shared by thousands of Brazilian SMEs and developers integrating **Bling ERP v3**, **Olist ERP v3 (formerly Tiny ERP)**, and **Conta Azul API v2** across multiple concurrent apps (e-commerce storefronts, n8n workflows, BI dashboards, WhatsApp bots, and AI agents).
 
 <p align="center">
-  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Live /_sidecar/ui Console running via npx -y erp-sidecar start --mode sandbox: Local BI & Live Proxy Inspector, Ctrl+K Command Palette, Conta Azul API v2 Finance, Mercado Livre Stock Drift, WhatsApp @lid Bot (Evolution API), Brazilian Tax Reform IBS/CBS Simulator, and 26 MCP Tools" width="100%" />
+  <img src="./docs/assets/erp-sidecar-demo.gif" alt="ERP Sidecar — Live /_sidecar/ui Console running via npx -y erp-sidecar start --mode sandbox: Local BI & Live Proxy Inspector, Ctrl+K Command Palette, Conta Azul API v2 Finance, Mercado Livre Stock Drift, WhatsApp @lid Bot (Evolution API), Brazilian Tax Reform IBS/CBS Simulator, and 27 MCP Tools" width="100%" />
 </p>
 
 <p align="center">
-  <sub>Real sandbox walkthrough via <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Local BI &amp; Live Proxy Inspector → <code>Ctrl+K</code> Command Palette → Conta Azul API v2 Finance &amp; NFS-e → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Auto-Reply Bot → NCM Audit &amp; IBS/CBS Tax Reform → 26 Native MCP Tools).</sub>
+  <sub>Real sandbox walkthrough via <code>npx -y erp-sidecar start --mode sandbox</code> → <code>http://localhost:8080/_sidecar/ui</code> (Local BI &amp; Live Proxy Inspector → <code>Ctrl+K</code> Command Palette → Conta Azul API v2 Finance &amp; NFS-e → Mercado Livre Stock Drift → WhatsApp <code>@lid</code> Auto-Reply Bot → NCM Audit &amp; IBS/CBS Tax Reform → 27 Native MCP Tools).</sub>
 </p>
 
 <details>
@@ -42,8 +42,8 @@ Built to eliminate the production infrastructure pain points shared by thousands
   <img src="./docs/assets/03-evolution-whatsapp.png" alt="WhatsApp Evolution API @lid Bot and Message Log" width="100%" />
   <p><strong>5. Brazilian Tax Reform (RTC — LC 214/2025) — NCM Catalog Audit &amp; IBS/CBS Simulator</strong></p>
   <img src="./docs/assets/04-reforma-tributaria.png" alt="Tax Reform NCM Audit and IBS/CBS Simulator" width="100%" />
-  <p><strong>6. Native MCP Server — Searchable 26-Tool Explorer (<code>stdio</code> + <code>Streamable HTTP</code>)</strong></p>
-  <img src="./docs/assets/06-mcp-tools.png" alt="Native MCP Server 26-Tool Explorer" width="100%" />
+  <p><strong>6. Native MCP Server — Searchable 27-Tool Explorer (<code>stdio</code> + <code>Streamable HTTP</code>)</strong></p>
+  <img src="./docs/assets/06-mcp-tools.png" alt="Native MCP Server 27-Tool Explorer" width="100%" />
 </details>
 
 > ### Legal & Trademark Notice
@@ -68,7 +68,7 @@ Integrating Brazilian SMB ERPs in production breaks quickly as soon as more than
 1. **Strict Global Rate Limits & Anti-Ban Protection:** Bling enforces `3 req/s`, `120,000 req/day`, and a 1-year date-filter ceiling; bursts of `429` or `>20 req/min` on `/oauth/token` trigger automatic IP bans. ERP Sidecar serializes traffic per tenant (`2.5 req/s`), caches `GET` responses (auto-invalidated by webhooks), pre-validates 1-year date ranges, and trips an anti-ban circuit breaker before your IP is blocked.
 2. **OAuth 2.0 Single-Flight Refresh Lock (+ PKCE `S256`):** Bling, Olist/Tiny, and Mercado Livre use **single-use rotating `refresh_token`s**. Two workers refreshing concurrently invalidate each other (`invalid_grant`). ERP Sidecar deduplicates concurrent refreshes under a single-flight lock and optionally encrypts tokens at rest with **AES-256-GCM**.
 3. **Fast-ACK Webhooks & Dead-Letter Queue (DLQ):** Bling disables webhooks after timeouts >5s; Mercado Livre enforces `<500ms`. ERP Sidecar validates signatures/tokens, deduplicates by event ID, updates the local SQL mirror, ACKs immediately (`<20ms`), and fans out asynchronously with retries and a replayable DLQ.
-4. **Zero-Quota Local SQL/BI & Cross-Platform Operations:** Mirrors products, contacts, orders, invoices, payments, marketplace listings, pre-sale questions, and WhatsApp logs into **embedded SQLite (`node:sqlite`, zero native C++ build)** or **PostgreSQL / Supabase (Supavisor-ready + RLS)**. BI queries, customer-support lookups, payment reconciliation, oversell detection, and AI agent tools run with **0 upstream ERP API calls**.
+4. **Zero-Quota Local SQL/BI & Cross-Platform Operations:** Mirrors products, contacts, orders, invoices, accounts payable/receivable (`vw_cashflow_daily`), payments, marketplace listings, pre-sale questions, and WhatsApp logs into **embedded SQLite (`node:sqlite`, zero native C++ build)** or **PostgreSQL / Supabase (Supavisor-ready + RLS)**. BI queries, cashflow reports, customer-support lookups, payment reconciliation, oversell detection, and AI agent tools run with **0 upstream ERP API calls**.
 
 ---
 
@@ -113,6 +113,9 @@ npx -y erp-sidecar start --provider olist-v3 --mode sandbox
 
 # Or Conta Azul API v2 Sandbox (OAuth SPA hash, Finance 201, NFS-e <=15d, X-CA-Signature-256)
 npx -y erp-sidecar start --provider conta-azul-v2 --mode sandbox
+
+# Run environment, database, OAuth2, and security diagnostics (supports --json & --tenant)
+npx -y erp-sidecar doctor --mode sandbox
 ```
 
 ### Option 2: Docker (GHCR — `linux/amd64` & `linux/arm64`)
@@ -140,7 +143,7 @@ npm run dev:olist
 npm run dev:conta-azul
 ```
 
-### Option 3: Embedded TypeScript / Node.js Library
+### Option 4: Embedded TypeScript / Node.js Library
 
 ```ts
 import { createSidecarApp, loadConfig, blingV3Preset } from "erp-sidecar";
@@ -169,18 +172,18 @@ const res = await sidecar.proxy.forward({
 | :--- | :--- | :--- |
 | **ERP Proxy & OAuth2** | Drop-in `/v3/*`, `/v1/*` (Conta Azul), `/Api/v3/*`, `/public-api/v3/*`; single-flight lock; date guards; 5-step Bling homologation runner | `/v3/*`, `/v1/*`, `/_sidecar/oauth/authorize`, `/_sidecar/oauth/revoke` |
 | **Conta Azul API v2** | SPA `#/oauth/authorize`, dual-`v1` `X-CA-Signature-256` webhooks, `error_subtype` + revocation, `conciliacoes_pendentes`, auto `<=15d` NFS-e chunking, built-in local sandbox | `/_sidecar/webhooks/conta-azul`, `/_sidecar/conta-azul/financial-summary`, `/_sidecar/conta-azul/nfse` |
-| **SQL/BI Mirror** | Incremental `dataAlteracaoInicial` sync; `node:sqlite` or PostgreSQL/Supabase (`DATABASE_URL` + Supavisor + RLS) | `/_sidecar/sync/run`, `/_sidecar/bi/summary`, `/_sidecar/bi/low-stock` |
+| **SQL/BI Mirror** | Incremental `dataAlteracaoInicial` sync; accounts payable/receivable & `vw_cashflow_daily`; `node:sqlite` or PostgreSQL/Supabase (`DATABASE_URL` + Supavisor + RLS) | `/_sidecar/sync/run`, `/_sidecar/bi/summary`, `/_sidecar/bi/cashflow`, `/_sidecar/bi/low-stock` |
 | **Mercado Pago** | Official `x-signature` HMAC manifest verification; mandatory `X-Idempotency-Key` PIX & refunds; `vw_payment_reconciliation` | `/_sidecar/webhooks/mercadopago`, `/_sidecar/mercadopago/reconciliation`, `/_sidecar/mercadopago/pix` |
 | **Mercado Livre** | OAuth 2.0 + RFC 7636 PKCE (`S256`); `<500ms` fast-ACK webhooks + `/missed_feeds`; `vw_ml_stock_drift` oversell fix & Q&A hub | `/_sidecar/webhooks/mercadolivre`, `/_sidecar/mercadolivre/stock-drift`, `/_sidecar/mercadolivre/questions` |
 | **Evolution API v2 (WhatsApp)** | `@lid → remoteJidAlt` fix; BR phone normalization; deduplicated order alerts; PIX via WhatsApp; zero-quota pós-venda auto-reply bot | `/_sidecar/webhooks/evolution`, `/_sidecar/evolution/notify-order`, `/_sidecar/evolution/send-pix` |
 | **Tax Reform (RFB RTC)** | Optional HTTP bridge to official MIT calculators (`github.com/ReceitaFederal`): NCM catalog audit, 2026/2027 IBS/CBS simulator, XSD & DANFSe PDF | `/_sidecar/rtc/audit-catalog`, `/_sidecar/rtc/simulate`, `/_sidecar/rtc/danfse` |
-| **Observability & UI** | Zero-CDN self-contained Dashboard, JSON & Prometheus metrics, DLQ replay | `/_sidecar/ui`, `/_sidecar/metrics?format=prometheus`, `/_sidecar/webhooks/dlq` |
+| **Observability & UI** | Zero-CDN self-contained Dashboard, `erp-sidecar doctor` CLI diagnostics (`--json`, `--tenant`), JSON & Prometheus metrics, DLQ replay | `/_sidecar/ui`, `/_sidecar/metrics?format=prometheus`, `/_sidecar/webhooks/dlq` |
 
 ---
 
 ## Built-in MCP Server (Claude, Cursor & Antigravity)
 
-ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **26 rate-safe tools** and **3 resources** across ERP BI, customer support, Conta Azul Finance/NFS-e, Tax Reform (RTC), Mercado Pago, Mercado Livre, and WhatsApp (Evolution API).
+ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **27 rate-safe tools** and **3 resources** across ERP BI (including daily cashflow `erp_bi_cashflow`), customer support, Conta Azul Finance/NFS-e, Tax Reform (RTC), Mercado Pago, Mercado Livre, and WhatsApp (Evolution API).
 
 ```json
 {
