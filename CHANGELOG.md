@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-21
+
+### Security
+- **Fail-closed `live` mode:** protected `/_sidecar/*` control-plane routes and ERP proxy routes (`/v3/*`, `/v1/*`, `/Api/v3/*`, `/public-api/v3/*`) now reject unauthenticated requests with HTTP `403` when `GATEWAY_MODE=live` and neither `SIDECAR_ADMIN_KEY` nor `SIDECAR_TENANT_KEYS` is configured (explicit opt-out via `SIDECAR_ALLOW_UNAUTHENTICATED_LIVE=true`).
+- **Tenant-scoped authorization & allowlist:** added `SIDECAR_ALLOWED_TENANTS` allowlist and `SIDECAR_TENANT_KEYS` JSON map binding per-tenant API keys strictly to their assigned tenant while blocking cross-tenant requests and global admin routes (`403`).
+- **Header-only webhook token auth:** removed `?token=` URL query-string acceptance on `/_sidecar/webhooks/olist`, `/_sidecar/webhooks/mercadolivre`, and `/_sidecar/webhooks/evolution` (now returning HTTP `400` with explicit guidance to use HTTP headers) to prevent webhook secrets from appearing in proxy or access logs.
+- **Supply-chain hardening:** upgraded AES-256-GCM key derivation to cached `scrypt` (`src/storage/crypto.ts`), hardened Supabase hostname TLS detection (`src/storage/postgres-store.ts`), replaced trailing-slash regexes with linear-time `stripTrailingSlashes`, added `fast-check` property-based fuzzing (`tests/fuzz.test.ts`), pinned Docker base image by `sha256` digest, and automated keyless OIDC npm Provenance + Sigstore Cosign signed releases.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

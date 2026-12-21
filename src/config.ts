@@ -95,8 +95,11 @@ const configSchema = z.object({
   evolutionMinDelayMs: numberFromEnv(1200).pipe(z.number().int().min(0).max(30000)),
   evolutionDefaultCountryCode: z.string().min(1).max(4).default("55"),
 
-  adminKey: z.string().optional(),
-  encryptionKey: z.string().optional(),
+  adminKey: z.string().min(1).optional(),
+  tenantApiKeys: z.record(z.string().min(1), z.string().min(1)).default({}),
+  allowedTenants: z.array(z.string().min(1)).default([]),
+  allowUnauthenticatedLive: z.boolean().default(false),
+  encryptionKey: z.string().min(1).optional(),
 
   rateLimitRps: numberFromEnv(2.5).pipe(z.number().positive().max(100)),
   rateLimitDaily: numberFromEnv(120000).pipe(z.number().int().positive()),
@@ -130,6 +133,28 @@ export function loadConfig(
     .split(",")
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
+
+  const allowedTenantsRaw = env.SIDECAR_ALLOWED_TENANTS ?? "";
+  const allowedTenantsList = allowedTenantsRaw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+
+  let parsedTenantApiKeys: Record<string, string> = {};
+  if (env.SIDECAR_TENANT_KEYS) {
+    try {
+      const candidate = JSON.parse(env.SIDECAR_TENANT_KEYS) as unknown;
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        for (const [k, v] of Object.entries(candidate as Record<string, unknown>)) {
+          if (typeof v === "string" && k.trim().length > 0 && v.trim().length > 0) {
+            parsedTenantApiKeys[k.trim()] = v.trim();
+          }
+        }
+      }
+    } catch {
+      throw new Error("SIDECAR_TENANT_KEYS must be a valid JSON object mapping tenantId to API key.");
+    }
+  }
 
   const resolvedProvider = (overrides.erpProvider ??
     env.ERP_PROVIDER ??
@@ -335,6 +360,12 @@ export function loadConfig(
       overrides.adminKey !== undefined
         ? overrides.adminKey
         : env.SIDECAR_ADMIN_KEY || undefined,
+    tenantApiKeys: overrides.tenantApiKeys ?? parsedTenantApiKeys,
+    allowedTenants: overrides.allowedTenants ?? allowedTenantsList,
+    allowUnauthenticatedLive:
+      overrides.allowUnauthenticatedLive ??
+      (env.SIDECAR_ALLOW_UNAUTHENTICATED_LIVE === "true" ||
+        env.SIDECAR_ALLOW_UNAUTHENTICATED_LIVE === "1"),
     encryptionKey:
       overrides.encryptionKey !== undefined
         ? overrides.encryptionKey

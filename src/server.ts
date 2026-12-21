@@ -262,30 +262,126 @@ export function createSidecarApp(
 
   const app = new Hono();
 
-  // Optional Admin Key middleware for /_sidecar/* control plane routes
-  app.use("/_sidecar/*", async (c, next) => {
-    if (
-      !config.adminKey ||
-      PUBLIC_SIDECAR_PATHS.has(c.req.path) ||
-      c.req.path.startsWith("/_sidecar/webhooks/evolution/")
-    ) {
+  const allowedTenantSet =
+    config.allowedTenants.length > 0 ? new Set(config.allowedTenants) : null;
+  const tenantKeyEntries = Object.entries(config.tenantApiKeys);
+  const hasAnyAuthKey = Boolean(config.adminKey) || tenantKeyEntries.length > 0;
+  const ADMIN_ONLY_PATHS = new Set([
+    "/_sidecar/metrics",
+    "/_sidecar/oauth/tokens",
+    "/_sidecar/webhooks/events",
+    "/_sidecar/webhooks/dlq",
+  ]);
+
+  // Fail-closed access control & tenant authorization middleware for control-plane & ERP proxy routes
+  app.use("*", async (c, next) => {
+    const path = c.req.path;
+    const isProtectedControlPlane =
+      path.startsWith("/_sidecar/") &&
+      !PUBLIC_SIDECAR_PATHS.has(path) &&
+      !path.startsWith("/_sidecar/webhooks/evolution/");
+    const isProtectedProxy =
+      path.startsWith("/v3/") ||
+      path.startsWith("/v1/") ||
+      path.startsWith("/Api/v3/") ||
+      path.startsWith("/public-api/v3/");
+
+    if (!isProtectedControlPlane && !isProtectedProxy) {
       await next();
       return;
     }
 
-    const headerKey = c.req.header("x-sidecar-key");
-    const authHeader = c.req.header("authorization") ?? "";
-    const bearerKey = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    const provided = headerKey || bearerKey;
-
-    if (!provided || !timingSafeStringEqual(provided, config.adminKey)) {
+    // 1. Fail-closed in live mode unless SIDECAR_ADMIN_KEY or SIDECAR_TENANT_KEYS is configured
+    if (
+      config.gatewayMode === "live" &&
+      !hasAnyAuthKey &&
+      !config.allowUnauthenticatedLive
+    ) {
       return c.json(
         {
-          error: "unauthorized",
-          message: "Missing or invalid SIDECAR_ADMIN_KEY (use X-Sidecar-Key header).",
+          error: "admin_key_required",
+          message:
+            "Access denied: GATEWAY_MODE=live requires SIDECAR_ADMIN_KEY or SIDECAR_TENANT_KEYS (or explicit SIDECAR_ALLOW_UNAUTHENTICATED_LIVE=true).",
         },
-        401
+        403
       );
+    }
+
+    const tenantId = resolveTenantId(c);
+
+    // 2. Enforce tenant allowlist when SIDECAR_ALLOWED_TENANTS is configured
+    if (allowedTenantSet && !allowedTenantSet.has(tenantId)) {
+      return c.json(
+        {
+          error: "tenant_not_allowed",
+          message: `Tenant "${tenantId}" is not in SIDECAR_ALLOWED_TENANTS.`,
+        },
+        403
+      );
+    }
+
+    // 3. Enforce constant-time API key & per-tenant authorization when keys are configured
+    if (hasAnyAuthKey) {
+      const headerKey = c.req.header("x-sidecar-key");
+      const authHeader = c.req.header("authorization") ?? "";
+      const bearerKey = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const provided = headerKey || bearerKey;
+
+      if (!provided) {
+        return c.json(
+          {
+            error: "unauthorized",
+            message: "Missing SIDECAR_ADMIN_KEY or tenant API key (use X-Sidecar-Key or Authorization Bearer header).",
+          },
+          401
+        );
+      }
+
+      const isAdmin = Boolean(
+        config.adminKey && timingSafeStringEqual(provided, config.adminKey)
+      );
+
+      if (!isAdmin) {
+        let matchedTenant: string | null = null;
+        for (const [configuredTenant, configuredKey] of tenantKeyEntries) {
+          if (timingSafeStringEqual(provided, configuredKey)) {
+            matchedTenant = configuredTenant;
+          }
+        }
+
+        if (!matchedTenant) {
+          return c.json(
+            {
+              error: "unauthorized",
+              message: "Invalid SIDECAR_ADMIN_KEY or tenant API key.",
+            },
+            401
+          );
+        }
+
+        if (
+          ADMIN_ONLY_PATHS.has(path) ||
+          path.startsWith("/_sidecar/webhooks/dlq/")
+        ) {
+          return c.json(
+            {
+              error: "forbidden",
+              message: "This operational endpoint requires SIDECAR_ADMIN_KEY.",
+            },
+            403
+          );
+        }
+
+        if (matchedTenant !== tenantId) {
+          return c.json(
+            {
+              error: "tenant_unauthorized",
+              message: `API key is scoped to tenant "${matchedTenant}" and cannot access tenant "${tenantId}".`,
+            },
+            403
+          );
+        }
+      }
     }
 
     await next();
@@ -295,7 +391,7 @@ export function createSidecarApp(
   app.get("/", (c) =>
     c.json({
       service: "erp-sidecar",
-      version: "0.3.0",
+      version: "0.3.1",
       provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
@@ -342,7 +438,9 @@ export function createSidecarApp(
       provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
-      requiresAdminKey: Boolean(config.adminKey),
+      requiresAdminKey: Boolean(
+        hasAnyAuthKey || (config.gatewayMode === "live" && !config.allowUnauthenticatedLive)
+      ),
     });
     return c.html(html, 200);
   });
@@ -351,7 +449,7 @@ export function createSidecarApp(
   app.get("/_sidecar/mcp", (c) =>
     c.json({
       name: "erp-sidecar",
-      version: "0.3.0",
+      version: "0.3.1",
       transport: ["streamable-http", "stdio"],
       stdioCommand: "erp-sidecar mcp",
       toolsCount: mcp.listTools().length,
@@ -569,12 +667,24 @@ export function createSidecarApp(
   });
 
   app.post("/_sidecar/webhooks/olist", async (c) => {
+    if (c.req.query("token") !== undefined) {
+      return c.json(
+        {
+          error: "query_token_disallowed",
+          message:
+            "Olist webhook tokens must be sent in the X-Olist-Webhook-Token or Authorization Bearer header, never in URL query strings.",
+        },
+        400
+      );
+    }
     const explicitTenantHeader = Boolean(
       c.req.header("x-tenant-id") || c.req.query("tenant")
     );
     const tenantId = resolveTenantId(c);
     const rawBody = await c.req.text();
-    const token = c.req.header("x-olist-webhook-token") ?? c.req.query("token");
+    const authHeader = c.req.header("authorization") ?? "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
+    const token = c.req.header("x-olist-webhook-token") ?? bearer;
     const awaitFanout =
       c.req.query("sync") === "true"
         ? true
@@ -1060,12 +1170,24 @@ export function createSidecarApp(
 
   // --- Mercado Livre Marketplace (OAuth 2.0 + PKCE S256, <500ms Webhooks, Stock Drift & Q&A Hub) ---
   app.post("/_sidecar/webhooks/mercadolivre", async (c) => {
+    if (c.req.query("token") !== undefined) {
+      return c.json(
+        {
+          error: "query_token_disallowed",
+          message:
+            "Mercado Livre webhook tokens must be sent in the X-ML-Webhook-Token or Authorization Bearer header, never in URL query strings.",
+        },
+        400
+      );
+    }
     const explicitTenantHeader = Boolean(
       c.req.header("x-tenant-id") || c.req.query("tenant")
     );
     const tenantId = resolveTenantId(c);
     const rawBody = await c.req.text();
-    const token = c.req.header("x-ml-webhook-token") ?? c.req.query("token");
+    const authHeader = c.req.header("authorization") ?? "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
+    const token = c.req.header("x-ml-webhook-token") ?? bearer;
     const awaitHydration =
       c.req.query("sync") === "true"
         ? true
@@ -1281,12 +1403,21 @@ export function createSidecarApp(
 
   // --- Evolution API v2 (WhatsApp Transactional, LID-Safe Webhooks & Zero-Quota Pós-Venda Auto-Reply) ---
   const handleEvolutionWebhook = async (c: Context) => {
+    if (c.req.query("token") !== undefined) {
+      return c.json(
+        {
+          error: "query_token_disallowed",
+          message:
+            "Evolution webhook tokens must be sent in the X-Evolution-Webhook-Token or Authorization Bearer header, never in URL query strings.",
+        },
+        400
+      );
+    }
     const tenantId = resolveTenantId(c);
     const rawBody = await c.req.text();
     const authHeader = c.req.header("authorization") ?? "";
     const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
-    const token =
-      c.req.header("x-evolution-webhook-token") ?? bearer ?? c.req.query("token");
+    const token = c.req.header("x-evolution-webhook-token") ?? bearer;
 
     try {
       const result = await evolution.ingestWebhook({
