@@ -1221,7 +1221,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
         <div class="brand-meta">
           <div class="brand-title-row">
             <h1>ERP Sidecar</h1>
-            <span class="version-chip">v0.2</span>
+            <span class="version-chip">v0.3</span>
           </div>
           <div class="brand-sub">
             <span>${providerLabel}</span>

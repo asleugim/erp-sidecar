@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- Full **Conta Azul API v2 (`conta-azul-v2`)** provider integration (`src/providers/conta-azul-v2.ts`, `src/modules/conta-azul-sandbox-server.ts`, `src/modules/conta-azul-service.ts`):
+  - AWS Cognito OAuth 2.0 + SPA `#/oauth/authorize?...` hash URL support, structured `OAuthTokenError` (`error_subtype`), and connection revocation (`DELETE /_sidecar/oauth/revoke` → `DELETE /oauth/connections/{id_empresa}`).
+  - Official `X-CA-Signature-256` HMAC-SHA256 verification (`POST /_sidecar/webhooks/conta-azul`) using the literal `whsec_` signing key over raw bytes, 5-minute anti-replay window, 24-hour dual-`v1` secret rotation, verified against Conta Azul's official 425-byte documentation test vector.
+  - Drop-in `/v1/*` proxy with pre-flight `<=15d` NFS-e date-range guard and automatic multi-window NFS-e chunking (`GET /_sidecar/conta-azul/nfse`).
+  - Financial summary endpoint (`GET /_sidecar/conta-azul/financial-summary`) exposing bank accounts with `conciliacoes_pendentes` plus receivables/payables with derived statuses (`ATRASADO`, `RECEBIDO_PARCIAL`), and synchronous entry creation (`POST /_sidecar/conta-azul/financial-entry` → HTTP `201`).
+  - Sync Engine normalization for `{ items }` and `{ itens }` payloads with deterministic UUID → numeric ID hashing, full local `ContaAzulSandboxServer`, and 3 new native MCP tools (`erp_ca_financial_summary`, `erp_ca_nfse_list`, `erp_ca_revoke_connection` → **26 total MCP tools**).
+  - Explicit legal & trademark disclosure for **Conta Azul Software Ltda. (CNPJ `05.206.246/0001-38`)** and **Contaazul Instituição de Pagamento Ltda. (CNPJ `47.381.104/0001-57`)** across `NOTICE.md`, `README.md`, `README.en.md`, CLI banner, and `/_sidecar/ui`.
+- Redesigned `/_sidecar/ui` Developer Console with sidebar/topbar navigation, dark & light theme toggle, `Ctrl+K` / `Cmd+K` Command Palette + keyboard shortcuts (`1–9`, `R`, `T`), accessible `:focus-visible` outlines, pure-SVG daily revenue chart, searchable synced orders, **Live Proxy Inspector** (`HTTP status`, `CACHE HIT`/`MISS`, queue & latency ms), dedicated **Conta Azul v2** Finance & NFS-e panel, structured Pós-Venda cards, and a searchable 26-tool MCP explorer.
+- Automated Vitest regression check that compiles the embedded `/_sidecar/ui` `<script>` via `new Function(...)` to catch template-literal JS syntax regressions in CI.
+- Refreshed desktop demo GIF (`docs/assets/erp-sidecar-demo.gif`) and 6 high-resolution console screenshots in `README.md` and `README.en.md`.
+- TensorBlock MCP Index discovery badge (PR #24, thanks `@wilsonccccc`).
+
+### Fixed
+- Constructed the official Conta Azul public documentation HMAC test vector dynamically in `tests/sidecar.test.ts` so the shared `whsec_` prefix does not trigger false-positive Stripe secret-scanning alerts on forks or PRs.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

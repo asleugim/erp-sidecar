@@ -83,7 +83,7 @@ function printBanner(config: SidecarConfig): void {
 
   console.log("");
   console.log("=======================================================================");
-  console.log("  ERP SIDECAR v0.2.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC");
+  console.log("  ERP SIDECAR v0.3.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC");
   console.log("-----------------------------------------------------------------------");
   console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
   console.log("  Bling (bling.com.br): marca da LWSA S/A (CNPJ 02.351.877/0011-24).");
