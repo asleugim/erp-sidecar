@@ -8,6 +8,8 @@
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
 [![MCP Server](https://img.shields.io/badge/MCP-23%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor--antigravity)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
+
 > 🇺🇸 **English** | [🇧🇷 Leia em Português (README.md)](./README.md)
 
 **Open-source (MIT) multi-ERP smart proxy sidecar, single-flight OAuth 2.0 (+ PKCE) token manager, per-tenant rate limiter, fast-ACK webhook hub with Dead-Letter Queue, incremental SQLite/PostgreSQL+Supabase BI mirror, lightweight Web Dashboard, native MCP server (23 tools), Mercado Pago reconciliation, Mercado Livre oversell guard, Evolution API v2 WhatsApp bridge, and Brazilian Tax Reform (Receita Federal RTC) simulator.**
