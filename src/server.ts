@@ -416,6 +416,7 @@ export function createSidecarApp(
         contaAzulFinancialEntry: "/_sidecar/conta-azul/financial-entry",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
+        biCashflow: "/_sidecar/bi/cashflow",
         assist: "/_sidecar/assist/order-status",
         rtcStatus: "/_sidecar/rtc/status",
         rtcAuditCatalog: "/_sidecar/rtc/audit-catalog",
@@ -839,7 +840,15 @@ export function createSidecarApp(
     const resourceParam = body.resource ?? c.req.query("resource") ?? "all";
     const modeParam = body.mode ?? c.req.query("mode") ?? "full";
     const sinceParam = body.since ?? c.req.query("since");
-    const allowed: SyncResource[] = ["all", "products", "contacts", "orders", "invoices"];
+    const allowed: SyncResource[] = [
+      "all",
+      "products",
+      "contacts",
+      "orders",
+      "invoices",
+      "accounts_payable",
+      "accounts_receivable",
+    ];
     if (!allowed.includes(resourceParam as SyncResource)) {
       return c.json(
         { error: `Invalid resource. Allowed: ${allowed.join(", ")}` },
@@ -884,6 +893,33 @@ export function createSidecarApp(
     const tenantId = resolveTenantId(c);
     const limit = Number(c.req.query("limit") ?? 30);
     return c.json({ rows: await store.getSalesDaily(tenantId, Math.min(limit, 365)) });
+  });
+
+  app.get("/_sidecar/bi/cashflow", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const rawLimit = Number(c.req.query("limit") ?? 30);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 365)
+      : 30;
+    const from = c.req.query("from")?.trim() || undefined;
+    const to = c.req.query("to")?.trim() || undefined;
+    const rows = await store.getCashflowDaily(tenantId, { from, to, limit });
+    const totals = rows.reduce(
+      (acc, row) => ({
+        inflows: Number((acc.inflows + row.inflows).toFixed(2)),
+        outflows: Number((acc.outflows + row.outflows).toFixed(2)),
+        net_balance: Number((acc.net_balance + row.net_balance).toFixed(2)),
+        receivables_count: acc.receivables_count + row.receivables_count,
+        payables_count: acc.payables_count + row.payables_count,
+      }),
+      { inflows: 0, outflows: 0, net_balance: 0, receivables_count: 0, payables_count: 0 }
+    );
+    return c.json({
+      tenantId,
+      filters: { from: from ?? null, to: to ?? null, limit },
+      totals,
+      rows,
+    });
   });
 
   app.get("/_sidecar/bi/low-stock", async (c) => {

@@ -32,6 +32,8 @@ export const blingV3Preset: ErpProviderPreset = {
     invoices: "/nfe",
     companyInfo: "/empresas/me/dados-basicos",
     deposits: "/depositos",
+    accountsPayable: "/contas/pagar",
+    accountsReceivable: "/contas/receber",
   },
   rateLimits: {
     officialRps: 3,

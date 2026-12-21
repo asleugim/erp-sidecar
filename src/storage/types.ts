@@ -98,6 +98,49 @@ export interface SyncedInvoice {
   syncedAt: number;
 }
 
+export interface SyncedAccountPayableRecord {
+  tenantId: string;
+  id: number;
+  contatoId: number | null;
+  contatoNome: string;
+  situacao: string;
+  vencimento: string;
+  dataEmissao: string;
+  valor: number;
+  saldo: number;
+  historico: string;
+  formaPagamentoId: number | null;
+  categoriaId: number | null;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface SyncedAccountReceivableRecord {
+  tenantId: string;
+  id: number;
+  contatoId: number | null;
+  contatoNome: string;
+  situacao: string;
+  vencimento: string;
+  dataEmissao: string;
+  valor: number;
+  saldo: number;
+  historico: string;
+  formaPagamentoId: number | null;
+  categoriaId: number | null;
+  rawJson: string;
+  syncedAt: number;
+}
+
+export interface CashflowDailyRow {
+  day: string;
+  inflows: number;
+  outflows: number;
+  net_balance: number;
+  receivables_count: number;
+  payables_count: number;
+}
+
 export interface SyncedPayment {
   tenantId: string;
   id: string;
@@ -175,6 +218,8 @@ export interface SyncEntityCounts {
   contacts: number;
   orders: number;
   invoices: number;
+  accountsPayable: number;
+  accountsReceivable: number;
 }
 
 export interface BiSummaryResult {
@@ -236,6 +281,16 @@ export interface StorageAdapter {
   deleteOrder(tenantId: string, orderId: number): MaybePromise<void>;
   upsertInvoice(i: SyncedInvoice): MaybePromise<void>;
   deleteInvoice(tenantId: string, invoiceId: number): MaybePromise<void>;
+  upsertAccountPayable(record: SyncedAccountPayableRecord): MaybePromise<void>;
+  upsertAccountReceivable(record: SyncedAccountReceivableRecord): MaybePromise<void>;
+  listAccountsPayable(
+    tenantId: string,
+    filters?: { situacao?: string; from?: string; to?: string; limit?: number }
+  ): MaybePromise<SyncedAccountPayableRecord[]>;
+  listAccountsReceivable(
+    tenantId: string,
+    filters?: { situacao?: string; from?: string; to?: string; limit?: number }
+  ): MaybePromise<SyncedAccountReceivableRecord[]>;
   startSyncRun(tenantId: string, resource: string): MaybePromise<number>;
   finishSyncRun(
     id: number,
@@ -250,6 +305,10 @@ export interface StorageAdapter {
   getSyncCounts(tenantId: string): MaybePromise<SyncEntityCounts>;
   getBiSummary(tenantId: string): MaybePromise<BiSummaryResult>;
   getSalesDaily(tenantId: string, limit?: number): MaybePromise<Array<Record<string, unknown>>>;
+  getCashflowDaily(
+    tenantId: string,
+    filters?: { from?: string; to?: string; limit?: number }
+  ): MaybePromise<CashflowDailyRow[]>;
   getLowStockProducts(
     tenantId: string,
     threshold?: number,

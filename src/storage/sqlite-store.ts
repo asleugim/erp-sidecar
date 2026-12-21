@@ -4,9 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
   BiSummaryResult,
+  CashflowDailyRow,
   StorageAdapter,
   StoredOAuthToken,
   SyncEntityCounts,
+  SyncedAccountPayableRecord,
+  SyncedAccountReceivableRecord,
   SyncedContact,
   SyncedInvoice,
   SyncedMlItem,
@@ -23,9 +26,12 @@ import type {
 
 export type {
   BiSummaryResult,
+  CashflowDailyRow,
   StorageAdapter,
   StoredOAuthToken,
   SyncEntityCounts,
+  SyncedAccountPayableRecord,
+  SyncedAccountReceivableRecord,
   SyncedContact,
   SyncedInvoice,
   SyncedMlItem,
@@ -186,6 +192,48 @@ export class SqliteStore implements StorageAdapter {
       );
 
       CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices(tenant_id, pedido_id);
+
+      CREATE TABLE IF NOT EXISTS sync_accounts_payable (
+        tenant_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        contato_id INTEGER,
+        contato_nome TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT '',
+        vencimento TEXT NOT NULL DEFAULT '',
+        data_emissao TEXT NOT NULL DEFAULT '',
+        valor REAL NOT NULL DEFAULT 0,
+        saldo REAL NOT NULL DEFAULT 0,
+        historico TEXT NOT NULL DEFAULT '',
+        forma_pagamento_id INTEGER,
+        categoria_id INTEGER,
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_accounts_payable_vencimento ON sync_accounts_payable(tenant_id, vencimento);
+      CREATE INDEX IF NOT EXISTS idx_sync_accounts_payable_situacao ON sync_accounts_payable(tenant_id, situacao);
+
+      CREATE TABLE IF NOT EXISTS sync_accounts_receivable (
+        tenant_id TEXT NOT NULL,
+        id INTEGER NOT NULL,
+        contato_id INTEGER,
+        contato_nome TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT '',
+        vencimento TEXT NOT NULL DEFAULT '',
+        data_emissao TEXT NOT NULL DEFAULT '',
+        valor REAL NOT NULL DEFAULT 0,
+        saldo REAL NOT NULL DEFAULT 0,
+        historico TEXT NOT NULL DEFAULT '',
+        forma_pagamento_id INTEGER,
+        categoria_id INTEGER,
+        raw_json TEXT NOT NULL,
+        synced_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sync_accounts_receivable_vencimento ON sync_accounts_receivable(tenant_id, vencimento);
+      CREATE INDEX IF NOT EXISTS idx_sync_accounts_receivable_situacao ON sync_accounts_receivable(tenant_id, situacao);
 
       CREATE TABLE IF NOT EXISTS sync_payments (
         tenant_id TEXT NOT NULL,
@@ -373,6 +421,39 @@ export class SqliteStore implements StorageAdapter {
       FROM sync_ml_items m
       LEFT JOIN sync_products p
         ON p.tenant_id = m.tenant_id AND LOWER(p.codigo) = LOWER(m.sku) AND m.sku != '';
+
+      CREATE VIEW IF NOT EXISTS vw_cashflow_daily AS
+      SELECT
+        tenant_id,
+        day,
+        ROUND(SUM(inflow), 2) AS inflows,
+        ROUND(SUM(outflow), 2) AS outflows,
+        ROUND(SUM(inflow) - SUM(outflow), 2) AS net_balance,
+        SUM(receivable_cnt) AS receivables_count,
+        SUM(payable_cnt) AS payables_count
+      FROM (
+        SELECT
+          tenant_id,
+          substr(vencimento, 1, 10) AS day,
+          valor AS inflow,
+          0.0 AS outflow,
+          1 AS receivable_cnt,
+          0 AS payable_cnt
+        FROM sync_accounts_receivable
+        WHERE vencimento != ''
+        UNION ALL
+        SELECT
+          tenant_id,
+          substr(vencimento, 1, 10) AS day,
+          0.0 AS inflow,
+          valor AS outflow,
+          0 AS receivable_cnt,
+          1 AS payable_cnt
+        FROM sync_accounts_payable
+        WHERE vencimento != ''
+      ) cf
+      GROUP BY tenant_id, day
+      ORDER BY day DESC;
     `);
   }
 
@@ -781,6 +862,127 @@ export class SqliteStore implements StorageAdapter {
       .run(tenantId, invoiceId);
   }
 
+  upsertAccountPayable(record: SyncedAccountPayableRecord): void {
+    this.upsertAccountRecord("sync_accounts_payable", record);
+  }
+
+  upsertAccountReceivable(record: SyncedAccountReceivableRecord): void {
+    this.upsertAccountRecord("sync_accounts_receivable", record);
+  }
+
+  listAccountsPayable(
+    tenantId: string,
+    filters: { situacao?: string; from?: string; to?: string; limit?: number } = {}
+  ): SyncedAccountPayableRecord[] {
+    return this.listAccountRecords("sync_accounts_payable", tenantId, filters);
+  }
+
+  listAccountsReceivable(
+    tenantId: string,
+    filters: { situacao?: string; from?: string; to?: string; limit?: number } = {}
+  ): SyncedAccountReceivableRecord[] {
+    return this.listAccountRecords("sync_accounts_receivable", tenantId, filters);
+  }
+
+  private upsertAccountRecord(
+    table: "sync_accounts_payable" | "sync_accounts_receivable",
+    record: SyncedAccountPayableRecord
+  ): void {
+    this.db
+      .prepare(`
+        INSERT INTO ${table} (
+          tenant_id, id, contato_id, contato_nome, situacao, vencimento, data_emissao,
+          valor, saldo, historico, forma_pagamento_id, categoria_id, raw_json, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, id) DO UPDATE SET
+          contato_id = excluded.contato_id,
+          contato_nome = excluded.contato_nome,
+          situacao = excluded.situacao,
+          vencimento = excluded.vencimento,
+          data_emissao = excluded.data_emissao,
+          valor = excluded.valor,
+          saldo = excluded.saldo,
+          historico = excluded.historico,
+          forma_pagamento_id = excluded.forma_pagamento_id,
+          categoria_id = excluded.categoria_id,
+          raw_json = excluded.raw_json,
+          synced_at = excluded.synced_at
+      `)
+      .run(
+        record.tenantId,
+        record.id,
+        record.contatoId,
+        record.contatoNome,
+        record.situacao,
+        record.vencimento,
+        record.dataEmissao,
+        record.valor,
+        record.saldo,
+        record.historico,
+        record.formaPagamentoId,
+        record.categoriaId,
+        record.rawJson,
+        record.syncedAt
+      );
+  }
+
+  private listAccountRecords(
+    table: "sync_accounts_payable" | "sync_accounts_receivable",
+    tenantId: string,
+    filters: { situacao?: string; from?: string; to?: string; limit?: number }
+  ): SyncedAccountPayableRecord[] {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.situacao) {
+      clauses.push("LOWER(situacao) = LOWER(?)");
+      params.push(filters.situacao.trim());
+    }
+    if (filters.from) {
+      clauses.push("substr(vencimento, 1, 10) >= ?");
+      params.push(filters.from.trim().slice(0, 10));
+    }
+    if (filters.to) {
+      clauses.push("substr(vencimento, 1, 10) <= ?");
+      params.push(filters.to.trim().slice(0, 10));
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM ${table}
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY vencimento DESC, id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: Number(r.id),
+      contatoId: r.contato_id === null || r.contato_id === undefined ? null : Number(r.contato_id),
+      contatoNome: String(r.contato_nome),
+      situacao: String(r.situacao),
+      vencimento: String(r.vencimento),
+      dataEmissao: String(r.data_emissao),
+      valor: Number(r.valor),
+      saldo: Number(r.saldo),
+      historico: String(r.historico),
+      formaPagamentoId:
+        r.forma_pagamento_id === null || r.forma_pagamento_id === undefined
+          ? null
+          : Number(r.forma_pagamento_id),
+      categoriaId:
+        r.categoria_id === null || r.categoria_id === undefined
+          ? null
+          : Number(r.categoria_id),
+      rawJson: String(r.raw_json),
+      syncedAt: Number(r.synced_at),
+    }));
+  }
+
   startSyncRun(tenantId: string, resource: string): number {
     const res = this.db
       .prepare(`
@@ -849,6 +1051,8 @@ export class SqliteStore implements StorageAdapter {
       contacts: count("sync_contacts"),
       orders: count("sync_orders"),
       invoices: count("sync_invoices"),
+      accountsPayable: count("sync_accounts_payable"),
+      accountsReceivable: count("sync_accounts_receivable"),
     };
   }
 
@@ -877,6 +1081,45 @@ export class SqliteStore implements StorageAdapter {
     return this.db
       .prepare(`SELECT day, orders_count, gross_revenue, avg_ticket FROM vw_sales_daily WHERE tenant_id = ? LIMIT ?`)
       .all(tenantId, limit) as Array<Record<string, unknown>>;
+  }
+
+  getCashflowDaily(
+    tenantId: string,
+    filters: { from?: string; to?: string; limit?: number } = {}
+  ): CashflowDailyRow[] {
+    const clauses = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.from) {
+      clauses.push("day >= ?");
+      params.push(filters.from.trim().slice(0, 10));
+    }
+    if (filters.to) {
+      clauses.push("day <= ?");
+      params.push(filters.to.trim().slice(0, 10));
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 30, 1), 365);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT day, inflows, outflows, net_balance, receivables_count, payables_count
+        FROM vw_cashflow_daily
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY day DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      day: String(r.day),
+      inflows: Number(r.inflows ?? 0),
+      outflows: Number(r.outflows ?? 0),
+      net_balance: Number(r.net_balance ?? 0),
+      receivables_count: Number(r.receivables_count ?? 0),
+      payables_count: Number(r.payables_count ?? 0),
+    }));
   }
 
   getLowStockProducts(tenantId: string, threshold = 10, limit = 50): Array<Record<string, unknown>> {

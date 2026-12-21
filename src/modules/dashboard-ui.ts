@@ -1306,7 +1306,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <button class="tab-btn" data-tab="mcp" data-title="MCP Nativo &amp; Métricas Prometheus">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5L2 8l3 3M11 5l3 3-3 3M9 3.5l-2 9"/></svg>
             <span>MCP &amp; Integrações</span>
-            <span class="nav-count" id="navMcpCount">26</span>
+            <span class="nav-count" id="navMcpCount">27</span>
           </button>
         </div>
       </nav>

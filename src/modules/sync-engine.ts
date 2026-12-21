@@ -10,7 +10,14 @@ import {
 } from "../providers/index.js";
 import type { StorageAdapter } from "../storage/types.js";
 
-export type SyncResource = "products" | "contacts" | "orders" | "invoices" | "all";
+export type SyncResource =
+  | "products"
+  | "contacts"
+  | "orders"
+  | "invoices"
+  | "accounts_payable"
+  | "accounts_receivable"
+  | "all";
 export type SyncMode = "full" | "incremental";
 
 export interface SyncOptions {
@@ -31,6 +38,8 @@ export interface SyncExecutionReport {
     contacts: number;
     orders: number;
     invoices: number;
+    accountsPayable: number;
+    accountsReceivable: number;
   };
   errors: string[];
 }
@@ -243,7 +252,14 @@ export class BlingSyncEngine {
 
     const runId = await this.store.startSyncRun(tenantId, resource);
     const startedAt = Date.now();
-    const synced = { products: 0, contacts: 0, orders: 0, invoices: 0 };
+    const synced = {
+      products: 0,
+      contacts: 0,
+      orders: 0,
+      invoices: 0,
+      accountsPayable: 0,
+      accountsReceivable: 0,
+    };
     const errors: string[] = [];
 
     try {
@@ -298,8 +314,53 @@ export class BlingSyncEngine {
         }
       }
 
+      if (resource === "all" || resource === "accounts_payable") {
+        if (this.preset.endpoints.accountsPayable) {
+          try {
+            synced.accountsPayable = await this.syncAccountsPayable(
+              tenantId,
+              maxPagesPerResource,
+              sinceEpochMs
+            );
+          } catch (err) {
+            errors.push(
+              `accounts_payable: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        } else if (resource === "accounts_payable") {
+          errors.push(
+            `accounts_payable: Provider "${this.preset.id}" does not define an accounts_payable sync endpoint.`
+          );
+        }
+      }
+
+      if (resource === "all" || resource === "accounts_receivable") {
+        if (this.preset.endpoints.accountsReceivable) {
+          try {
+            synced.accountsReceivable = await this.syncAccountsReceivable(
+              tenantId,
+              maxPagesPerResource,
+              sinceEpochMs
+            );
+          } catch (err) {
+            errors.push(
+              `accounts_receivable: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        } else if (resource === "accounts_receivable") {
+          errors.push(
+            `accounts_receivable: Provider "${this.preset.id}" does not define an accounts_receivable sync endpoint.`
+          );
+        }
+      }
+
       const totalItems =
-        synced.products + synced.contacts + synced.orders + synced.invoices;
+        synced.products +
+        synced.contacts +
+        synced.orders +
+        synced.invoices +
+        synced.accountsPayable +
+        synced.accountsReceivable;
 
       await this.store.finishSyncRun(
         runId,
@@ -812,4 +873,135 @@ export class BlingSyncEngine {
       syncedAt: Date.now(),
     });
   }
+
+  private async syncAccountsPayable(
+    tenantId: string,
+    maxPages: number,
+    sinceEpochMs: number | null
+  ): Promise<number> {
+    const endpoint = this.preset.endpoints.accountsPayable;
+    if (!endpoint) return 0;
+    const items = await this.fetchByDateChunks(
+      tenantId,
+      endpoint,
+      maxPages,
+      sinceEpochMs,
+      "dataInicial",
+      "dataFinal",
+      true
+    );
+    for (const item of items) {
+      await this.upsertAccountPayableFromApi(tenantId, item);
+    }
+    this.metrics.inc("syncItemsUpserted", items.length);
+    return items.length;
+  }
+
+  private async syncAccountsReceivable(
+    tenantId: string,
+    maxPages: number,
+    sinceEpochMs: number | null
+  ): Promise<number> {
+    const endpoint = this.preset.endpoints.accountsReceivable;
+    if (!endpoint) return 0;
+    const items = await this.fetchByDateChunks(
+      tenantId,
+      endpoint,
+      maxPages,
+      sinceEpochMs,
+      "dataInicial",
+      "dataFinal",
+      true
+    );
+    for (const item of items) {
+      await this.upsertAccountReceivableFromApi(tenantId, item);
+    }
+    this.metrics.inc("syncItemsUpserted", items.length);
+    return items.length;
+  }
+
+  private async upsertAccountPayableFromApi(
+    tenantId: string,
+    raw: Record<string, unknown>
+  ): Promise<void> {
+    const record = toSyncedAccountRecord(tenantId, raw);
+    if (!record) return;
+    await this.store.upsertAccountPayable(record);
+  }
+
+  private async upsertAccountReceivableFromApi(
+    tenantId: string,
+    raw: Record<string, unknown>
+  ): Promise<void> {
+    const record = toSyncedAccountRecord(tenantId, raw);
+    if (!record) return;
+    await this.store.upsertAccountReceivable(record);
+  }
 }
+
+function normalizeAccountStatus(raw: unknown): string {
+  if (typeof raw === "object" && raw !== null) {
+    const obj = raw as Record<string, unknown>;
+    return String(obj.descricao ?? obj.valor ?? obj.nome ?? obj.id ?? "");
+  }
+  if (typeof raw === "number") {
+    const map: Record<number, string> = {
+      1: "Em aberto",
+      2: "Pago",
+      3: "Parcialmente pago",
+      4: "Devolvido",
+      5: "Cancelado",
+    };
+    return map[raw] ?? String(raw);
+  }
+  return String(raw ?? "");
+}
+
+function toSyncedAccountRecord(tenantId: string, raw: Record<string, unknown>) {
+  const id = resolveNumericEntityId(raw);
+  if (!id) return null;
+
+  const contato = (raw.contato ?? raw.fornecedor ?? raw.cliente) as
+    | Record<string, unknown>
+    | undefined;
+  const formaPagamento = raw.formaPagamento as Record<string, unknown> | undefined;
+  const categoria = raw.categoria as Record<string, unknown> | undefined;
+
+  const contatoId = contato ? resolveNumericEntityId(contato) : 0;
+  const formaPagamentoId = formaPagamento
+    ? resolveNumericEntityId(formaPagamento)
+    : Number(raw.formaPagamentoId ?? raw.forma_pagamento_id ?? 0);
+  const categoriaId = categoria
+    ? resolveNumericEntityId(categoria)
+    : Number(raw.categoriaId ?? raw.categoria_id ?? 0);
+
+  const valor = Number(raw.valor ?? raw.valorOriginal ?? 0);
+  const saldo =
+    raw.saldo !== undefined && raw.saldo !== null ? Number(raw.saldo) : valor;
+
+  return {
+    tenantId,
+    id,
+    contatoId: contatoId > 0 ? contatoId : null,
+    contatoNome: String(contato?.nome ?? raw.contatoNome ?? raw.contato_nome ?? ""),
+    situacao: normalizeAccountStatus(raw.situacao ?? raw.status ?? ""),
+    vencimento: String(
+      raw.vencimento ?? raw.dataVencimento ?? raw.data_vencimento ?? ""
+    ),
+    dataEmissao: String(
+      raw.dataEmissao ?? raw.data_emissao ?? raw.dataCompetencia ?? ""
+    ),
+    valor: Number.isNaN(valor) ? 0 : valor,
+    saldo: Number.isNaN(saldo) ? 0 : saldo,
+    historico: String(raw.historico ?? raw.descricao ?? raw.observacoes ?? ""),
+    formaPagamentoId:
+      Number.isSafeInteger(formaPagamentoId) && formaPagamentoId > 0
+        ? formaPagamentoId
+        : null,
+    categoriaId:
+      Number.isSafeInteger(categoriaId) && categoriaId > 0 ? categoriaId : null,
+    rawJson: JSON.stringify(raw),
+    syncedAt: Date.now(),
+  };
+}
+

@@ -404,7 +404,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(26);
+    expect(infoJson.toolsCount).toBe(27);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -2392,3 +2392,440 @@ describe("Access Control Hardening (Fail-Closed Live Mode, Tenant ACLs & Header-
     }
   });
 });
+
+describe("Accounts Payable, Accounts Receivable & Daily Cashflow BI (#8)", () => {
+  it("mirrors /contas/pagar and /contas/receber from BlingSandboxServer and serves GET /_sidecar/bi/cashflow & MCP erp_bi_cashflow", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+
+    // 1. Direct proxy access to sandbox /contas/pagar, /contas/receber, and /:id
+    const payableListRes = await rt.app.request("/v3/contas/pagar?pagina=1&limite=1");
+    expect(payableListRes.status).toBe(200);
+    const payableListJson = (await payableListRes.json()) as { data: Array<{ id: number }> };
+    expect(payableListJson.data.length).toBe(1);
+
+    const payableDetailRes = await rt.app.request("/v3/contas/pagar/7001");
+    expect(payableDetailRes.status).toBe(200);
+    const receivableDetailRes = await rt.app.request("/v3/contas/receber/6001");
+    expect(receivableDetailRes.status).toBe(200);
+    const missingRes = await rt.app.request("/v3/contas/pagar/999999");
+    expect(missingRes.status).toBe(404);
+
+    // 2. Targeted & full sync via POST /_sidecar/sync/run
+    const payableSyncRes = await rt.app.request("/_sidecar/sync/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ resource: "accounts_payable", mode: "full" }),
+    });
+    expect(payableSyncRes.status).toBe(200);
+    const payableSyncJson = (await payableSyncRes.json()) as {
+      synced: { accountsPayable: number; accountsReceivable: number };
+      errors: string[];
+    };
+    expect(payableSyncJson.errors).toEqual([]);
+    expect(payableSyncJson.synced.accountsPayable).toBe(2);
+    expect(payableSyncJson.synced.accountsReceivable).toBe(0);
+
+    const fullSyncRes = await rt.app.request("/_sidecar/sync/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ resource: "all", mode: "full" }),
+    });
+    expect(fullSyncRes.status).toBe(200);
+    const fullSyncJson = (await fullSyncRes.json()) as {
+      synced: {
+        products: number;
+        contacts: number;
+        orders: number;
+        invoices: number;
+        accountsPayable: number;
+        accountsReceivable: number;
+      };
+      errors: string[];
+    };
+    expect(fullSyncJson.errors).toEqual([]);
+    expect(fullSyncJson.synced.accountsPayable).toBe(2);
+    expect(fullSyncJson.synced.accountsReceivable).toBe(2);
+
+    const counts = await rt.store.getSyncCounts("default");
+    expect(counts.accountsPayable).toBe(2);
+    expect(counts.accountsReceivable).toBe(2);
+
+    const payables = await rt.store.listAccountsPayable("default");
+    const receivables = await rt.store.listAccountsReceivable("default");
+    expect(payables.length).toBe(2);
+    expect(receivables.length).toBe(2);
+    expect(payables.some((p) => p.id === 7001 && p.situacao === "Pago" && p.valor === 420)).toBe(true);
+    expect(receivables.some((r) => r.id === 6002 && r.situacao === "Em aberto" && r.valor === 249.5)).toBe(true);
+
+    // 3. GET /_sidecar/bi/cashflow returns all 3 seeded days (outflow-only, both, inflow-only) ordered day DESC
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+
+    const cfRes = await rt.app.request("/_sidecar/bi/cashflow");
+    expect(cfRes.status).toBe(200);
+    const cfJson = (await cfRes.json()) as {
+      tenantId: string;
+      totals: {
+        inflows: number;
+        outflows: number;
+        net_balance: number;
+        receivables_count: number;
+        payables_count: number;
+      };
+      rows: Array<{
+        day: string;
+        inflows: number;
+        outflows: number;
+        net_balance: number;
+        receivables_count: number;
+        payables_count: number;
+      }>;
+    };
+
+    expect(cfJson.tenantId).toBe("default");
+    expect(cfJson.rows).toEqual([
+      {
+        day: tomorrow,
+        inflows: 0,
+        outflows: 185.75,
+        net_balance: -185.75,
+        receivables_count: 0,
+        payables_count: 1,
+      },
+      {
+        day: today,
+        inflows: 839.4,
+        outflows: 420,
+        net_balance: 419.4,
+        receivables_count: 1,
+        payables_count: 1,
+      },
+      {
+        day: yesterday,
+        inflows: 249.5,
+        outflows: 0,
+        net_balance: 249.5,
+        receivables_count: 1,
+        payables_count: 0,
+      },
+    ]);
+    expect(cfJson.totals).toEqual({
+      inflows: 1088.9,
+      outflows: 605.75,
+      net_balance: 483.15,
+      receivables_count: 2,
+      payables_count: 2,
+    });
+
+    // Date range & limit filters on GET /_sidecar/bi/cashflow
+    const filteredRes = await rt.app.request(
+      `/_sidecar/bi/cashflow?from=${today}&to=${today}&limit=10`
+    );
+    expect(filteredRes.status).toBe(200);
+    const filteredJson = (await filteredRes.json()) as { rows: Array<{ day: string; net_balance: number }> };
+    expect(filteredJson.rows.length).toBe(1);
+    expect(filteredJson.rows[0]?.day).toBe(today);
+    expect(filteredJson.rows[0]?.net_balance).toBe(419.4);
+
+    // 4. MCP tool `erp_bi_cashflow` listed and callable via JSON-RPC 2.0
+    const listRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/list" }),
+    });
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(listJson.result.tools.some((t) => t.name === "erp_bi_cashflow")).toBe(true);
+
+    const mcpCall = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "erp_bi_cashflow",
+          arguments: { tenant: "default", from: yesterday, to: today, limit: 10 },
+        },
+      }),
+    });
+    expect(mcpCall.status).toBe(200);
+    const mcpJson = (await mcpCall.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const parsedMcp = JSON.parse(mcpJson.result.content[0]?.text ?? "{}") as {
+      tenantId: string;
+      totals: { inflows: number; outflows: number; net_balance: number };
+      rows: Array<{ day: string }>;
+    };
+    expect(parsedMcp.tenantId).toBe("default");
+    expect(parsedMcp.rows.map((r) => r.day)).toEqual([today, yesterday]);
+    expect(parsedMcp.totals.inflows).toBe(1088.9);
+    expect(parsedMcp.totals.outflows).toBe(420);
+    expect(parsedMcp.totals.net_balance).toBe(668.9);
+  });
+
+  it("isolates vw_cashflow_daily per tenant, excludes empty vencimento, and enforces auth on /_sidecar/bi/cashflow", async () => {
+    const rt = createTestRuntime({
+      adminKey: "cashflow-admin-secret",
+      allowedTenants: ["loja-a", "loja-b"],
+      tenantApiKeys: { "loja-a": "key-a", "loja-b": "key-b" },
+    });
+    await rt.init();
+
+    const now = Date.now();
+    // Tenant A: two receivables + one payable on 2026-12-15, plus one record with blank vencimento (must be excluded)
+    await rt.store.upsertAccountReceivable({
+      tenantId: "loja-a",
+      id: 1,
+      contatoId: 10,
+      contatoNome: "Cliente A1",
+      situacao: "Pago",
+      vencimento: "2026-12-15",
+      dataEmissao: "2026-12-10",
+      valor: 100.1,
+      saldo: 0,
+      historico: "Venda 1",
+      formaPagamentoId: 1,
+      categoriaId: 1,
+      rawJson: "{}",
+      syncedAt: now,
+    });
+    await rt.store.upsertAccountReceivable({
+      tenantId: "loja-a",
+      id: 2,
+      contatoId: 11,
+      contatoNome: "Cliente A2",
+      situacao: "Em aberto",
+      vencimento: "2026-12-15T14:30:00",
+      dataEmissao: "2026-12-11",
+      valor: 200.2,
+      saldo: 200.2,
+      historico: "Venda 2",
+      formaPagamentoId: 1,
+      categoriaId: 1,
+      rawJson: "{}",
+      syncedAt: now,
+    });
+    await rt.store.upsertAccountPayable({
+      tenantId: "loja-a",
+      id: 3,
+      contatoId: 20,
+      contatoNome: "Fornecedor A",
+      situacao: "Em aberto",
+      vencimento: "2026-12-15",
+      dataEmissao: "2026-12-12",
+      valor: 50.05,
+      saldo: 50.05,
+      historico: "Despesa 1",
+      formaPagamentoId: 2,
+      categoriaId: 2,
+      rawJson: "{}",
+      syncedAt: now,
+    });
+    await rt.store.upsertAccountPayable({
+      tenantId: "loja-a",
+      id: 4,
+      contatoId: null,
+      contatoNome: "Sem data",
+      situacao: "Em aberto",
+      vencimento: "",
+      dataEmissao: "",
+      valor: 999.99,
+      saldo: 999.99,
+      historico: "Ignorado por vencimento vazio",
+      formaPagamentoId: null,
+      categoriaId: null,
+      rawJson: "{}",
+      syncedAt: now,
+    });
+
+    // Tenant B: different payable on the same date
+    await rt.store.upsertAccountPayable({
+      tenantId: "loja-b",
+      id: 1,
+      contatoId: 30,
+      contatoNome: "Fornecedor B",
+      situacao: "Pago",
+      vencimento: "2026-12-15",
+      dataEmissao: "2026-12-12",
+      valor: 777.0,
+      saldo: 0,
+      historico: "Despesa B",
+      formaPagamentoId: 2,
+      categoriaId: 2,
+      rawJson: "{}",
+      syncedAt: now,
+    });
+
+    // Unauthenticated request rejected (401)
+    const unauth = await rt.app.request("/_sidecar/bi/cashflow?tenant=loja-a");
+    expect(unauth.status).toBe(401);
+
+    // Cross-tenant key rejected (403)
+    const crossTenant = await rt.app.request("/_sidecar/bi/cashflow?tenant=loja-b", {
+      headers: { "x-sidecar-key": "key-a" },
+    });
+    expect(crossTenant.status).toBe(403);
+
+    // Tenant A key sees only Tenant A rows (and excludes blank vencimento)
+    const resA = await rt.app.request("/_sidecar/bi/cashflow?tenant=loja-a", {
+      headers: { "x-sidecar-key": "key-a" },
+    });
+    expect(resA.status).toBe(200);
+    const jsonA = (await resA.json()) as {
+      rows: Array<{
+        day: string;
+        inflows: number;
+        outflows: number;
+        net_balance: number;
+        receivables_count: number;
+        payables_count: number;
+      }>;
+    };
+    expect(jsonA.rows).toEqual([
+      {
+        day: "2026-12-15",
+        inflows: 300.3,
+        outflows: 50.05,
+        net_balance: 250.25,
+        receivables_count: 2,
+        payables_count: 1,
+      },
+    ]);
+
+    // Tenant B key sees only Tenant B rows
+    const resB = await rt.app.request("/_sidecar/bi/cashflow?tenant=loja-b", {
+      headers: { "x-sidecar-key": "key-b" },
+    });
+    expect(resB.status).toBe(200);
+    const jsonB = (await resB.json()) as {
+      rows: Array<{
+        day: string;
+        inflows: number;
+        outflows: number;
+        net_balance: number;
+        receivables_count: number;
+        payables_count: number;
+      }>;
+    };
+    expect(jsonB.rows).toEqual([
+      {
+        day: "2026-12-15",
+        inflows: 0,
+        outflows: 777,
+        net_balance: -777,
+        receivables_count: 0,
+        payables_count: 1,
+      },
+    ]);
+  });
+
+  it("maintains full PostgreSQL / Supabase schema parity for accounts payable/receivable, vw_cashflow_daily, indexes & RLS", async () => {
+    const schemaSql = readFileSync("integrations/sql/postgres-supabase-schema.sql", "utf8");
+    expect(schemaSql).toContain("CREATE TABLE IF NOT EXISTS sync_accounts_payable");
+    expect(schemaSql).toContain("CREATE TABLE IF NOT EXISTS sync_accounts_receivable");
+    expect(schemaSql).toContain("idx_sync_accounts_payable_vencimento");
+    expect(schemaSql).toContain("idx_sync_accounts_payable_situacao");
+    expect(schemaSql).toContain("idx_sync_accounts_receivable_vencimento");
+    expect(schemaSql).toContain("idx_sync_accounts_receivable_situacao");
+    expect(schemaSql).toContain("CREATE OR REPLACE VIEW vw_cashflow_daily AS");
+    expect(schemaSql).toContain("ALTER TABLE sync_accounts_payable ENABLE ROW LEVEL SECURITY;");
+    expect(schemaSql).toContain("ALTER TABLE sync_accounts_receivable ENABLE ROW LEVEL SECURITY;");
+
+    const executed: Array<{ sql: string; params?: unknown[] }> = [];
+    const mockExecutor: PgQueryExecutor = {
+      async query(sql, params) {
+        executed.push({ sql, params });
+        if (sql.includes("FROM vw_cashflow_daily")) {
+          return {
+            rows: [
+              {
+                day: "2026-12-21",
+                inflows: 839.4,
+                outflows: 420,
+                net_balance: 419.4,
+                receivables_count: 1,
+                payables_count: 1,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {},
+    };
+
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://postgres:test@localhost:5432/erp",
+      executor: mockExecutor,
+    });
+    await pgStore.init();
+
+    const ddlSql = executed.map((e) => e.sql).join("\n");
+    expect(ddlSql).toContain("CREATE TABLE IF NOT EXISTS sync_accounts_payable");
+    expect(ddlSql).toContain("CREATE TABLE IF NOT EXISTS sync_accounts_receivable");
+    expect(ddlSql).toContain("idx_sync_accounts_payable_vencimento");
+    expect(ddlSql).toContain("idx_sync_accounts_receivable_situacao");
+    expect(ddlSql).toContain("CREATE OR REPLACE VIEW vw_cashflow_daily AS");
+
+    await pgStore.upsertAccountPayable({
+      tenantId: "loja-pg",
+      id: 7001,
+      contatoId: 2003,
+      contatoNome: "Fornecedor PG",
+      situacao: "Pago",
+      vencimento: "2026-12-21",
+      dataEmissao: "2026-12-20",
+      valor: 420,
+      saldo: 0,
+      historico: "NF 5120",
+      formaPagamentoId: 101,
+      categoriaId: 301,
+      rawJson: "{}",
+      syncedAt: Date.now(),
+    });
+    await pgStore.upsertAccountReceivable({
+      tenantId: "loja-pg",
+      id: 6001,
+      contatoId: 2001,
+      contatoNome: "Cliente PG",
+      situacao: "Pago",
+      vencimento: "2026-12-21",
+      dataEmissao: "2026-12-21",
+      valor: 839.4,
+      saldo: 0,
+      historico: "Pedido #10042",
+      formaPagamentoId: 101,
+      categoriaId: 201,
+      rawJson: "{}",
+      syncedAt: Date.now(),
+    });
+
+    const cashflowRows = await pgStore.getCashflowDaily("loja-pg", {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      limit: 15,
+    });
+    expect(cashflowRows).toEqual([
+      {
+        day: "2026-12-21",
+        inflows: 839.4,
+        outflows: 420,
+        net_balance: 419.4,
+        receivables_count: 1,
+        payables_count: 1,
+      },
+    ]);
+    const cashflowQuery = executed.find((e) => e.sql.includes("FROM vw_cashflow_daily"));
+    expect(cashflowQuery?.params).toEqual(["loja-pg", "2026-12-01", "2026-12-31", 15]);
+
+    await pgStore.close();
+  });
+});
+

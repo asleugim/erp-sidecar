@@ -99,6 +99,21 @@ const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "erp_bi_cashflow",
+    description:
+      "Returns daily cashflow aggregation (inflows, outflows, net balance, receivables & payables counts) from vw_cashflow_daily directly from the local SQL/BI mirror with zero ERP API calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        tenant: { type: "string", description: "Optional alias for tenantId." },
+        from: { type: "string", description: "Optional start date filter (YYYY-MM-DD)." },
+        to: { type: "string", description: "Optional end date filter (YYYY-MM-DD)." },
+        limit: { type: "number", description: "Max days to return (default: 30, max: 365)." },
+      },
+    },
+  },
+  {
     name: "erp_low_stock_products",
     description:
       "Lists active products at or below a stock threshold from the local mirror (zero Bling API calls).",
@@ -159,7 +174,15 @@ const MCP_TOOLS: McpToolDefinition[] = [
         tenantId: { type: "string" },
         resource: {
           type: "string",
-          enum: ["all", "products", "contacts", "orders", "invoices"],
+          enum: [
+            "all",
+            "products",
+            "contacts",
+            "orders",
+            "invoices",
+            "accounts_payable",
+            "accounts_receivable",
+          ],
           description: "Resource to sync (default: 'all').",
         },
         mode: {
@@ -649,6 +672,34 @@ export class SidecarMcpServer {
           return textResult({ tenantId, rows });
         }
 
+        case "erp_bi_cashflow": {
+          const effectiveTenantId = sanitizeTenant(args.tenantId ?? args.tenant);
+          const from = typeof args.from === "string" && args.from.trim() ? args.from.trim() : undefined;
+          const to = typeof args.to === "string" && args.to.trim() ? args.to.trim() : undefined;
+          const limit = clampInt(args.limit, 30, 1, 365);
+          const rows = await this.deps.store.getCashflowDaily(effectiveTenantId, {
+            from,
+            to,
+            limit,
+          });
+          const totals = rows.reduce(
+            (acc, row) => ({
+              inflows: Number((acc.inflows + row.inflows).toFixed(2)),
+              outflows: Number((acc.outflows + row.outflows).toFixed(2)),
+              net_balance: Number((acc.net_balance + row.net_balance).toFixed(2)),
+              receivables_count: acc.receivables_count + row.receivables_count,
+              payables_count: acc.payables_count + row.payables_count,
+            }),
+            { inflows: 0, outflows: 0, net_balance: 0, receivables_count: 0, payables_count: 0 }
+          );
+          return textResult({
+            tenantId: effectiveTenantId,
+            filters: { from: from ?? null, to: to ?? null, limit },
+            totals,
+            rows,
+          });
+        }
+
         case "erp_low_stock_products": {
           const threshold = Number.isFinite(Number(args.threshold))
             ? Number(args.threshold)
@@ -718,6 +769,8 @@ export class SidecarMcpServer {
             "contacts",
             "orders",
             "invoices",
+            "accounts_payable",
+            "accounts_receivable",
           ];
           if (!allowed.includes(rawRes as SyncResource)) {
             return errorResult(`Invalid resource '${rawRes}'. Allowed: ${allowed.join(", ")}`);

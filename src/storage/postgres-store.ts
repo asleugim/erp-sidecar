@@ -2,9 +2,12 @@ import pg from "pg";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
   BiSummaryResult,
+  CashflowDailyRow,
   StorageAdapter,
   StoredOAuthToken,
   SyncEntityCounts,
+  SyncedAccountPayableRecord,
+  SyncedAccountReceivableRecord,
   SyncedContact,
   SyncedInvoice,
   SyncedMlItem,
@@ -207,6 +210,44 @@ export class PostgresStore implements StorageAdapter {
         PRIMARY KEY (tenant_id, id)
       )`,
       `CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices (tenant_id, pedido_id)`,
+      `CREATE TABLE IF NOT EXISTS sync_accounts_payable (
+        tenant_id TEXT NOT NULL,
+        id BIGINT NOT NULL,
+        contato_id BIGINT,
+        contato_nome TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT '',
+        vencimento TEXT NOT NULL DEFAULT '',
+        data_emissao TEXT NOT NULL DEFAULT '',
+        valor NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        saldo NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        historico TEXT NOT NULL DEFAULT '',
+        forma_pagamento_id BIGINT,
+        categoria_id BIGINT,
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_accounts_payable_vencimento ON sync_accounts_payable (tenant_id, vencimento DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_accounts_payable_situacao ON sync_accounts_payable (tenant_id, situacao)`,
+      `CREATE TABLE IF NOT EXISTS sync_accounts_receivable (
+        tenant_id TEXT NOT NULL,
+        id BIGINT NOT NULL,
+        contato_id BIGINT,
+        contato_nome TEXT NOT NULL DEFAULT '',
+        situacao TEXT NOT NULL DEFAULT '',
+        vencimento TEXT NOT NULL DEFAULT '',
+        data_emissao TEXT NOT NULL DEFAULT '',
+        valor NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        saldo NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        historico TEXT NOT NULL DEFAULT '',
+        forma_pagamento_id BIGINT,
+        categoria_id BIGINT,
+        raw_json JSONB NOT NULL,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_accounts_receivable_vencimento ON sync_accounts_receivable (tenant_id, vencimento DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_sync_accounts_receivable_situacao ON sync_accounts_receivable (tenant_id, situacao)`,
       `CREATE TABLE IF NOT EXISTS sync_payments (
         tenant_id TEXT NOT NULL,
         id TEXT NOT NULL,
@@ -381,6 +422,38 @@ export class PostgresStore implements StorageAdapter {
        FROM sync_ml_items m
        LEFT JOIN sync_products p
          ON p.tenant_id = m.tenant_id AND LOWER(p.codigo) = LOWER(m.sku) AND m.sku <> ''`,
+      `CREATE OR REPLACE VIEW vw_cashflow_daily AS
+       SELECT
+         tenant_id,
+         day,
+         ROUND(SUM(inflow), 2)::DOUBLE PRECISION AS inflows,
+         ROUND(SUM(outflow), 2)::DOUBLE PRECISION AS outflows,
+         ROUND(SUM(inflow) - SUM(outflow), 2)::DOUBLE PRECISION AS net_balance,
+         SUM(receivable_cnt)::INTEGER AS receivables_count,
+         SUM(payable_cnt)::INTEGER AS payables_count
+       FROM (
+         SELECT
+           tenant_id,
+           LEFT(vencimento, 10) AS day,
+           valor AS inflow,
+           0::NUMERIC(14, 2) AS outflow,
+           1 AS receivable_cnt,
+           0 AS payable_cnt
+         FROM sync_accounts_receivable
+         WHERE vencimento <> ''
+         UNION ALL
+         SELECT
+           tenant_id,
+           LEFT(vencimento, 10) AS day,
+           0::NUMERIC(14, 2) AS inflow,
+           valor AS outflow,
+           0 AS receivable_cnt,
+           1 AS payable_cnt
+         FROM sync_accounts_payable
+         WHERE vencimento <> ''
+       ) cf
+       GROUP BY tenant_id, day
+       ORDER BY day DESC`,
     ];
 
     for (const sql of statements) {
@@ -804,6 +877,120 @@ export class PostgresStore implements StorageAdapter {
     );
   }
 
+  async upsertAccountPayable(record: SyncedAccountPayableRecord): Promise<void> {
+    await this.upsertAccountRecord("sync_accounts_payable", record);
+  }
+
+  async upsertAccountReceivable(record: SyncedAccountReceivableRecord): Promise<void> {
+    await this.upsertAccountRecord("sync_accounts_receivable", record);
+  }
+
+  async listAccountsPayable(
+    tenantId: string,
+    filters: { situacao?: string; from?: string; to?: string; limit?: number } = {}
+  ): Promise<SyncedAccountPayableRecord[]> {
+    return this.listAccountRecords("sync_accounts_payable", tenantId, filters);
+  }
+
+  async listAccountsReceivable(
+    tenantId: string,
+    filters: { situacao?: string; from?: string; to?: string; limit?: number } = {}
+  ): Promise<SyncedAccountReceivableRecord[]> {
+    return this.listAccountRecords("sync_accounts_receivable", tenantId, filters);
+  }
+
+  private async upsertAccountRecord(
+    table: "sync_accounts_payable" | "sync_accounts_receivable",
+    record: SyncedAccountPayableRecord
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ${table} (
+         tenant_id, id, contato_id, contato_nome, situacao, vencimento, data_emissao,
+         valor, saldo, historico, forma_pagamento_id, categoria_id, raw_json, synced_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::JSONB, $14)
+       ON CONFLICT (tenant_id, id) DO UPDATE SET
+         contato_id = EXCLUDED.contato_id,
+         contato_nome = EXCLUDED.contato_nome,
+         situacao = EXCLUDED.situacao,
+         vencimento = EXCLUDED.vencimento,
+         data_emissao = EXCLUDED.data_emissao,
+         valor = EXCLUDED.valor,
+         saldo = EXCLUDED.saldo,
+         historico = EXCLUDED.historico,
+         forma_pagamento_id = EXCLUDED.forma_pagamento_id,
+         categoria_id = EXCLUDED.categoria_id,
+         raw_json = EXCLUDED.raw_json,
+         synced_at = EXCLUDED.synced_at`,
+      [
+        record.tenantId,
+        record.id,
+        record.contatoId,
+        record.contatoNome,
+        record.situacao,
+        record.vencimento,
+        record.dataEmissao,
+        record.valor,
+        record.saldo,
+        record.historico,
+        record.formaPagamentoId,
+        record.categoriaId,
+        record.rawJson,
+        new Date(record.syncedAt).toISOString(),
+      ]
+    );
+  }
+
+  private async listAccountRecords(
+    table: "sync_accounts_payable" | "sync_accounts_receivable",
+    tenantId: string,
+    filters: { situacao?: string; from?: string; to?: string; limit?: number }
+  ): Promise<SyncedAccountPayableRecord[]> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.situacao) {
+      params.push(filters.situacao.trim());
+      clauses.push(`LOWER(situacao) = LOWER($${params.length})`);
+    }
+    if (filters.from) {
+      params.push(filters.from.trim().slice(0, 10));
+      clauses.push(`LEFT(vencimento, 10) >= $${params.length}`);
+    }
+    if (filters.to) {
+      params.push(filters.to.trim().slice(0, 10));
+      clauses.push(`LEFT(vencimento, 10) <= $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM ${table}
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY vencimento DESC, id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      id: Number(r.id),
+      contatoId: r.contato_id == null ? null : Number(r.contato_id),
+      contatoNome: String(r.contato_nome),
+      situacao: String(r.situacao),
+      vencimento: String(r.vencimento),
+      dataEmissao: String(r.data_emissao),
+      valor: Number(r.valor),
+      saldo: Number(r.saldo),
+      historico: String(r.historico),
+      formaPagamentoId: r.forma_pagamento_id == null ? null : Number(r.forma_pagamento_id),
+      categoriaId: r.categoria_id == null ? null : Number(r.categoria_id),
+      rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+      syncedAt: toEpochMs(r.synced_at),
+    }));
+  }
+
   async startSyncRun(tenantId: string, resource: string): Promise<number> {
     const res = await this.pool.query(
       `INSERT INTO sync_runs (tenant_id, resource, status, items_synced, started_at)
@@ -868,7 +1055,9 @@ export class PostgresStore implements StorageAdapter {
          (SELECT COUNT(*)::INTEGER FROM sync_products WHERE tenant_id = $1) AS products,
          (SELECT COUNT(*)::INTEGER FROM sync_contacts WHERE tenant_id = $1) AS contacts,
          (SELECT COUNT(*)::INTEGER FROM sync_orders WHERE tenant_id = $1) AS orders,
-         (SELECT COUNT(*)::INTEGER FROM sync_invoices WHERE tenant_id = $1) AS invoices`,
+         (SELECT COUNT(*)::INTEGER FROM sync_invoices WHERE tenant_id = $1) AS invoices,
+         (SELECT COUNT(*)::INTEGER FROM sync_accounts_payable WHERE tenant_id = $1) AS accounts_payable,
+         (SELECT COUNT(*)::INTEGER FROM sync_accounts_receivable WHERE tenant_id = $1) AS accounts_receivable`,
       [tenantId]
     );
     const row = res.rows[0] ?? {};
@@ -877,6 +1066,8 @@ export class PostgresStore implements StorageAdapter {
       contacts: Number(row.contacts ?? 0),
       orders: Number(row.orders ?? 0),
       invoices: Number(row.invoices ?? 0),
+      accountsPayable: Number(row.accounts_payable ?? 0),
+      accountsReceivable: Number(row.accounts_receivable ?? 0),
     };
   }
 
@@ -916,6 +1107,44 @@ export class PostgresStore implements StorageAdapter {
       [tenantId, limit]
     );
     return res.rows;
+  }
+
+  async getCashflowDaily(
+    tenantId: string,
+    filters: { from?: string; to?: string; limit?: number } = {}
+  ): Promise<CashflowDailyRow[]> {
+    const clauses = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.from) {
+      params.push(filters.from.trim().slice(0, 10));
+      clauses.push(`day >= $${params.length}`);
+    }
+    if (filters.to) {
+      params.push(filters.to.trim().slice(0, 10));
+      clauses.push(`day <= $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 30, 1), 365);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT day, inflows, outflows, net_balance, receivables_count, payables_count
+       FROM vw_cashflow_daily
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY day DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map((r) => ({
+      day: String(r.day),
+      inflows: Number(r.inflows ?? 0),
+      outflows: Number(r.outflows ?? 0),
+      net_balance: Number(r.net_balance ?? 0),
+      receivables_count: Number(r.receivables_count ?? 0),
+      payables_count: Number(r.payables_count ?? 0),
+    }));
   }
 
   async getLowStockProducts(

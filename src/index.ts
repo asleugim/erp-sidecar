@@ -164,9 +164,12 @@ export {
 export { SqliteStore } from "./storage/sqlite-store.js";
 export type {
   BiSummaryResult,
+  CashflowDailyRow,
   StorageAdapter,
   StoredOAuthToken,
   SyncEntityCounts,
+  SyncedAccountPayableRecord,
+  SyncedAccountReceivableRecord,
   SyncedContact,
   SyncedInvoice,
   SyncedMlItem,
