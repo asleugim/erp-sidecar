@@ -1,6 +1,6 @@
 {
   "name": "erp-sidecar",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "mcpName": "io.github.asleugim/erp-sidecar",
   "description": "Unofficial open-source smart proxy gateway, OAuth2+PKCE lock, rate limiter, webhook fan-out, SQL/BI sync, Web UI, MCP server, Mercado Pago, Mercado Livre, Evolution API (WhatsApp) & Receita Federal RTC bridge for Bling v3, Olist/Tiny ERP & Conta Azul v2.",
   "type": "module",
@@ -103,7 +103,7 @@
     "@types/pg": "^8.23.1",
     "fast-check": "^5.0.1",
     "tsx": "^4.19.4",
-    "typescript": "^5.8.3",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }

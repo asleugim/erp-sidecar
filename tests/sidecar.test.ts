@@ -2290,3 +2290,105 @@ describe("MCP Registry & Packaging Metadata", () => {
     expect(glama.maintainers).toContain("asleugim");
   });
 });
+
+describe("Access Control Hardening (Fail-Closed Live Mode, Tenant ACLs & Header-Only Webhook Tokens)", () => {
+  it("fails closed in live mode without keys, enforces tenant-scoped keys/allowlist, and rejects ?token= in webhook URLs", async () => {
+    // 1. Live mode without SIDECAR_ADMIN_KEY or SIDECAR_TENANT_KEYS must fail closed with 403
+    const liveUnauth = createSidecarApp(
+      loadConfig({}, { gatewayMode: "live", databasePath: ":memory:" })
+    );
+    await liveUnauth.init();
+    const scopedRt = createSidecarApp(
+      loadConfig(
+        {},
+        {
+          gatewayMode: "sandbox",
+          databasePath: ":memory:",
+          adminKey: "master-admin-key",
+          allowedTenants: ["loja-a", "loja-b"],
+          tenantApiKeys: { "loja-a": "key-loja-a", "loja-b": "key-loja-b" },
+          olistWebhookToken: "olist-secret-hdr",
+          mlWebhookToken: "ml-secret-hdr",
+          evolutionWebhookToken: "evo-secret-hdr",
+        }
+      )
+    );
+    await scopedRt.init();
+
+    try {
+      const liveMetrics = await liveUnauth.app.request("/_sidecar/metrics");
+      expect(liveMetrics.status).toBe(403);
+      const liveProxy = await liveUnauth.app.request("/v3/produtos");
+      expect(liveProxy.status).toBe(403);
+      // Health endpoint remains reachable for liveness probes
+      const liveHealth = await liveUnauth.app.request("/_sidecar/health");
+      expect(liveHealth.status).toBe(200);
+
+      // Unlisted tenant blocked with 403 even with admin key
+      const blockedTenant = await scopedRt.app.request("/_sidecar/bi/summary?tenant=loja-c", {
+        headers: { "x-sidecar-key": "master-admin-key" },
+      });
+      expect(blockedTenant.status).toBe(403);
+
+      // Tenant-scoped key succeeds on its own tenant (control plane & ERP proxy)
+      const ownBi = await scopedRt.app.request("/_sidecar/bi/summary?tenant=loja-a", {
+        headers: { "x-sidecar-key": "key-loja-a" },
+      });
+      expect(ownBi.status).toBe(200);
+      const ownProxy = await scopedRt.app.request("/v3/produtos", {
+        headers: { "x-sidecar-key": "key-loja-a", "x-tenant-id": "loja-a" },
+      });
+      expect(ownProxy.status).toBe(200);
+
+      // Tenant-scoped key blocked from accessing another tenant (403) and admin-only routes (403)
+      const crossTenant = await scopedRt.app.request("/v3/produtos", {
+        headers: { "x-sidecar-key": "key-loja-a", "x-tenant-id": "loja-b" },
+      });
+      expect(crossTenant.status).toBe(403);
+      const adminRouteWithTenantKey = await scopedRt.app.request("/_sidecar/metrics?tenant=loja-a", {
+        headers: { "x-sidecar-key": "key-loja-a" },
+      });
+      expect(adminRouteWithTenantKey.status).toBe(403);
+
+      // Master admin key can access admin-only routes for allowed tenants
+      const adminRouteOk = await scopedRt.app.request("/_sidecar/metrics?tenant=loja-a", {
+        headers: { "x-sidecar-key": "master-admin-key" },
+      });
+      expect(adminRouteOk.status).toBe(200);
+
+      // 3. Query-string ?token= is explicitly rejected (400) to prevent log leakage
+      const olistQueryTok = await scopedRt.app.request(
+        "/_sidecar/webhooks/olist?token=olist-secret-hdr",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tipo: "estoque", dados: { id: 7001, saldo: 2 } }),
+        }
+      );
+      expect(olistQueryTok.status).toBe(400);
+
+      const mlQueryTok = await scopedRt.app.request(
+        "/_sidecar/webhooks/mercadolivre?token=ml-secret-hdr",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ _id: "evt-1", topic: "items", resource: "/items/MLB1" }),
+        }
+      );
+      expect(mlQueryTok.status).toBe(400);
+
+      const evoQueryTok = await scopedRt.app.request(
+        "/_sidecar/webhooks/evolution?token=evo-secret-hdr",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ event: "messages.upsert", data: {} }),
+        }
+      );
+      expect(evoQueryTok.status).toBe(400);
+    } finally {
+      await liveUnauth.close();
+      await scopedRt.close();
+    }
+  });
+});
