@@ -3,6 +3,7 @@ import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
   BiSummaryResult,
   StorageAdapter,
+  StorageHealthResult,
   StoredOAuthToken,
   SyncEntityCounts,
   SyncedContact,
@@ -391,6 +392,38 @@ export class PostgresStore implements StorageAdapter {
 
   async close(): Promise<void> {
     await this.pool.end();
+  }
+
+  async checkHealth(
+    requiredTables: readonly string[] = [
+      "oauth_tokens",
+      "oauth_states",
+      "company_tenants",
+      "daily_quotas",
+      "webhook_events",
+      "webhook_dlq",
+      "sync_products",
+      "sync_contacts",
+      "sync_orders",
+      "sync_invoices",
+      "sync_runs",
+    ]
+  ): Promise<StorageHealthResult> {
+    const start = performance.now();
+    await this.pool.query("SELECT 1 AS ok");
+    const res = await this.pool.query(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+    );
+    const foundSet = new Set(res.rows.map((r) => String(r.table_name)));
+    const missingTables = requiredTables.filter((t) => !foundSet.has(t));
+    const latencyMs = Number((performance.now() - start).toFixed(2));
+    return {
+      ok: missingTables.length === 0,
+      driver: "postgres",
+      latencyMs,
+      tablesFound: Array.from(foundSet).sort(),
+      missingTables,
+    };
   }
 
   // --- OAuth Tokens ---
