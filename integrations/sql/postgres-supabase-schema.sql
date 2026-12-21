@@ -150,6 +150,52 @@ CREATE TABLE IF NOT EXISTS sync_invoices (
 
 CREATE INDEX IF NOT EXISTS idx_sync_invoices_pedido ON sync_invoices (tenant_id, pedido_id);
 
+CREATE TABLE IF NOT EXISTS sync_accounts_payable (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id BIGINT NOT NULL,
+  contato_id BIGINT,
+  contato_nome TEXT NOT NULL DEFAULT '',
+  situacao TEXT NOT NULL DEFAULT '',
+  vencimento TEXT NOT NULL DEFAULT '',
+  data_emissao TEXT NOT NULL DEFAULT '',
+  valor NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  saldo NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  historico TEXT NOT NULL DEFAULT '',
+  forma_pagamento_id BIGINT,
+  categoria_id BIGINT,
+  raw_json JSONB NOT NULL,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_accounts_payable_vencimento
+  ON sync_accounts_payable (tenant_id, vencimento DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_accounts_payable_situacao
+  ON sync_accounts_payable (tenant_id, situacao);
+
+CREATE TABLE IF NOT EXISTS sync_accounts_receivable (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id BIGINT NOT NULL,
+  contato_id BIGINT,
+  contato_nome TEXT NOT NULL DEFAULT '',
+  situacao TEXT NOT NULL DEFAULT '',
+  vencimento TEXT NOT NULL DEFAULT '',
+  data_emissao TEXT NOT NULL DEFAULT '',
+  valor NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  saldo NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  historico TEXT NOT NULL DEFAULT '',
+  forma_pagamento_id BIGINT,
+  categoria_id BIGINT,
+  raw_json JSONB NOT NULL,
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_accounts_receivable_vencimento
+  ON sync_accounts_receivable (tenant_id, vencimento DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_accounts_receivable_situacao
+  ON sync_accounts_receivable (tenant_id, situacao);
+
 CREATE TABLE IF NOT EXISTS sync_payments (
   tenant_id TEXT NOT NULL DEFAULT 'default',
   id TEXT NOT NULL,
@@ -343,6 +389,39 @@ FROM sync_ml_items m
 LEFT JOIN sync_products p
   ON p.tenant_id = m.tenant_id AND LOWER(p.codigo) = LOWER(m.sku) AND m.sku <> '';
 
+CREATE OR REPLACE VIEW vw_cashflow_daily AS
+SELECT
+  tenant_id,
+  day,
+  ROUND(SUM(inflow), 2)::DOUBLE PRECISION AS inflows,
+  ROUND(SUM(outflow), 2)::DOUBLE PRECISION AS outflows,
+  ROUND(SUM(inflow) - SUM(outflow), 2)::DOUBLE PRECISION AS net_balance,
+  SUM(receivable_cnt)::INTEGER AS receivables_count,
+  SUM(payable_cnt)::INTEGER AS payables_count
+FROM (
+  SELECT
+    tenant_id,
+    LEFT(vencimento, 10) AS day,
+    valor AS inflow,
+    0::NUMERIC(14, 2) AS outflow,
+    1 AS receivable_cnt,
+    0 AS payable_cnt
+  FROM sync_accounts_receivable
+  WHERE vencimento <> ''
+  UNION ALL
+  SELECT
+    tenant_id,
+    LEFT(vencimento, 10) AS day,
+    0::NUMERIC(14, 2) AS inflow,
+    valor AS outflow,
+    0 AS receivable_cnt,
+    1 AS payable_cnt
+  FROM sync_accounts_payable
+  WHERE vencimento <> ''
+) cf
+GROUP BY tenant_id, day
+ORDER BY day DESC;
+
 -- Supabase RLS Hardening:
 -- Enabling RLS without anon/authenticated policies blocks public PostgREST access
 -- while allowing backend/postgres/service_role connections used by ERP Sidecar.
@@ -356,6 +435,8 @@ ALTER TABLE sync_products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_contacts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_invoices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_accounts_payable ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_accounts_receivable ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_questions ENABLE ROW LEVEL SECURITY;

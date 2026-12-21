@@ -57,6 +57,8 @@ export class BlingSandboxServer implements UpstreamTransport {
   private orders: Array<Record<string, unknown>> = [];
   private invoices: Array<Record<string, unknown>> = [];
   private deposits: Array<Record<string, unknown>> = [];
+  private accountsPayable: Array<Record<string, unknown>> = [];
+  private accountsReceivable: Array<Record<string, unknown>> = [];
   private nextId = 5000;
 
   constructor(private readonly options: BlingSandboxOptions) {
@@ -66,6 +68,7 @@ export class BlingSandboxServer implements UpstreamTransport {
   private seedData(): void {
     const today = new Date().toISOString().slice(0, 10);
     const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
 
     this.products = [
       {
@@ -185,6 +188,64 @@ export class BlingSandboxServer implements UpstreamTransport {
     this.deposits = [
       { id: 1, descricao: "Deposito Principal SP", situacao: 1, padrao: true },
       { id: 2, descricao: "Fulfillment Sul", situacao: 1, padrao: false },
+    ];
+
+    // Seeded financial entries spanning 3 distinct days:
+    // - yesterday: inflow only (receivable #6002)
+    // - today:     both inflow (receivable #6001) & outflow (payable #7001)
+    // - tomorrow:  outflow only (payable #7002)
+    this.accountsReceivable = [
+      {
+        id: 6001,
+        situacao: 2, // Pago / Recebido
+        vencimento: today,
+        dataEmissao: today,
+        valor: 839.4,
+        saldo: 0,
+        historico: "Recebimento Pedido #10042 - PIX",
+        contato: { id: 2001, nome: "Maria Silva Comercio Ltda" },
+        formaPagamento: { id: 101 },
+        categoria: { id: 201 },
+      },
+      {
+        id: 6002,
+        situacao: 1, // Em aberto
+        vencimento: yesterday,
+        dataEmissao: yesterday,
+        valor: 249.5,
+        saldo: 249.5,
+        historico: "Fatura Pedido #10043 - Boleto",
+        contato: { id: 2002, nome: "Joao Pereira" },
+        formaPagamento: { id: 102 },
+        categoria: { id: 201 },
+      },
+    ];
+
+    this.accountsPayable = [
+      {
+        id: 7001,
+        situacao: 2, // Pago
+        vencimento: today,
+        dataEmissao: yesterday,
+        valor: 420.0,
+        saldo: 0,
+        historico: "Compra lote cafeteiras NF 5120",
+        contato: { id: 2003, nome: "Torrefacao Paulista Ltda" },
+        formaPagamento: { id: 101 },
+        categoria: { id: 301 },
+      },
+      {
+        id: 7002,
+        situacao: 1, // Em aberto
+        vencimento: tomorrow,
+        dataEmissao: today,
+        valor: 185.75,
+        saldo: 185.75,
+        historico: "Frete coleta semanal e-commerce",
+        contato: { id: 2004, nome: "Transportadora Expresso Sul Ltda" },
+        formaPagamento: { id: 103 },
+        categoria: { id: 302 },
+      },
     ];
   }
 
@@ -364,6 +425,32 @@ export class BlingSandboxServer implements UpstreamTransport {
     // Invoices (NF-e)
     if (pathname === "/nfe" && method === "GET") {
       return jsonResponse(200, { data: paginate(this.invoices, url.searchParams) });
+    }
+
+    // Accounts Payable (/contas/pagar)
+    if (pathname === "/contas/pagar" && method === "GET") {
+      return jsonResponse(200, { data: paginate(this.accountsPayable, url.searchParams) });
+    }
+    const payableMatch = pathname.match(/^\/contas\/pagar\/(\d+)$/);
+    if (payableMatch && method === "GET") {
+      const id = Number(payableMatch[1]);
+      const found = this.accountsPayable.find((c) => Number(c.id) === id);
+      return found
+        ? jsonResponse(200, { data: found })
+        : jsonResponse(404, { error: { type: "RESOURCE_NOT_FOUND", message: "Conta a pagar nao encontrada" } });
+    }
+
+    // Accounts Receivable (/contas/receber)
+    if (pathname === "/contas/receber" && method === "GET") {
+      return jsonResponse(200, { data: paginate(this.accountsReceivable, url.searchParams) });
+    }
+    const receivableMatch = pathname.match(/^\/contas\/receber\/(\d+)$/);
+    if (receivableMatch && method === "GET") {
+      const id = Number(receivableMatch[1]);
+      const found = this.accountsReceivable.find((c) => Number(c.id) === id);
+      return found
+        ? jsonResponse(200, { data: found })
+        : jsonResponse(404, { error: { type: "RESOURCE_NOT_FOUND", message: "Conta a receber nao encontrada" } });
     }
 
     return jsonResponse(404, {

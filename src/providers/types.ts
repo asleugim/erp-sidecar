@@ -44,6 +44,8 @@ export interface ErpProviderPreset {
     readonly invoices: string;
     readonly companyInfo: string;
     readonly deposits: string;
+    readonly accountsPayable?: string;
+    readonly accountsReceivable?: string;
   };
   /** Safe default pacing limits below the provider's official IP-ban / 429 thresholds. */
   readonly rateLimits: {
