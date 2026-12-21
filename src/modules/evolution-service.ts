@@ -908,10 +908,11 @@ export class EvolutionApiService {
 
     // 1. Order number intent: "pedido 10042", "rastreio #50021", "status 10042"
     const orderMatch = incomingText.match(
-      /(?:(?:pedido|rastreio|status|nota|nf-?e)\s*#?|#)\s*([0-9]{3,10})/i
+      /(?:pedido|rastreio|status|nota|nf-?e)\s{0,4}#?\s{0,4}([0-9]{3,10})|#\s{0,4}([0-9]{3,10})/i
     );
-    if (orderMatch?.[1]) {
-      const numero = orderMatch[1];
+    const matchedOrderNumber = orderMatch?.[1] ?? orderMatch?.[2];
+    if (matchedOrderNumber) {
+      const numero = matchedOrderNumber;
       const found = await this.assist.lookupOrderStatus(tenantId, { numero });
       if (found.length > 0) {
         return {
