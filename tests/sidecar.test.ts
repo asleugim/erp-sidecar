@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   blingV3Preset,
@@ -2255,5 +2256,33 @@ describe("Conta Azul API v2 Integration (OAuth2 SPA Hash, Webhooks X-CA-Signatur
     };
     expect(refreshErrJson.error).toBe("invalid_grant");
     expect(refreshErrJson.error_subtype).toBe("access_revoked");
+  });
+});
+
+describe("MCP Registry & Packaging Metadata", () => {
+  it("keeps server.json, glama.json and package.json mcpName/version in sync", () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
+      name: string;
+      version: string;
+      mcpName: string;
+    };
+    const server = JSON.parse(readFileSync("server.json", "utf8")) as {
+      name: string;
+      version: string;
+      description: string;
+      packages: Array<{ registryType: string; identifier: string; version: string }>;
+    };
+    const glama = JSON.parse(readFileSync("glama.json", "utf8")) as {
+      maintainers: string[];
+    };
+
+    expect(pkg.mcpName).toBe("io.github.asleugim/erp-sidecar");
+    expect(server.name).toBe(pkg.mcpName);
+    expect(server.version).toBe(pkg.version);
+    expect(server.description.length).toBeLessThanOrEqual(100);
+    const npmPkg = server.packages.find((p) => p.registryType === "npm");
+    expect(npmPkg?.identifier).toBe(pkg.name);
+    expect(npmPkg?.version).toBe(pkg.version);
+    expect(glama.maintainers).toContain("asleugim");
   });
 });

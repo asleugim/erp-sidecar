@@ -1,0 +1,59 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.asleugim/erp-sidecar",
+  "title": "ERP Sidecar",
+  "description": "Multi-ERP MCP server for Bling v3, Olist/Tiny, Conta Azul v2, PIX, ML, WhatsApp & RTC",
+  "version": "0.3.0",
+  "websiteUrl": "https://github.com/asleugim/erp-sidecar",
+  "repository": {
+    "url": "https://github.com/asleugim/erp-sidecar",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "erp-sidecar",
+      "version": "0.3.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "ERP_PROVIDER",
+          "description": "Active ERP provider preset: bling-v3, olist-v3, or conta-azul-v2",
+          "default": "bling-v3",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "GATEWAY_MODE",
+          "description": "Execution mode: sandbox (built-in local mock, 0 credentials) or live",
+          "default": "sandbox",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STORAGE_DRIVER",
+          "description": "Local BI & token storage backend: sqlite (default) or postgres",
+          "default": "sqlite",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "DATABASE_URL",
+          "description": "Optional PostgreSQL / Supabase connection string when STORAGE_DRIVER=postgres",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

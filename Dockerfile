@@ -6,6 +6,7 @@ COPY src ./src
 RUN npm run build
 
 FROM node:22-alpine AS runner
+LABEL io.modelcontextprotocol.server.name="io.github.asleugim/erp-sidecar"
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0

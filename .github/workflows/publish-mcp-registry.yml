@@ -1,0 +1,92 @@
+name: Publish to Official MCP Registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish-mcp:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Verify npm release & mcpName before publishing
+        id: check_npm
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from "node:fs";
+
+          const server = JSON.parse(readFileSync("server.json", "utf8"));
+          const npmPkg = (server.packages || []).find((p) => p.registryType === "npm");
+          if (!npmPkg) {
+            appendFileSync(process.env.GITHUB_OUTPUT, "ready=true\n");
+            process.exit(0);
+          }
+
+          const url = `https://registry.npmjs.org/${encodeURIComponent(npmPkg.identifier)}/${encodeURIComponent(npmPkg.version)}`;
+          const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+          if (res.status === 404) {
+            console.log(`::notice::npm package ${npmPkg.identifier}@${npmPkg.version} is not published on registry.npmjs.org yet. Publish to npm first, then re-run this workflow via Actions > Publish to Official MCP Registry > Run workflow.`);
+            appendFileSync(process.env.GITHUB_OUTPUT, "ready=false\n");
+            process.exit(0);
+          }
+          if (!res.ok) {
+            throw new Error(`Unexpected npm registry HTTP ${res.status} for ${url}`);
+          }
+          const meta = await res.json();
+          if (meta.mcpName !== server.name) {
+            console.log(`::notice::Published ${npmPkg.identifier}@${npmPkg.version} does not declare mcpName="${server.name}". Skipping MCP Registry publish until next npm release.`);
+            appendFileSync(process.env.GITHUB_OUTPUT, "ready=false\n");
+            process.exit(0);
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, "ready=true\n");
+          JS
+
+      - name: Install cosign
+        if: steps.check_npm.outputs.ready == 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        if: steps.check_npm.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Authenticate to Official MCP Registry (GitHub OIDC)
+        if: steps.check_npm.outputs.ready == 'true'
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json to Official MCP Registry
+        if: steps.check_npm.outputs.ready == 'true'
+        run: ./mcp-publisher publish --skip-existing
