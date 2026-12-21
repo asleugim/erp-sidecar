@@ -3,6 +3,7 @@
 [![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/asleugim/erp-sidecar/badge)](https://scorecard.dev/viewer/?uri=github.com/asleugim/erp-sidecar)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18484/badge)](https://www.bestpractices.dev/projects/18484)
 [![Socket Security](https://socket.dev/api/badge/npm/package/erp-sidecar)](https://socket.dev/npm/package/erp-sidecar)
 [![npm version](https://img.shields.io/npm/v/erp-sidecar.svg)](https://www.npmjs.com/package/erp-sidecar)
 [![npm downloads](https://img.shields.io/npm/dm/erp-sidecar.svg)](https://www.npmjs.com/package/erp-sidecar)
