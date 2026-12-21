@@ -600,7 +600,7 @@ export class SidecarMcpServer {
           },
           serverInfo: {
             name: "erp-sidecar",
-            version: "0.3.0",
+            version: "0.3.1",
           },
           instructions:
             "Rate-safe MCP server for ERP Sidecar (unofficial multi-ERP gateway for Bling v3, Olist/Tiny v3 & Conta Azul v2, SQL/BI mirror, financial/marketplace tools, and customer-support assistant). Prefer SQL/BI mirror tools (erp_bi_summary, erp_lookup_order_status, erp_lookup_product_stock) before calling erp_api_get to conserve upstream API quota.",
