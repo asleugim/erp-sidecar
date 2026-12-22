@@ -686,6 +686,123 @@
       }
     },
     {
+      "name": "erp_agentes_chat_status",
+      "description": "Returns agentes.chat Routine Hook bridge status (redacted /api/hooks/[REDACTED] target, optional HMAC signing state, groupBy dot-path, ADR 0106 limits) and optional Custom MCP Connector (ADR 0186) + Approval policy + Skill URL bundle.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "includeConfig": {
+            "type": "boolean",
+            "description": "Include ready-to-paste agentes.chat Custom MCP Connector, Approval policy, Skill URL import, and Routine Hook recipes (default: false)."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max recent agentes.chat deliveries to include (default: 10, max: 50)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_agentes_chat_send_event",
+      "description": "Dispatches a structured ERP event to an agentes.chat Routine Hook (POST /api/hooks/<token>) with Idempotency-Key (24h dedup), X-Event-Type/X-Event-Key headers, groupKey for 'Group calls by', and optional X-Agentes-Signature HMAC-SHA256.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "event": {
+            "type": "string",
+            "description": "Event name (1..256 chars, e.g. 'erp.ops.alert' or 'erp.order.created')."
+          },
+          "groupKey": {
+            "type": "string",
+            "description": "Optional grouping value for agentes.chat Routine 'Group calls by' dot-path (defaults to tenantId)."
+          },
+          "data": {
+            "type": "object",
+            "description": "Optional JSON event data payload (keep total body <= 16,000 chars to avoid model truncation; hard limit 256 KiB)."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Optional Idempotency-Key (1..128 ASCII [A-Za-z0-9._:-]). Reusing a key deduplicates runs for 24h."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_agentes_chat_send_digest",
+      "description": "Builds a compact zero-quota operational snapshot from the local SQL mirror (BI KPIs, low stock, ML oversell drift, unanswered ML questions, MP reconciliation, 7-day cashflow, and Bacen Pix charges) and dispatches it to agentes.chat.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "lowStockThreshold": {
+            "type": "number",
+            "description": "Stock threshold for low-stock alerts (default: 10)."
+          },
+          "eventType": {
+            "type": "string",
+            "description": "Optional override for event type (default: erp.ops.alert or erp.ops.digest)."
+          },
+          "groupKey": {
+            "type": "string",
+            "description": "Optional groupKey override (default: tenantId)."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Optional Idempotency-Key for 24h deduplication."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_agentes_chat_deliveries",
+      "description": "Lists persisted agentes.chat Routine Hook deliveries for the tenant with runId, duplicate flag, signing status, and retryable idempotencyKey history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "eventType": {
+            "type": "string",
+            "description": "Optional filter by eventType."
+          },
+          "groupKey": {
+            "type": "string",
+            "description": "Optional filter by groupKey."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "duplicate",
+              "simulated",
+              "failed"
+            ],
+            "description": "Optional filter by delivery status."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max records to return (default: 20, max: 100)."
+          }
+        }
+      }
+    },
+    {
       "name": "erp_pix_status",
       "description": "Returns Bacen Pix API v2.11.0 gateway status (active PSP preset, mTLS readiness, live vs sandbox mode, Tax Split support) and recent Pix charges.",
       "inputSchema": {

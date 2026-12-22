@@ -37,6 +37,23 @@ export {
   type WebhookProcessResult,
 } from "./core/webhook-hub.js";
 export {
+  AGENTES_CHAT_BODY_RETENTION_CHARS,
+  AGENTES_CHAT_MAX_BODY_BYTES,
+  AGENTES_CHAT_RATE_LIMIT_PER_MIN,
+  AGENTES_CHAT_RESERVED_MCP_HEADERS,
+  AgentesChatConfigError,
+  AgentesChatService,
+  redactAgentesChatWebhookTarget,
+  sanitizeAgentesChatIdempotencyKey,
+  validateAgentesChatWebhookUrl,
+  type AgentesChatDigestOptions,
+  type AgentesChatFetcher,
+  type AgentesChatFetchResponse,
+  type AgentesChatSendEventInput,
+  type AgentesChatSendEventResult,
+  type AgentesChatUrlValidationResult,
+} from "./modules/agentes-chat-service.js";
+export {
   AssistService,
   type SanitizedOrderStatus,
   type SanitizedProductStock,
@@ -230,12 +247,15 @@ export {
   decryptSecret,
   encryptSecret,
   generatePkcePair,
+  isValidAgentesChatWebhookSecret,
   isValidOpenBotDeliveryId,
+  signAgentesChatWebhook,
   signBlingWebhook,
   signContaAzulWebhook,
   signMercadoPagoWebhook,
   signOpenBotWebhook,
   signStandardWebhook,
+  verifyAgentesChatWebhookSignature,
   verifyBlingWebhookSignature,
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
@@ -249,6 +269,7 @@ export {
 } from "./storage/postgres-store.js";
 export { SqliteStore } from "./storage/sqlite-store.js";
 export type {
+  AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,

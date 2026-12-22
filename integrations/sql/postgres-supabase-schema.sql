@@ -295,6 +295,30 @@ CREATE TABLE IF NOT EXISTS openbot_deliveries (
 CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries (tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries (tenant_id, event_type, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS agentes_chat_deliveries (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  idempotency_key TEXT NOT NULL,
+  event_type TEXT NOT NULL DEFAULT '',
+  group_key TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'sandbox',
+  signed BOOLEAN NOT NULL DEFAULT FALSE,
+  target_origin TEXT NOT NULL DEFAULT '',
+  http_status INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'simulated',
+  run_id TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 1,
+  payload_json JSONB NOT NULL,
+  response_snippet TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_created ON agentes_chat_deliveries (tenant_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_event ON agentes_chat_deliveries (tenant_id, event_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_group ON agentes_chat_deliveries (tenant_id, group_key, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS pix_charges (
   tenant_id TEXT NOT NULL DEFAULT 'default',
   txid TEXT NOT NULL,
@@ -492,5 +516,6 @@ ALTER TABLE sync_ml_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE openbot_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agentes_chat_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pix_charges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

@@ -1312,12 +1312,17 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <button class="tab-btn" data-tab="mcp" data-title="MCP Nativo &amp; Métricas Prometheus">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5L2 8l3 3M11 5l3 3-3 3M9 3.5l-2 9"/></svg>
             <span>MCP &amp; Integrações</span>
-            <span class="nav-count" id="navMcpCount">33</span>
+            <span class="nav-count" id="navMcpCount">37</span>
           </button>
           <button class="tab-btn" data-tab="openbot" data-title="OpenBot — Webhook Routines, MCP &amp; Skill">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="11" height="9" rx="2"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><path d="M8 1.5v2"/></svg>
             <span>OpenBot</span>
             <span class="nav-count accent empty-zero" id="navOpenbotBadge">0</span>
+          </button>
+          <button class="tab-btn" data-tab="agenteschat" data-title="agentes.chat — Routine Hooks, Custom MCP &amp; Skill">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6.5L3 14v-2.5h-.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"/><circle cx="6" cy="7.5" r=".7"/><circle cx="10" cy="7.5" r=".7"/></svg>
+            <span>agentes.chat</span>
+            <span class="nav-count accent empty-zero" id="navAgentesChatBadge">0</span>
           </button>
         </div>
       </nav>
@@ -1921,6 +1926,66 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
             </div>
           </div>
         </section>
+
+        <!-- TAB: AGENTES.CHAT -->
+        <section id="tab-agenteschat" class="panel">
+          <div class="split-wide">
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">agentes.chat Routine Hooks <span class="box-subtitle">ADR 0106 · Idempotency-Key &amp; X-Agentes-Signature</span></div>
+                <div class="cmd-strip">
+                  <button id="btnAcDigest" class="primary small" type="button">Enviar Digest Operacional</button>
+                  <button id="btnAcRefresh" class="ghost small" type="button">Atualizar</button>
+                </div>
+              </div>
+              <div class="box-body">
+                <div id="acStatusStrip"></div>
+                <div class="form-row" style="margin-top:10px;">
+                  <select id="acEventPreset" style="width:190px;">
+                    <option value="erp.ops.alert">erp.ops.alert</option>
+                    <option value="erp.pix.received">erp.pix.received</option>
+                    <option value="erp.stock.updated">erp.stock.updated</option>
+                    <option value="erp.order.created">erp.order.created</option>
+                    <option value="erp.ops.digest">erp.ops.digest</option>
+                  </select>
+                  <input id="acIdempotencyKey" class="mono" placeholder="Idempotency-Key (opcional — dedup 24h)" style="flex:1;" />
+                  <button id="btnAcSend" class="small" type="button">Disparar Evento</button>
+                </div>
+                <div id="acDispatchSummary"></div>
+                <details class="raw-json" id="acJsonDetails">
+                  <summary>Resposta JSON</summary>
+                  <pre id="acOut">Envie um evento ou um digest operacional (0 chamadas na API do ERP) para testar sua Routine Hook do agentes.chat.</pre>
+                </details>
+              </div>
+              <div class="box-header" style="border-top:1px solid var(--border);">
+                <div class="box-title">Histórico de Entregas <span class="box-subtitle">agentes_chat_deliveries</span></div>
+              </div>
+              <div class="box-body flush">
+                <div id="acDeliveriesWrap" class="empty">Nenhuma entrega registrada ainda.</div>
+              </div>
+            </div>
+
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Setup Rápido no agentes.chat <span class="box-subtitle">Custom MCP (ADR 0186) + Skill URL + Aprovações</span></div>
+                <button class="ghost small" type="button" onclick="copyPre('acMcpSnippet', this)">Copiar MCP</button>
+              </div>
+              <div class="box-body">
+                <div class="code-head"><strong>1. Custom MCP Connector (Settings &rarr; Connectors &rarr; Add Custom MCP)</strong></div>
+                <pre id="acMcpSnippet">Carregando configuração do agentes.chat...</pre>
+
+                <div class="code-head" style="margin-top:12px;">
+                  <strong>2. Importar Skill por URL (Settings &rarr; Skills &rarr; Import from URL)</strong>
+                  <button class="ghost small" type="button" onclick="copyPre('acSkillSnippet', this)">Copiar URL</button>
+                </div>
+                <pre id="acSkillSnippet">https://raw.githubusercontent.com/asleugim/erp-sidecar/main/integrations/agentes-chat/skills/erp-sidecar/SKILL.md</pre>
+
+                <div class="code-head" style="margin-top:12px;"><strong>3. Receitas de Canais &amp; Group Calls By (ADR 0106)</strong></div>
+                <div id="acRecipesWrap" class="empty" style="padding:6px 0;">Carregando receitas...</div>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer class="legal">
@@ -1931,7 +1996,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         <a href="https://contaazul.com/" target="_blank" rel="noreferrer">Conta Azul</a> à <strong>Conta Azul Software Ltda.</strong> (CNPJ <code>05.206.246/0001-38</code>) e <strong>Contaazul Instituição de Pagamento Ltda.</strong> (CNPJ <code>47.381.104/0001-57</code>);
         <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> à <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>);
         <a href="https://www.mercadolivre.com.br/" target="_blank" rel="noreferrer">Mercado Livre</a> é operado no Brasil pela <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>).
-        Integrações opcionais via HTTP/protocolos abertos com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0), APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>, especificação pública <a href="https://github.com/bacen/pix-api" target="_blank" rel="noreferrer">API Pix do Banco Central do Brasil</a> (Apache 2.0) e <a href="https://github.com/openbot-hub/openbot" target="_blank" rel="noreferrer">OpenBot</a> (MCP &amp; Webhooks). Sem vínculo oficial, atuação como instituição de pagamento ou direitos sobre marcas de terceiros.
+        Integrações opcionais via HTTP/protocolos abertos com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0), APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>, especificação pública <a href="https://github.com/bacen/pix-api" target="_blank" rel="noreferrer">API Pix do Banco Central do Brasil</a> (Apache 2.0), <a href="https://github.com/openbot-hub/openbot" target="_blank" rel="noreferrer">OpenBot</a> e <a href="https://github.com/agentes-chat/agentes-chat" target="_blank" rel="noreferrer">agentes.chat</a> (MCP &amp; Webhooks). Sem vínculo oficial, atuação como instituição de pagamento ou direitos sobre marcas de terceiros.
       </footer>
     </div>
   </div>
@@ -2451,6 +2516,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       if (tabName === "evo") loadEvoMessages();
       if (tabName === "mcp" && !window.__mcpToolsLoaded) loadMcpTools();
       if (tabName === "openbot") loadOpenBotPanel();
+      if (tabName === "agenteschat") loadAgentesChatPanel();
     };
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -2476,6 +2542,8 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       { label: "MCP Nativo & Métricas Prometheus", group: "Painel · 9", run: () => activateTab("mcp") },
       { label: "OpenBot — Webhook Routines, MCP & Skill", group: "Painel · 0", run: () => activateTab("openbot") },
       { label: "Enviar Digest Operacional para OpenBot", group: "Ação", run: () => { activateTab("openbot"); $("btnObDigest").click(); } },
+      { label: "agentes.chat — Routine Hooks, Custom MCP & Skill", group: "Painel · A", run: () => activateTab("agenteschat") },
+      { label: "Enviar Digest Operacional para agentes.chat", group: "Ação", run: () => { activateTab("agenteschat"); $("btnAcDigest").click(); } },
       { label: "Executar Sync SQL/BI agora", group: "Ação", run: () => $("btnSync").click() },
       { label: "Renovar Token OAuth2 (Single-Flight Lock)", group: "Ação", run: () => $("btnRefreshOauth").click() },
       { label: "Auditar NCMs do Catálogo (RTC)", group: "Ação", run: () => { activateTab("rtc"); $("btnRtcAudit").click(); } },
@@ -2551,6 +2619,8 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         $("themeToggle").click();
       } else if (e.key === "p" || e.key === "P") {
         window.activateTab("pix");
+      } else if (e.key === "a" || e.key === "A") {
+        window.activateTab("agenteschat");
       } else if (e.key >= "1" && e.key <= "9") {
         window.activateTab(tabOrder[Number(e.key) - 1]);
       } else if (e.key === "0") {
@@ -2967,6 +3037,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
     $("btnEvoRefresh").addEventListener("click", loadEvoMessages);
 
     function classifyMcpTool(name) {
+      if (name.startsWith("erp_agentes_chat_")) return "agentes.chat";
       if (name.startsWith("erp_openbot_")) return "OpenBot";
       if (name.startsWith("erp_pix_")) return "Pix Bacen";
       if (name.startsWith("erp_ca_")) return "Conta Azul";
@@ -3125,6 +3196,141 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       }
     });
 
+    async function loadAgentesChatPanel() {
+      try {
+        const [st, cfg, evs] = await Promise.all([
+          apiFetch("/_sidecar/agentes-chat/status"),
+          apiFetch("/_sidecar/agentes-chat/config"),
+          apiFetch("/_sidecar/agentes-chat/deliveries?limit=25"),
+        ]);
+        const sum = st.deliveriesSummary || {};
+        setNavCount("navAgentesChatBadge", sum.total || 0);
+        $("acStatusStrip").innerHTML =
+          "<div class='kv-grid cols-4'>" +
+          "<div class='kv-item'><div class='kv-label'>Modo</div><div class='kv-val'>" + esc(st.mode || "sandbox") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>HMAC</div><div class='kv-val'>" + (st.signed ? "X-Agentes-Signature" : "Token URL") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Group By</div><div class='kv-val'>" + esc(st.groupBy || "tenantId") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Entregas</div><div class='kv-val'>" + esc(sum.total || 0) + " (" + esc(sum.failed || 0) + " falha)</div></div>" +
+          "</div>";
+
+        const conn = cfg.customMcpConnector || {};
+        $("acMcpSnippet").textContent = JSON.stringify(
+          {
+            name: conn.name,
+            transport: conn.transport,
+            url: conn.url,
+            auth: conn.authOptions,
+          },
+          null,
+          2
+        );
+        if (cfg.skillImport && cfg.skillImport.importUrl) {
+          $("acSkillSnippet").textContent = cfg.skillImport.importUrl;
+        }
+
+        const recipes = (cfg.routineHooks && cfg.routineHooks.recipes) || [];
+        $("acRecipesWrap").innerHTML = recipes.length
+          ? "<div class='tool-list'>" +
+            recipes.map((rc) =>
+              "<div class='tool-chip'>" +
+              "<div class='tool-chip-head'><span class='tool-chip-name'>" + esc(rc.eventType) +
+              "</span><span class='tool-chip-cat'>" + esc(rc.title) + "</span></div>" +
+              "<div class='tool-chip-desc'><code>groupBy: " + esc(rc.groupBy || "tenantId") + "</code> · " +
+              esc(rc.suggestedPrompt || "") + "</div></div>"
+            ).join("") + "</div>"
+          : "<div class='empty' style='padding:4px 0;'>Nenhuma receita disponível.</div>";
+
+        const deliveries = evs.deliveries || [];
+        if (!deliveries.length) {
+          $("acDeliveriesWrap").innerHTML = '<div class="empty">Nenhuma entrega registrada ainda. Clique em <strong>Enviar Digest Operacional</strong> ou <strong>Disparar Evento</strong>.</div>';
+        } else {
+          $("acDeliveriesWrap").innerHTML =
+            "<div class='table-wrap'><table><thead><tr><th class='mono'>Idempotency-Key</th><th class='mono'>Evento</th><th class='mono'>Run ID</th><th>Status</th><th>Ação</th></tr></thead><tbody>" +
+            deliveries.map((d) => {
+              const cls = d.status === "accepted" || d.status === "simulated" ? "ok" : (d.status === "duplicate" ? "accent" : "danger");
+              const safeKey = esc(d.idempotencyKey);
+              return "<tr><td class='mono'>" + esc(d.idempotencyKey.slice(0, 20)) + "</td><td class='mono'>" + esc(d.eventType) +
+                "</td><td class='mono'>" + esc(d.runId ? d.runId.slice(0, 18) : "-") + "</td><td><span class='tag " + cls + "'>" + esc(d.status) +
+                "</span></td><td><button class='small' type='button' data-ikey='" + safeKey + "' onclick='retryAgentesChatDelivery(this.dataset.ikey)'>Reenviar</button></td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    window.retryAgentesChatDelivery = async function(idempotencyKey) {
+      try {
+        showToast("Reenviando entrega " + idempotencyKey + " preservando Idempotency-Key...");
+        const res = await apiFetch("/_sidecar/agentes-chat/deliveries/" + encodeURIComponent(idempotencyKey) + "/retry", {
+          method: "POST",
+        });
+        $("acOut").textContent = JSON.stringify(res, null, 2);
+        showToast("Retry concluído: " + res.status + " (HTTP " + res.httpStatus + ").");
+        await loadAgentesChatPanel();
+      } catch (err) { showToast(err.message, true); }
+    };
+
+    $("btnAcRefresh").addEventListener("click", loadAgentesChatPanel);
+
+    $("btnAcSend").addEventListener("click", async () => {
+      try {
+        const event = $("acEventPreset").value;
+        const idempotencyKey = $("acIdempotencyKey").value.trim() || undefined;
+        showToast("Enviando " + event + " para agentes.chat...");
+        const res = await apiFetch("/_sidecar/agentes-chat/events", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event,
+            idempotencyKey,
+            data: { provider: ACTIVE_PROVIDER, source: "erp-sidecar-ui", sampleOrder: "${defaultOrderSample}" },
+          }),
+        });
+        $("acDispatchSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Idempotency-Key</div><div class='kv-val'>" + esc(res.idempotencyKey.slice(0, 18)) + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(res.status) + " (" + esc(res.httpStatus) + ")</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Run ID</div><div class='kv-val'>" + esc(res.runId || "duplicate") + "</div></div>" +
+          "</div>";
+        $("acOut").textContent = JSON.stringify(res, null, 2);
+        $("acJsonDetails").open = false;
+        showToast("Evento agentes.chat processado: " + res.status + " (HTTP " + res.httpStatus + ").");
+        await loadAgentesChatPanel();
+      } catch (err) {
+        $("acDispatchSummary").innerHTML = "";
+        $("acOut").textContent = "Erro: " + err.message;
+        $("acJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
+    $("btnAcDigest").addEventListener("click", async () => {
+      try {
+        showToast("Montando digest operacional zero-quota para agentes.chat...");
+        const res = await apiFetch("/_sidecar/agentes-chat/digest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const d = res.delivery || {};
+        const dig = res.digest || {};
+        $("acDispatchSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Evento</div><div class='kv-val'>" + esc(d.eventType || "-") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Severidade</div><div class='kv-val'>" + esc(dig.severity || "-") + " · " + esc(dig.alertKind || "-") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(d.status || "-") + " (" + esc(d.httpStatus || 0) + ")</div></div>" +
+          "</div>";
+        $("acOut").textContent = JSON.stringify(res, null, 2);
+        $("acJsonDetails").open = false;
+        showToast("Digest enviado ao agentes.chat (" + (dig.severity || "info") + ").");
+        await loadAgentesChatPanel();
+      } catch (err) {
+        $("acDispatchSummary").innerHTML = "";
+        $("acOut").textContent = "Erro: " + err.message;
+        $("acJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
     $("btnObDigest").addEventListener("click", async () => {
       try {
         showToast("Montando digest operacional zero-quota para OpenBot...");
@@ -3149,6 +3355,141 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         $("obDispatchSummary").innerHTML = "";
         $("obOut").textContent = "Erro: " + err.message;
         $("obJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
+    async function loadAgentesChatPanel() {
+      try {
+        const [st, cfg, evs] = await Promise.all([
+          apiFetch("/_sidecar/agentes-chat/status"),
+          apiFetch("/_sidecar/agentes-chat/config"),
+          apiFetch("/_sidecar/agentes-chat/deliveries?limit=25"),
+        ]);
+        const sum = st.deliveriesSummary || {};
+        setNavCount("navAgentesChatBadge", sum.total || 0);
+        $("acStatusStrip").innerHTML =
+          "<div class='kv-grid cols-4'>" +
+          "<div class='kv-item'><div class='kv-label'>Modo</div><div class='kv-val'>" + esc(st.mode || "sandbox") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>HMAC</div><div class='kv-val'>" + (st.signed ? "X-Agentes-Signature" : "Token URL") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Group By</div><div class='kv-val'>" + esc(st.groupBy || "tenantId") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Entregas</div><div class='kv-val'>" + esc(sum.total || 0) + " (" + esc(sum.failed || 0) + " falha)</div></div>" +
+          "</div>";
+
+        const conn = cfg.customMcpConnector || {};
+        $("acMcpSnippet").textContent = JSON.stringify(
+          {
+            name: conn.name,
+            transport: conn.transport,
+            url: conn.url,
+            auth: conn.authOptions,
+          },
+          null,
+          2
+        );
+        if (cfg.skillImport && cfg.skillImport.importUrl) {
+          $("acSkillSnippet").textContent = cfg.skillImport.importUrl;
+        }
+
+        const recipes = (cfg.routineHooks && cfg.routineHooks.recipes) || [];
+        $("acRecipesWrap").innerHTML = recipes.length
+          ? "<div class='tool-list'>" +
+            recipes.map((rc) =>
+              "<div class='tool-chip'>" +
+              "<div class='tool-chip-head'><span class='tool-chip-name'>" + esc(rc.eventType) +
+              "</span><span class='tool-chip-cat'>" + esc(rc.title) + "</span></div>" +
+              "<div class='tool-chip-desc'><code>groupBy: " + esc(rc.groupBy || "tenantId") + "</code> · " +
+              esc(rc.suggestedPrompt || "") + "</div></div>"
+            ).join("") + "</div>"
+          : "<div class='empty' style='padding:4px 0;'>Nenhuma receita disponível.</div>";
+
+        const deliveries = evs.deliveries || [];
+        if (!deliveries.length) {
+          $("acDeliveriesWrap").innerHTML = '<div class="empty">Nenhuma entrega registrada ainda. Clique em <strong>Enviar Digest Operacional</strong> ou <strong>Disparar Evento</strong>.</div>';
+        } else {
+          $("acDeliveriesWrap").innerHTML =
+            "<div class='table-wrap'><table><thead><tr><th class='mono'>Idempotency-Key</th><th class='mono'>Evento</th><th class='mono'>Run ID</th><th>Status</th><th>Ação</th></tr></thead><tbody>" +
+            deliveries.map((d) => {
+              const cls = d.status === "accepted" || d.status === "simulated" ? "ok" : (d.status === "duplicate" ? "accent" : "danger");
+              const safeKey = esc(d.idempotencyKey);
+              return "<tr><td class='mono'>" + esc(d.idempotencyKey.slice(0, 20)) + "</td><td class='mono'>" + esc(d.eventType) +
+                "</td><td class='mono'>" + esc(d.runId ? d.runId.slice(0, 18) : "-") + "</td><td><span class='tag " + cls + "'>" + esc(d.status) +
+                "</span></td><td><button class='small' type='button' data-ikey='" + safeKey + "' onclick='retryAgentesChatDelivery(this.dataset.ikey)'>Reenviar</button></td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    window.retryAgentesChatDelivery = async function(idempotencyKey) {
+      try {
+        showToast("Reenviando entrega " + idempotencyKey + " preservando Idempotency-Key...");
+        const res = await apiFetch("/_sidecar/agentes-chat/deliveries/" + encodeURIComponent(idempotencyKey) + "/retry", {
+          method: "POST",
+        });
+        $("acOut").textContent = JSON.stringify(res, null, 2);
+        showToast("Retry concluído: " + res.status + " (HTTP " + res.httpStatus + ").");
+        await loadAgentesChatPanel();
+      } catch (err) { showToast(err.message, true); }
+    };
+
+    $("btnAcRefresh").addEventListener("click", loadAgentesChatPanel);
+
+    $("btnAcSend").addEventListener("click", async () => {
+      try {
+        const event = $("acEventPreset").value;
+        const idempotencyKey = $("acIdempotencyKey").value.trim() || undefined;
+        showToast("Enviando " + event + " para agentes.chat...");
+        const res = await apiFetch("/_sidecar/agentes-chat/events", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event,
+            idempotencyKey,
+            data: { provider: ACTIVE_PROVIDER, source: "erp-sidecar-ui", sampleOrder: "${defaultOrderSample}" },
+          }),
+        });
+        $("acDispatchSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Idempotency-Key</div><div class='kv-val'>" + esc(res.idempotencyKey.slice(0, 18)) + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(res.status) + " (" + esc(res.httpStatus) + ")</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Run ID</div><div class='kv-val'>" + esc(res.runId || "duplicate") + "</div></div>" +
+          "</div>";
+        $("acOut").textContent = JSON.stringify(res, null, 2);
+        $("acJsonDetails").open = false;
+        showToast("Evento agentes.chat processado: " + res.status + " (HTTP " + res.httpStatus + ").");
+        await loadAgentesChatPanel();
+      } catch (err) {
+        $("acDispatchSummary").innerHTML = "";
+        $("acOut").textContent = "Erro: " + err.message;
+        $("acJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
+    $("btnAcDigest").addEventListener("click", async () => {
+      try {
+        showToast("Montando digest operacional zero-quota para agentes.chat...");
+        const res = await apiFetch("/_sidecar/agentes-chat/digest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const d = res.delivery || {};
+        const dig = res.digest || {};
+        $("acDispatchSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Evento</div><div class='kv-val'>" + esc(d.eventType || "-") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Severidade</div><div class='kv-val'>" + esc(dig.severity || "-") + " · " + esc(dig.alertKind || "-") + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Status</div><div class='kv-val'>" + esc(d.status || "-") + " (" + esc(d.httpStatus || 0) + ")</div></div>" +
+          "</div>";
+        $("acOut").textContent = JSON.stringify(res, null, 2);
+        $("acJsonDetails").open = false;
+        showToast("Digest enviado ao agentes.chat (" + (dig.severity || "info") + ").");
+        await loadAgentesChatPanel();
+      } catch (err) {
+        $("acDispatchSummary").innerHTML = "";
+        $("acOut").textContent = "Erro: " + err.message;
+        $("acJsonDetails").open = true;
         showToast(err.message, true);
       }
     });

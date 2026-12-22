@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, type SidecarConfig } from "./config.js";
 import { LEGAL_NOTICE_PT_BANNER_LINES } from "./legal.js";
+import { AgentesChatService } from "./modules/agentes-chat-service.js";
 import { buildCodexIntegrationBundle } from "./modules/codex-config.js";
 import { formatDoctorReport, runDoctor } from "./modules/doctor.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
@@ -114,6 +115,7 @@ function printBanner(config: SidecarConfig): void {
   console.log(`  MercadoLivre: ${config.mlClientId && config.mlClientSecret ? "LIVE OAUTH2+PKCE" : "SANDBOX MODE"}`);
   console.log(`  EvolutionAPI: ${config.evolutionBaseUrl && config.evolutionApiKey ? `LIVE (${config.evolutionInstance})` : "SANDBOX MODE"}`);
   console.log(`  OpenBot:      ${config.openbotWebhookUrl && config.openbotWebhookSecret ? `LIVE WEBHOOK (${config.openbotAuthMode})` : "SANDBOX / MCP READY"}`);
+  console.log(`  agentes.chat: ${config.agentesChatWebhookUrl ? `LIVE ROUTINE HOOK (${config.agentesChatWebhookSecret ? "signed" : "token-url"}, groupBy=${config.agentesChatGroupBy})` : "SANDBOX / MCP READY"}`);
   console.log(`  Bacen Pix:    ${config.pixClientId && config.pixClientSecret ? `LIVE (${config.pixPsp}, v2.11.0)` : `SANDBOX (${config.pixPsp}, v2.11.0 + Split RTC)`}`);
   console.log(`  RTC Bridge:   ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
   console.log(`  Rate Limit:   ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
@@ -137,6 +139,7 @@ Commands:
   sync           Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
   doctor         Run non-destructive health & security diagnostics (env, storage, OAuth2, integrations)
   openbot-config Print ready-to-use OpenBot MCP, Agent Skill & Webhook Routine configuration
+  agentes-chat-config Print ready-to-use agentes.chat Custom MCP Connector, Skill URL & Routine Hook config
   codex-config   Print ready-to-use Codex CLI (~/.codex/config.toml) & codex mcp add snippets
 
 Options:
@@ -189,6 +192,45 @@ Options:
       console.log("");
       console.log("4) Signed Webhook Routine Env Vars:");
       for (const line of (bundle.webhookRoutines as { envVars: string[] }).envVars) {
+        console.log(`   ${line}`);
+      }
+      console.log("=======================================================================");
+    }
+    return;
+  }
+
+  if (command === "agentes-chat-config") {
+    const config = loadConfig(process.env, overrides);
+    const agentesChat = new AgentesChatService(config, null as never);
+    const bundle = agentesChat.buildIntegrationBundle({ tenantId });
+    if (json) {
+      console.log(JSON.stringify(bundle, null, 2));
+    } else {
+      const connector = bundle.customMcpConnector as {
+        url: string;
+        authOptions: Record<string, unknown>;
+        approvalPolicy: { autoApproveReadOnly: string[]; requireHumanApproval: string[] };
+      };
+      const skill = bundle.skillImport as { importUrl: string; steps: string[] };
+      const hooks = bundle.routineHooks as {
+        recommendedGroupBy: string;
+        envVars: string[];
+      };
+      console.log("ERP Sidecar — agentes.chat Integration Bundle (ADR 0106 + ADR 0186)");
+      console.log("=======================================================================");
+      console.log("1) Custom MCP Connector (Settings -> Connectors -> Add Custom MCP):");
+      console.log(`   URL: ${connector.url}`);
+      console.log(JSON.stringify(connector.authOptions, null, 2));
+      console.log("");
+      console.log("2) Recommended Tool Approvals:");
+      console.log(`   Auto-approve read-only (${connector.approvalPolicy.autoApproveReadOnly.length} tools)`);
+      console.log(`   Require human approval (${connector.approvalPolicy.requireHumanApproval.length} tools): ${connector.approvalPolicy.requireHumanApproval.join(", ")}`);
+      console.log("");
+      console.log("3) Skills Library URL Import (Settings -> Skills -> Import from URL):");
+      console.log(`   ${skill.importUrl}`);
+      console.log("");
+      console.log(`4) Routine Hook Env Vars (Group calls by: ${hooks.recommendedGroupBy}):`);
+      for (const line of hooks.envVars) {
         console.log(`   ${line}`);
       }
       console.log("=======================================================================");

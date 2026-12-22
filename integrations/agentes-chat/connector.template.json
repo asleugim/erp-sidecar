@@ -1,0 +1,83 @@
+{
+  "$schema": "https://agentes.chat/schemas/custom-mcp-connector.template.json",
+  "name": "ERP Sidecar",
+  "description": "Brazilian ERP gateway (Bling v3, Olist/Tiny v3, Conta Azul v2), Mercado Livre, Mercado Pago, Bacen Pix v2.11.0, Evolution API WhatsApp & Receita Federal RTC MCP server.",
+  "transport": "streamable-http",
+  "url": "https://your-erp-sidecar-host/_sidecar/mcp",
+  "auth": {
+    "recommendedApiKeyOption": {
+      "apiKey": "<YOUR_SIDECAR_ADMIN_KEY>",
+      "customHeaders": {
+        "X-Tenant-Id": "default"
+      },
+      "note": "agentes.chat sends API Key as 'Authorization: Bearer <apiKey>'. Do NOT also add 'Authorization' in customHeaders."
+    },
+    "alternativeCustomHeadersOption": {
+      "apiKey": "",
+      "customHeaders": {
+        "X-Sidecar-Key": "<YOUR_SIDECAR_ADMIN_KEY>",
+        "X-Tenant-Id": "default"
+      },
+      "note": "Max 10 custom headers (ADR 0186). Never include reserved headers: host, content-length, content-type, accept, mcp-session-id, mcp-protocol-version, last-event-id."
+    }
+  },
+  "skillImportUrl": "https://raw.githubusercontent.com/asleugim/erp-sidecar/main/integrations/agentes-chat/skills/erp-sidecar/SKILL.md",
+  "approvalPolicy": {
+    "autoApproveReadOnly": [
+      "erp_bi_summary",
+      "erp_sales_daily",
+      "erp_bi_cashflow",
+      "erp_low_stock_products",
+      "erp_lookup_order_status",
+      "erp_lookup_product_stock",
+      "erp_gateway_metrics",
+      "erp_list_webhook_dlq",
+      "erp_api_get",
+      "erp_rtc_status",
+      "erp_rtc_audit_catalog",
+      "erp_rtc_simulate",
+      "erp_mp_reconciliation",
+      "erp_ml_stock_drift",
+      "erp_ml_unanswered_questions",
+      "erp_whatsapp_status",
+      "erp_ca_financial_summary",
+      "erp_ca_nfse_list",
+      "erp_openbot_status",
+      "erp_pix_status",
+      "erp_agentes_chat_status",
+      "erp_agentes_chat_deliveries"
+    ],
+    "optionalApprovalSync": [
+      "erp_sync_now",
+      "erp_mp_sync_payments",
+      "erp_ml_sync"
+    ],
+    "requireHumanApproval": [
+      "erp_mp_create_pix",
+      "erp_pix_create_cob",
+      "erp_pix_create_cobv",
+      "erp_pix_refund",
+      "erp_whatsapp_send_text",
+      "erp_whatsapp_notify_order",
+      "erp_whatsapp_send_pix",
+      "erp_ml_answer_question",
+      "erp_ca_revoke_connection",
+      "erp_openbot_trigger_routine",
+      "erp_agentes_chat_send_event",
+      "erp_agentes_chat_send_digest"
+    ]
+  },
+  "routineHookDefaults": {
+    "method": "POST",
+    "signatureHeader": "X-Agentes-Signature",
+    "signatureFormat": "sha256=<lowercase-hmac-sha256-hex-of-raw-body>",
+    "idempotencyHeader": "Idempotency-Key",
+    "eventHeaders": [
+      "X-Event-Type",
+      "X-Event-Key"
+    ],
+    "recommendedGroupBy": "tenantId",
+    "maxBodyBytes": 262144,
+    "bodyRetentionChars": 16000
+  }
+}

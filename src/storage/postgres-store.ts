@@ -1,6 +1,7 @@
 import pg from "pg";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
+  AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
@@ -352,6 +353,28 @@ export class PostgresStore implements StorageAdapter {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries (tenant_id, updated_at DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries (tenant_id, event_type, updated_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS agentes_chat_deliveries (
+        tenant_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        event_type TEXT NOT NULL DEFAULT '',
+        group_key TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'sandbox',
+        signed BOOLEAN NOT NULL DEFAULT FALSE,
+        target_origin TEXT NOT NULL DEFAULT '',
+        http_status INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'simulated',
+        run_id TEXT NOT NULL DEFAULT '',
+        attempts INTEGER NOT NULL DEFAULT 1,
+        payload_json JSONB NOT NULL,
+        response_snippet TEXT NOT NULL DEFAULT '',
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, idempotency_key)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_created ON agentes_chat_deliveries (tenant_id, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_event ON agentes_chat_deliveries (tenant_id, event_type, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_group ON agentes_chat_deliveries (tenant_id, group_key, updated_at DESC)`,
       `CREATE TABLE IF NOT EXISTS pix_charges (
         tenant_id TEXT NOT NULL,
         txid TEXT NOT NULL,
@@ -1820,6 +1843,104 @@ export class PostgresStore implements StorageAdapter {
     return res.rows.map(mapPgOpenBotDelivery);
   }
 
+  // --- agentes.chat Routine Hook Deliveries (ADR 0106) ---
+
+  async upsertAgentesChatDelivery(record: AgentesChatDeliveryRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO agentes_chat_deliveries (
+         tenant_id, idempotency_key, event_type, group_key, mode, signed, target_origin,
+         http_status, status, run_id, attempts, payload_json, response_snippet,
+         last_error, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16)
+       ON CONFLICT (tenant_id, idempotency_key) DO UPDATE SET
+         event_type = EXCLUDED.event_type,
+         group_key = EXCLUDED.group_key,
+         mode = EXCLUDED.mode,
+         signed = EXCLUDED.signed,
+         target_origin = EXCLUDED.target_origin,
+         http_status = EXCLUDED.http_status,
+         status = EXCLUDED.status,
+         run_id = CASE WHEN EXCLUDED.run_id <> '' THEN EXCLUDED.run_id ELSE agentes_chat_deliveries.run_id END,
+         attempts = EXCLUDED.attempts,
+         payload_json = EXCLUDED.payload_json,
+         response_snippet = EXCLUDED.response_snippet,
+         last_error = EXCLUDED.last_error,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        record.tenantId,
+        record.idempotencyKey,
+        record.eventType,
+        record.groupKey,
+        record.mode,
+        record.signed,
+        record.targetOrigin,
+        record.httpStatus,
+        record.status,
+        record.runId,
+        record.attempts,
+        record.payloadJson,
+        record.responseSnippet,
+        record.lastError,
+        new Date(record.createdAt).toISOString(),
+        new Date(record.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getAgentesChatDelivery(
+    tenantId: string,
+    idempotencyKey: string
+  ): Promise<AgentesChatDeliveryRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, payload_json::TEXT AS payload_json_text
+       FROM agentes_chat_deliveries
+       WHERE tenant_id = $1 AND idempotency_key = $2`,
+      [tenantId, idempotencyKey]
+    );
+    const row = res.rows[0];
+    return row ? mapPgAgentesChatDelivery(row) : null;
+  }
+
+  async listAgentesChatDeliveries(
+    tenantId: string,
+    filters: {
+      eventType?: string;
+      groupKey?: string;
+      status?: "accepted" | "duplicate" | "simulated" | "failed";
+      limit?: number;
+    } = {}
+  ): Promise<AgentesChatDeliveryRecord[]> {
+    const clauses: string[] = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.eventType) {
+      params.push(filters.eventType.trim());
+      clauses.push(`event_type = $${params.length}`);
+    }
+    if (filters.groupKey) {
+      params.push(filters.groupKey.trim());
+      clauses.push(`group_key = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status);
+      clauses.push(`status = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, payload_json::TEXT AS payload_json_text
+       FROM agentes_chat_deliveries
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY updated_at DESC, idempotency_key DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map(mapPgAgentesChatDelivery);
+  }
+
   // --- Bacen Pix API v2.11.0 Charges ---
 
   async upsertPixCharge(record: PixChargeRecord): Promise<void> {
@@ -1976,6 +2097,34 @@ function mapPgOpenBotDelivery(r: Record<string, unknown>): OpenBotDeliveryRecord
     targetOrigin: String(r.target_origin),
     httpStatus: Number(r.http_status),
     status,
+    attempts: Number(r.attempts),
+    payloadJson: String(r.payload_json_text ?? r.payload_json ?? "{}"),
+    responseSnippet: String(r.response_snippet),
+    lastError: String(r.last_error),
+    createdAt: toEpochMs(r.created_at),
+    updatedAt: toEpochMs(r.updated_at),
+  };
+}
+
+function mapPgAgentesChatDelivery(r: Record<string, unknown>): AgentesChatDeliveryRecord {
+  const rawStatus = String(r.status);
+  const status: AgentesChatDeliveryRecord["status"] =
+    rawStatus === "accepted" ||
+    rawStatus === "duplicate" ||
+    rawStatus === "failed"
+      ? rawStatus
+      : "simulated";
+  return {
+    tenantId: String(r.tenant_id),
+    idempotencyKey: String(r.idempotency_key),
+    eventType: String(r.event_type),
+    groupKey: String(r.group_key),
+    mode: String(r.mode) === "live" ? "live" : "sandbox",
+    signed: Boolean(r.signed),
+    targetOrigin: String(r.target_origin),
+    httpStatus: Number(r.http_status),
+    status,
+    runId: String(r.run_id),
     attempts: Number(r.attempts),
     payloadJson: String(r.payload_json_text ?? r.payload_json ?? "{}"),
     responseSnippet: String(r.response_snippet),

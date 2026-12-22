@@ -5,7 +5,9 @@ import { loadConfig, type ErpProviderId, type SidecarConfig } from "../config.js
 import { stripTrailingSlashes } from "../core/url-utils.js";
 import { getPixPspPreset } from "../providers/pix-psps.js";
 import { inspectMtlsCertificate } from "./bacen-pix-service.js";
+import { validateAgentesChatWebhookUrl } from "./agentes-chat-service.js";
 import { validateOpenBotWebhookUrl } from "./openbot-service.js";
+import { isValidAgentesChatWebhookSecret } from "../storage/crypto.js";
 import { PostgresStore, type PgQueryExecutor } from "../storage/postgres-store.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
 import type { StorageAdapter, StorageHealthResult, TokenStatusSummary } from "../storage/types.js";
@@ -87,6 +89,8 @@ const SECRET_ENV_KEYS = [
   "EVOLUTION_WEBHOOK_TOKEN",
   "OPENBOT_WEBHOOK_SECRET",
   "OPENBOT_WEBHOOK_URL",
+  "AGENTES_CHAT_WEBHOOK_SECRET",
+  "AGENTES_CHAT_WEBHOOK_URL",
   "PIX_CLIENT_SECRET",
   "PIX_PFX_PASSPHRASE",
   "PIX_KEY_PEM_BASE64",
@@ -200,6 +204,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   checks.push(await checkMercadoPagoIntegration(config, fetchImpl, timeoutMs, secrets));
   checks.push(await checkEvolutionIntegration(config, fetchImpl, timeoutMs, secrets));
   checks.push(checkOpenBotIntegration(config, secrets));
+  checks.push(checkAgentesChatIntegration(config, secrets));
   checks.push(checkBacenPixIntegration(config, nowMs, secrets));
 
   return buildReport({
@@ -1400,6 +1405,111 @@ function checkOpenBotIntegration(
   };
 }
 
+function checkAgentesChatIntegration(
+  config: SidecarConfig,
+  secrets: Set<string>
+): DoctorCheckResult {
+  const hasUrl = Boolean(config.agentesChatWebhookUrl);
+  const hasSecret = Boolean(config.agentesChatWebhookSecret);
+
+  if (!hasUrl && !hasSecret) {
+    return {
+      id: "integration.agentes_chat",
+      name: "agentes.chat Routine Hook Bridge",
+      category: "integration",
+      status: "pass",
+      message:
+        "agentes.chat Routine Hook Bridge not configured (running in local sandbox mode; Custom MCP /_sidecar/mcp ready; skipped).",
+      details: { configured: false, skipped: true },
+    };
+  }
+
+  if (!hasUrl) {
+    return {
+      id: "integration.agentes_chat",
+      name: "agentes.chat Routine Hook Bridge",
+      category: "integration",
+      status: "warn",
+      message:
+        "AGENTES_CHAT_WEBHOOK_SECRET is set, but AGENTES_CHAT_WEBHOOK_URL is missing. Set the routine hook URL (/api/hooks/<token>) to enable live dispatch.",
+      details: {
+        configured: false,
+        hasWebhookUrl: false,
+        hasSigningSecret: true,
+      },
+    };
+  }
+
+  const urlCheck = validateAgentesChatWebhookUrl(config.agentesChatWebhookUrl!);
+  if (!urlCheck.valid) {
+    return {
+      id: "integration.agentes_chat",
+      name: "agentes.chat Routine Hook Bridge",
+      category: "integration",
+      status: "fail",
+      message: sanitizeText(urlCheck.reason ?? "Invalid AGENTES_CHAT_WEBHOOK_URL.", secrets),
+      details: {
+        configured: false,
+        hasWebhookUrl: true,
+        hasSigningSecret: hasSecret,
+      },
+    };
+  }
+
+  if (hasSecret && !isValidAgentesChatWebhookSecret(config.agentesChatWebhookSecret!)) {
+    return {
+      id: "integration.agentes_chat",
+      name: "agentes.chat Routine Hook Bridge",
+      category: "integration",
+      status: "fail",
+      message:
+        "AGENTES_CHAT_WEBHOOK_SECRET has invalid format (agentes.chat ADR 0106 requires 8..512 non-whitespace characters).",
+      details: {
+        configured: false,
+        hasWebhookUrl: true,
+        hasSigningSecret: false,
+        targetOrigin: urlCheck.redactedTarget,
+      },
+    };
+  }
+
+  if (!urlCheck.matchesCanonicalHookPath) {
+    return {
+      id: "integration.agentes_chat",
+      name: "agentes.chat Routine Hook Bridge",
+      category: "integration",
+      status: "warn",
+      message: `agentes.chat URL (${urlCheck.redactedTarget}) is valid but does not match canonical /api/hooks/<43-char-token> path. Verify if behind a custom reverse proxy.`,
+      details: {
+        configured: true,
+        targetOrigin: urlCheck.redactedTarget,
+        signed: hasSecret,
+        matchesCanonicalHookPath: false,
+        autoForward: config.agentesChatAutoForward,
+        groupBy: config.agentesChatGroupBy,
+      },
+    };
+  }
+
+  return {
+    id: "integration.agentes_chat",
+    name: "agentes.chat Routine Hook Bridge",
+    category: "integration",
+    status: "pass",
+    message: `agentes.chat Routine Hook Bridge configured (${urlCheck.redactedTarget}, signed=${hasSecret}, groupBy=${config.agentesChatGroupBy}, autoForward=${config.agentesChatAutoForward}). Non-destructive check passed (no routine triggered).`,
+    details: {
+      configured: true,
+      targetOrigin: urlCheck.redactedTarget,
+      signed: hasSecret,
+      matchesCanonicalHookPath: true,
+      autoForward: config.agentesChatAutoForward,
+      eventPrefix: config.agentesChatEventPrefix,
+      groupBy: config.agentesChatGroupBy,
+      maxAttempts: config.agentesChatMaxAttempts,
+    },
+  };
+}
+
 function checkBacenPixIntegration(
   config: SidecarConfig,
   nowMs: number,
@@ -1575,6 +1685,8 @@ function addConfigSecrets(config: SidecarConfig, secrets: Set<string>): void {
     config.evolutionWebhookToken,
     config.openbotWebhookSecret,
     config.openbotWebhookUrl,
+    config.agentesChatWebhookSecret,
+    config.agentesChatWebhookUrl,
     config.pixClientSecret,
     config.pixPfxPassphrase,
     config.pixKeyPemBase64,

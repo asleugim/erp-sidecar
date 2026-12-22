@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   APP_MINOR_LABEL,
   APP_VERSION,
+  AGENTES_CHAT_BODY_RETENTION_CHARS,
+  AGENTES_CHAT_MAX_BODY_BYTES,
   bbPixPreset,
   blingV3Preset,
   buildCodexIntegrationBundle,
@@ -24,6 +26,7 @@ import {
   generatePkcePair,
   getPixPspPreset,
   getProviderPreset,
+  isValidAgentesChatWebhookSecret,
   isValidAlphanumericCnpj,
   isValidFiscalAccessKey,
   isValidPixTxId,
@@ -34,11 +37,13 @@ import {
   normalizeBrazilPhone,
   normalizeContaAzulPageSize,
   PostgresStore,
+  redactAgentesChatWebhookTarget,
   redactOpenBotWebhookTarget,
   registerPixPspPreset,
   registerProviderPreset,
   resolveEvolutionRemoteJid,
   runDoctor,
+  signAgentesChatWebhook,
   signBlingWebhook,
   signContaAzulWebhook,
   signMercadoPagoWebhook,
@@ -48,13 +53,16 @@ import {
   splitDateRangeIntoYearlyChunks,
   SqliteStore,
   UpstreamTimeoutError,
+  validateAgentesChatWebhookUrl,
   validateOpenBotWebhookUrl,
+  verifyAgentesChatWebhookSignature,
   verifyBlingWebhookSignature,
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
   verifyOpenBotWebhookSignature,
   verifyPixBrCodeCrc,
   type AccessLogEntry,
+  type AgentesChatFetcher,
   type BacenPixFetcher,
   type DoctorFetcher,
   type OpenBotFetcher,
@@ -435,7 +443,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(33);
+    expect(infoJson.toolsCount).toBe(37);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -4610,7 +4618,7 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
     const liveToolNames = rt.mcp.listTools().map((t) => t.name);
     const fileToolNames = toolDefs.tools.map((t) => t.name);
     expect(fileToolNames).toEqual(liveToolNames);
-    expect(fileToolNames.length).toBe(33);
+    expect(fileToolNames.length).toBe(37);
 
     const cashflowTool = toolDefs.tools.find((t) => t.name === "erp_bi_cashflow");
     expect(cashflowTool?.inputSchema.properties).toHaveProperty("from");
@@ -4936,6 +4944,467 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
         }
       }
     }
+  });
+
+  it("validates & signs agentes.chat Routine Hooks (ADR 0106), redacts /api/hooks/<token>, enforces 256 KiB cap and 16k truncation warning, and handles sandbox/live/retry flows", async () => {
+    // 1. Secret format & direct-raw-body HMAC-SHA256 signing (ADR 0106)
+    const testSecret = `agentes-hook-secret-${"k".repeat(16)}`;
+    expect(isValidAgentesChatWebhookSecret("short")).toBe(false);
+    expect(isValidAgentesChatWebhookSecret("has spaces inside")).toBe(false);
+    expect(isValidAgentesChatWebhookSecret(testSecret)).toBe(true);
+
+    const rawBody = JSON.stringify({ event: "erp.ops.alert", tenantId: "loja-a" });
+    const signed = signAgentesChatWebhook({ rawBody, secret: testSecret });
+    expect(signed.algorithm).toBe("hmac-sha256");
+    expect(signed.signatureHeader).toMatch(/^sha256=[a-f0-9]{64}$/);
+    expect(
+      verifyAgentesChatWebhookSignature({
+        rawBody,
+        signatureHeader: signed.signatureHeader,
+        secret: testSecret,
+      }).valid
+    ).toBe(true);
+    expect(
+      verifyAgentesChatWebhookSignature({
+        rawBody: `${rawBody} `,
+        signatureHeader: signed.signatureHeader,
+        secret: testSecret,
+      }).valid
+    ).toBe(false);
+    expect(
+      verifyAgentesChatWebhookSignature({
+        rawBody,
+        signatureHeader: "md5=deadbeef",
+        secret: testSecret,
+      }).valid
+    ).toBe(false);
+
+    // 2. Fail-closed URL validation & 43-char hook token redaction
+    const token43 = "AbCdEf0123456789_-" + "x".repeat(25);
+    expect(token43.length).toBe(43);
+    const canonicalUrl = `https://chat.empresa.example.com/api/hooks/${token43}`;
+    const validRes = validateAgentesChatWebhookUrl(canonicalUrl);
+    expect(validRes.valid).toBe(true);
+    expect(validRes.matchesCanonicalHookPath).toBe(true);
+    expect(validRes.redactedTarget).toBe("https://chat.empresa.example.com/api/hooks/[REDACTED]");
+    expect(validRes.redactedTarget).not.toContain(token43);
+    expect(redactAgentesChatWebhookTarget(canonicalUrl)).toBe(
+      "https://chat.empresa.example.com/api/hooks/[REDACTED]"
+    );
+
+    expect(validateAgentesChatWebhookUrl("http://chat.empresa.example.com/api/hooks/abc").valid).toBe(false);
+    expect(validateAgentesChatWebhookUrl("http://127.0.0.1:3000/api/hooks/" + token43).valid).toBe(true);
+    expect(validateAgentesChatWebhookUrl("https://user:pass@chat.empresa.example.com/api/hooks/" + token43).valid).toBe(false);
+    expect(validateAgentesChatWebhookUrl(`https://chat.empresa.example.com/api/hooks/${token43}?token=leak`).valid).toBe(false);
+
+    // 3. Sandbox HTTP flow: sendEvent, duplicate Idempotency-Key, 16k warning, 256 KiB cap, digest & retry
+    const sandboxRt = createTestRuntime({ gatewayMode: "sandbox" });
+    await sandboxRt.init();
+    await sandboxRt.syncEngine.syncAll("default", "all");
+    await sandboxRt.mercadoLivre.syncListingsAndQuestions("default");
+    await sandboxRt.mercadoPago.syncPayments("default");
+
+    const ev1 = await sandboxRt.app.request("/_sidecar/agentes-chat/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        event: "erp.order.created",
+        groupKey: "loja-centro",
+        idempotencyKey: "erp-order-10042",
+        data: { order: "10042", total: 499.9 },
+      }),
+    });
+    expect(ev1.status).toBe(202);
+    const ev1Json = (await ev1.json()) as {
+      ok: boolean;
+      mode: string;
+      status: string;
+      runId: string | null;
+      duplicate: boolean;
+      groupKey: string;
+      bodyTruncationWarning: boolean;
+    };
+    expect(ev1Json.ok).toBe(true);
+    expect(ev1Json.mode).toBe("sandbox");
+    expect(ev1Json.status).toBe("simulated");
+    expect(ev1Json.runId).toMatch(/^run_sandbox_/);
+    expect(ev1Json.duplicate).toBe(false);
+    expect(ev1Json.groupKey).toBe("loja-centro");
+    expect(ev1Json.bodyTruncationWarning).toBe(false);
+
+    // Reusing same Idempotency-Key triggers duplicate status
+    const evDup = await sandboxRt.app.request("/_sidecar/agentes-chat/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        event: "erp.order.created",
+        idempotencyKey: "erp-order-10042",
+        data: { order: "10042" },
+      }),
+    });
+    expect(evDup.status).toBe(202);
+    const evDupJson = (await evDup.json()) as { status: string; duplicate: boolean; runId: string | null };
+    expect(evDupJson.status).toBe("duplicate");
+    expect(evDupJson.duplicate).toBe(true);
+    expect(evDupJson.runId).toBeNull();
+
+    // > 16,000 chars sets bodyTruncationWarning=true
+    const bigButValid = await sandboxRt.agentesChat.sendEvent({
+      event: "erp.ops.large",
+      data: { note: "a".repeat(AGENTES_CHAT_BODY_RETENTION_CHARS + 500) },
+    });
+    expect(bigButValid.ok).toBe(true);
+    expect(bigButValid.bodyTruncationWarning).toBe(true);
+
+    // > 256 KiB rejected with HTTP 400
+    const tooBigRes = await sandboxRt.app.request("/_sidecar/agentes-chat/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        event: "erp.ops.too_big",
+        data: { blob: "z".repeat(AGENTES_CHAT_MAX_BODY_BYTES + 1024) },
+      }),
+    });
+    expect(tooBigRes.status).toBe(400);
+
+    // Zero-quota operational digest includes Pix + BI + ML + MP + cashflow
+    const digestRes = await sandboxRt.app.request("/_sidecar/agentes-chat/digest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ lowStockThreshold: 10 }),
+    });
+    expect(digestRes.status).toBe(202);
+    const digestJson = (await digestRes.json()) as {
+      delivery: { ok: boolean; eventType: string; bodyTruncationWarning: boolean };
+      digest: { kpis: { pixActiveCount: number; pixSettledCount: number; ordersCount: number } };
+    };
+    expect(digestJson.delivery.ok).toBe(true);
+    expect(digestJson.delivery.bodyTruncationWarning).toBe(false);
+    expect(digestJson.digest.kpis.ordersCount).toBeGreaterThan(0);
+    expect(typeof digestJson.digest.kpis.pixActiveCount).toBe("number");
+
+    // Retry endpoint replays exact idempotencyKey
+    const retryRes = await sandboxRt.app.request(
+      "/_sidecar/agentes-chat/deliveries/erp-order-10042/retry",
+      { method: "POST" }
+    );
+    expect(retryRes.status).toBe(200);
+
+    // 4. Live mode with mocked fetcher: signed headers, 429 Retry-After preserving exact Idempotency-Key & body,
+    // 202 { runId, duplicate } parsing, plus auto-forward from ERP & Bacen Pix webhooks
+    const capturedCalls: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body: string;
+    }> = [];
+    let attemptCounter = 0;
+    const mockFetcher: AgentesChatFetcher = async (url, init) => {
+      attemptCounter++;
+      capturedCalls.push({
+        url,
+        headers: init?.headers ?? {},
+        body: init?.body ?? "",
+      });
+      if (attemptCounter === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: (n) => (n.toLowerCase() === "retry-after" ? "0" : null) },
+          text: async () => "rate limited",
+        };
+      }
+      if (attemptCounter === 2) {
+        return {
+          ok: true,
+          status: 202,
+          text: async () => JSON.stringify({ runId: "run_live_001", duplicate: false }),
+        };
+      }
+      return {
+        ok: true,
+        status: 202,
+        text: async () => JSON.stringify({ runId: null, duplicate: true }),
+      };
+    };
+
+    const liveRt = createTestRuntime(
+      {
+        agentesChatWebhookUrl: canonicalUrl,
+        agentesChatWebhookSecret: testSecret,
+        agentesChatRetryBaseDelayMs: 0,
+        agentesChatMaxAttempts: 3,
+        agentesChatAutoForward: true,
+      },
+      { agentesChatFetcher: mockFetcher }
+    );
+    await liveRt.init();
+
+    const liveSend = await liveRt.agentesChat.sendEvent({
+      tenantId: "empresa-sp",
+      event: "erp.ops.alert",
+      groupKey: "empresa-sp",
+      idempotencyKey: "live-alert-42",
+      data: { severity: "critical", sku: "CAF-001" },
+    });
+    expect(liveSend.ok).toBe(true);
+    expect(liveSend.mode).toBe("live");
+    expect(liveSend.signed).toBe(true);
+    expect(liveSend.status).toBe("accepted");
+    expect(liveSend.runId).toBe("run_live_001");
+    expect(liveSend.attempts).toBe(2);
+    expect(liveSend.targetOrigin).toBe("https://chat.empresa.example.com/api/hooks/[REDACTED]");
+    expect(capturedCalls.length).toBe(2);
+    // Exact Idempotency-Key, raw body bytes, and X-Agentes-Signature preserved across retry
+    expect(capturedCalls[0]!.headers["Idempotency-Key"]).toBe("live-alert-42");
+    expect(capturedCalls[1]!.headers["Idempotency-Key"]).toBe("live-alert-42");
+    expect(capturedCalls[0]!.body).toBe(capturedCalls[1]!.body);
+    expect(capturedCalls[1]!.headers["X-Event-Type"]).toBe("erp.ops.alert");
+    expect(capturedCalls[1]!.headers["X-Event-Key"]).toBe("erp.ops.alert");
+    expect(
+      verifyAgentesChatWebhookSignature({
+        rawBody: capturedCalls[1]!.body,
+        signatureHeader: capturedCalls[1]!.headers["X-Agentes-Signature"],
+        secret: testSecret,
+      }).valid
+    ).toBe(true);
+
+    // Third call returns { runId: null, duplicate: true } -> marked duplicate
+    const dupLive = await liveRt.agentesChat.sendEvent({
+      tenantId: "empresa-sp",
+      event: "erp.ops.alert",
+      idempotencyKey: "live-alert-42",
+      data: { severity: "critical" },
+    });
+    expect(dupLive.ok).toBe(true);
+    expect(dupLive.status).toBe("duplicate");
+    expect(dupLive.duplicate).toBe(true);
+
+    // Auto-forward from verified Bling webhook
+    const beforeWebhookCalls = capturedCalls.length;
+    const blingPayload = JSON.stringify({
+      eventId: "bling-evt-ac-901",
+      date: "2026-12-22T15:00:00Z",
+      version: "v1",
+      event: "stock.updated",
+      companyId: "comp-1",
+      data: { produto: { id: 101 }, saldoFisicoTotal: 3 },
+    });
+    const blingSig = signBlingWebhook(blingPayload, liveRt.config.blingClientSecret);
+    const whRes = await liveRt.app.request("/_sidecar/webhooks/bling", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": blingSig,
+      },
+      body: blingPayload,
+    });
+    expect(whRes.status).toBe(200);
+    await liveRt.agentesChat.flushPendingForwards();
+    expect(capturedCalls.length).toBe(beforeWebhookCalls + 1);
+    const forwardedCall = capturedCalls[capturedCalls.length - 1]!;
+    expect(forwardedCall.headers["X-Event-Type"]).toBe("erp.stock.updated");
+    expect(forwardedCall.headers["Idempotency-Key"]).toBe("erp-bling-v3-bling-evt-ac-901");
+  });
+
+  it("exposes agentes.chat MCP tools with tenant scoping, approval-policy lockstep, doctor zero-secret-leak, Postgres RLS parity, and valid SKILL.md frontmatter", async () => {
+    const rt = createTestRuntime({ gatewayMode: "sandbox" });
+    await rt.init();
+    await rt.syncEngine.syncAll("loja-1", "all");
+
+    // 1. MCP tools enforce strict fail-closed tenant scoping
+    const crossTenantResp = await rt.mcp.handleJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: {
+          name: "erp_agentes_chat_send_event",
+          arguments: {
+            tenantId: "loja-2",
+            event: "erp.ops.alert",
+          },
+        },
+      },
+      { scopedTenantId: "loja-1" }
+    );
+    expect((crossTenantResp?.result as { isError?: boolean }).isError).toBe(true);
+
+    const sendResp = await rt.mcp.handleJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "erp_agentes_chat_send_event",
+          arguments: {
+            event: "erp.ops.alert",
+            groupKey: "loja-1",
+            idempotencyKey: "mcp-ac-1",
+            data: { check: true },
+          },
+        },
+      },
+      { scopedTenantId: "loja-1" }
+    );
+    expect(sendResp?.error).toBeUndefined();
+    const sendText = (
+      sendResp?.result as { content: Array<{ text: string }> }
+    ).content[0]!.text;
+    const sendData = JSON.parse(sendText) as { ok: boolean; idempotencyKey: string };
+    expect(sendData.ok).toBe(true);
+    expect(sendData.idempotencyKey).toBe("mcp-ac-1");
+
+    const delivResp = await rt.mcp.handleJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: {
+          name: "erp_agentes_chat_deliveries",
+          arguments: { limit: 10 },
+        },
+      },
+      { scopedTenantId: "loja-1" }
+    );
+    const delivData = JSON.parse(
+      (delivResp?.result as { content: Array<{ text: string }> }).content[0]!.text
+    ) as { count: number; deliveries: Array<{ idempotencyKey: string }> };
+    expect(delivData.count).toBe(1);
+    expect(delivData.deliveries[0]!.idempotencyKey).toBe("mcp-ac-1");
+
+    const digestResp = await rt.mcp.handleJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: {
+          name: "erp_agentes_chat_send_digest",
+          arguments: { lowStockThreshold: 10 },
+        },
+      },
+      { scopedTenantId: "loja-1" }
+    );
+    const digestData = JSON.parse(
+      (digestResp?.result as { content: Array<{ text: string }> }).content[0]!.text
+    ) as { delivery: { ok: boolean } };
+    expect(digestData.delivery.ok).toBe(true);
+
+    const delivLoja1 = await rt.store.listAgentesChatDeliveries("loja-1");
+    const delivLoja2 = await rt.store.listAgentesChatDeliveries("loja-2");
+    expect(delivLoja1.length).toBe(2);
+    expect(delivLoja2.length).toBe(0);
+
+    const statusResp = await rt.mcp.handleJsonRpc(
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "erp_agentes_chat_status",
+          arguments: { includeConfig: true },
+        },
+      },
+      { scopedTenantId: "loja-1" }
+    );
+    const statusPayload = JSON.parse(
+      (statusResp?.result as { content: Array<{ text: string }> }).content[0]!.text
+    ) as {
+      recentDeliveriesCount: number;
+      integrationBundle: {
+        customMcpConnector: {
+          approvalPolicy: {
+            autoApproveReadOnly: string[];
+            optionalApprovalSync: string[];
+            requireHumanApproval: string[];
+          };
+        };
+      };
+    };
+    expect(statusPayload.recentDeliveriesCount).toBe(2);
+
+    // 2. Lockstep: every tool in approvalPolicy exists in live MCP server and covers all 37 tools
+    const liveToolSet = new Set(rt.mcp.listTools().map((t) => t.name));
+    const policy = statusPayload.integrationBundle.customMcpConnector.approvalPolicy;
+    const allPolicyTools = [
+      ...policy.autoApproveReadOnly,
+      ...policy.optionalApprovalSync,
+      ...policy.requireHumanApproval,
+    ];
+    for (const toolName of allPolicyTools) {
+      expect(liveToolSet.has(toolName)).toBe(true);
+    }
+    expect(new Set(allPolicyTools).size).toBe(liveToolSet.size);
+
+    // 3. Doctor zero-secret-leak check for 43-char hook token + signing secret
+    const secretToken43 = "SecretToken0123456789_-AbCdEfGhIjKlMnOpQrSt";
+    expect(secretToken43.length).toBe(43);
+    const secretSigningKey = "ac_signing_key_very_secret_987654321";
+    const docReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        AGENTES_CHAT_WEBHOOK_URL: `https://chat.demo.example.com/api/hooks/${secretToken43}`,
+        AGENTES_CHAT_WEBHOOK_SECRET: secretSigningKey,
+      },
+    });
+    const acCheck = docReport.checks.find((ch) => ch.id === "integration.agentes_chat");
+    expect(acCheck?.status).toBe("pass");
+    const serialized = JSON.stringify(docReport) + "\n" + formatDoctorReport(docReport);
+    expect(serialized).not.toContain(secretToken43);
+    expect(serialized).not.toContain(secretSigningKey);
+    expect(serialized).toContain("https://chat.demo.example.com/api/hooks/[REDACTED]");
+
+    // 4. PostgresStore & SQL schema RLS parity for agentes_chat_deliveries
+    const pgSql = readFileSync("integrations/sql/postgres-supabase-schema.sql", "utf8");
+    expect(pgSql).toContain("CREATE TABLE IF NOT EXISTS agentes_chat_deliveries");
+    expect(pgSql).toContain("ALTER TABLE agentes_chat_deliveries ENABLE ROW LEVEL SECURITY;");
+
+    const executedSql: string[] = [];
+    const mockExecutor: PgQueryExecutor = {
+      async query(text) {
+        executedSql.push(text);
+        return { rows: [], rowCount: 0 };
+      },
+      async end() {},
+    };
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://localhost:5432/erp",
+      executor: mockExecutor,
+    });
+    await pgStore.init();
+    expect(executedSql.some((q) => q.includes("CREATE TABLE IF NOT EXISTS agentes_chat_deliveries"))).toBe(true);
+
+    // 5. SKILL.md frontmatter satisfies agentes.chat packages/engine/src/skills.ts rules
+    const skillMd = readFileSync(
+      "integrations/agentes-chat/skills/erp-sidecar/SKILL.md",
+      "utf8"
+    );
+    const fmMatch = skillMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    expect(fmMatch?.[1]).toBeTruthy();
+    const nameMatch = fmMatch![1]!.match(/^name:\s*(.+)$/m);
+    const descMatch = fmMatch![1]!.match(/^description:\s*"?(.+?)"?$/m);
+    expect(nameMatch?.[1]?.trim()).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    expect((nameMatch?.[1]?.trim().length ?? 0) <= 64).toBe(true);
+    expect((descMatch?.[1]?.trim().length ?? 0) >= 1).toBe(true);
+    expect((descMatch?.[1]?.trim().length ?? 0) <= 1024).toBe(true);
+
+    // 6. connector.template.json valid & aligned
+    const connTpl = JSON.parse(
+      readFileSync("integrations/agentes-chat/connector.template.json", "utf8")
+    ) as {
+      transport: string;
+      approvalPolicy: {
+        autoApproveReadOnly: string[];
+        optionalApprovalSync: string[];
+        requireHumanApproval: string[];
+      };
+    };
+    expect(connTpl.transport).toBe("streamable-http");
+    expect(
+      connTpl.approvalPolicy.autoApproveReadOnly.length +
+        connTpl.approvalPolicy.optionalApprovalSync.length +
+        connTpl.approvalPolicy.requireHumanApproval.length
+    ).toBe(liveToolSet.size);
   });
 });
 

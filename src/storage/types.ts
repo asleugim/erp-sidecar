@@ -219,6 +219,25 @@ export interface OpenBotDeliveryRecord {
   updatedAt: number;
 }
 
+export interface AgentesChatDeliveryRecord {
+  tenantId: string;
+  idempotencyKey: string;
+  eventType: string;
+  groupKey: string;
+  mode: "sandbox" | "live";
+  signed: boolean;
+  targetOrigin: string;
+  httpStatus: number;
+  status: "accepted" | "duplicate" | "simulated" | "failed";
+  runId: string;
+  attempts: number;
+  payloadJson: string;
+  responseSnippet: string;
+  lastError: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface PixChargeRecord {
   tenantId: string;
   txid: string;
@@ -439,6 +458,22 @@ export interface StorageAdapter {
       limit?: number;
     }
   ): MaybePromise<OpenBotDeliveryRecord[]>;
+
+  // agentes.chat Routine Hook Deliveries & Idempotency-Key Log (ADR 0106)
+  upsertAgentesChatDelivery(record: AgentesChatDeliveryRecord): MaybePromise<void>;
+  getAgentesChatDelivery(
+    tenantId: string,
+    idempotencyKey: string
+  ): MaybePromise<AgentesChatDeliveryRecord | null>;
+  listAgentesChatDeliveries(
+    tenantId: string,
+    filters?: {
+      eventType?: string;
+      groupKey?: string;
+      status?: "accepted" | "duplicate" | "simulated" | "failed";
+      limit?: number;
+    }
+  ): MaybePromise<AgentesChatDeliveryRecord[]>;
 
   // Bacen Pix API v2.11.0 Charges Mirror (Cob / CobV + Tax Split)
   upsertPixCharge(record: PixChargeRecord): MaybePromise<void>;

@@ -521,3 +521,80 @@ export function signStandardWebhook(params: {
     webhookSignature: `v1,${digestB64}`,
   };
 }
+
+const AGENTES_CHAT_SECRET_RE = /^\S{8,512}$/;
+
+/**
+ * Validates an agentes.chat Routine Hook signing secret per ADR 0106:
+ * 8..512 non-whitespace characters.
+ */
+export function isValidAgentesChatWebhookSecret(secret: string): boolean {
+  return AGENTES_CHAT_SECRET_RE.test(secret);
+}
+
+/**
+ * Signs an outgoing agentes.chat Routine Hook request (ADR 0106):
+ * - Header: `X-Agentes-Signature: sha256=<lowercase-hex>` (also compatible with `X-Hub-Signature-256`)
+ * - Signed bytes: raw UTF-8 HTTP request body directly (no timestamp prefix)
+ * - Algorithm: HMAC-SHA256
+ */
+export function signAgentesChatWebhook(params: {
+  rawBody: string | Buffer;
+  secret: string;
+}): {
+  signatureHeader: string;
+  signatureHex: string;
+  algorithm: "hmac-sha256";
+} {
+  if (!isValidAgentesChatWebhookSecret(params.secret)) {
+    throw new Error(
+      "Invalid agentes.chat webhook secret: expected 8..512 non-whitespace characters."
+    );
+  }
+  const rawBuf = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody
+    : Buffer.from(params.rawBody, "utf8");
+  const signatureHex = crypto
+    .createHmac("sha256", params.secret)
+    .update(rawBuf)
+    .digest("hex");
+
+  return {
+    signatureHeader: `sha256=${signatureHex}`,
+    signatureHex,
+    algorithm: "hmac-sha256",
+  };
+}
+
+/**
+ * Timing-safe verification of agentes.chat `X-Agentes-Signature` / `X-Hub-Signature-256`
+ * (`sha256=<hex>`) over raw request body bytes.
+ */
+export function verifyAgentesChatWebhookSignature(params: {
+  rawBody: string | Buffer;
+  signatureHeader: string | undefined | null;
+  secret: string;
+}): { valid: boolean; reason?: string } {
+  const sigHeader = (params.signatureHeader ?? "").trim();
+  if (!sigHeader) {
+    return { valid: false, reason: "Missing X-Agentes-Signature header." };
+  }
+  if (!sigHeader.toLowerCase().startsWith("sha256=")) {
+    return { valid: false, reason: "X-Agentes-Signature must start with 'sha256='." };
+  }
+  const providedHex = sigHeader.slice(7).trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(providedHex)) {
+    return { valid: false, reason: "X-Agentes-Signature must contain a 64-char hex digest." };
+  }
+  if (!isValidAgentesChatWebhookSecret(params.secret)) {
+    return { valid: false, reason: "Invalid agentes.chat webhook secret format." };
+  }
+  const expected = signAgentesChatWebhook({
+    rawBody: params.rawBody,
+    secret: params.secret,
+  });
+  const valid = timingSafeStringEqual(expected.signatureHex, providedHex);
+  return valid
+    ? { valid: true }
+    : { valid: false, reason: "agentes.chat HMAC-SHA256 signature mismatch." };
+}

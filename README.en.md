@@ -1,6 +1,6 @@
 # ERP Sidecar
 
-**Open-source (MIT) multi-ERP smart proxy, Banco Central do Brasil Pix API (`v2.11.0`) mTLS gateway, single-flight OAuth 2.0 (+ PKCE) token manager, zero-quota SQL/BI mirror, and native MCP server (33 tools) for Brazilian commerce, payments, and tax compliance infrastructure.**
+**Open-source (MIT) multi-ERP smart proxy, Banco Central do Brasil Pix API (`v2.11.0`) mTLS gateway, single-flight OAuth 2.0 (+ PKCE) token manager, zero-quota SQL/BI mirror, and native MCP server (37 tools) for Brazilian commerce, payments, and tax compliance infrastructure.**
 
 [![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml)
@@ -60,7 +60,7 @@ Production integrations across Brazilian ERPs, banks, marketplaces, and tax APIs
 
 ## 60-Second Quickstart (Zero External Accounts Required)
 
-Every integration ships with a **built-in local sandbox** (Bling v3, Olist/Tiny v3, Conta Azul v2, Bacen Pix v2.11.0, Mercado Pago, Mercado Livre, Evolution API, RFB RTC, and OpenBot).
+Every integration ships with a **built-in local sandbox** (Bling v3, Olist/Tiny v3, Conta Azul v2, Bacen Pix v2.11.0, Mercado Pago, Mercado Livre, Evolution API, RFB RTC, OpenBot, and agentes.chat).
 
 ### 1. Instant via `npx` (Node.js `>= 22.5`)
 
@@ -132,6 +132,7 @@ const res = await sidecar.proxy.forward({
 │  Channels & Agents   • Mercado Livre (PKCE, <500ms webhooks, vw_ml_stock_drift, Q&A)     │
 │                      • Evolution API v2 (WhatsApp @lid->PN, anti-ban, post-sale bot)     │
 │                      • OpenBot Bridge (X-OpenBot-Signature HMAC, digests, Agent Skill)   │
+│                      • agentes.chat Bridge (Routine Hooks ADR 0106, Custom MCP ADR 0186) │
 │                                                                                          │
 │  SQL Mirror & UI     • Embedded node:sqlite OR PostgreSQL / Supabase (Supavisor + RLS)   │
 │                      • Zero-CDN Web Console (/_sidecar/ui) + Prometheus Metrics          │
@@ -153,6 +154,7 @@ const res = await sidecar.proxy.forward({
 | **Mercado Livre** | OAuth 2.0 + PKCE `S256`, `< 500ms` fast-ACK webhooks + `/missed_feeds`, oversell guard (`vw_ml_stock_drift`) with 1-click `ERP -> ML` stock sync, and pre-sale Q&A enriched with real ERP inventory | `/_sidecar/webhooks/mercadolivre`, `/_sidecar/mercadolivre/stock-drift`, `/_sidecar/mercadolivre/questions` |
 | **Evolution API v2 (WhatsApp)** | `@lid -> remoteJidAlt` resolution, BR phone normalization (`55`), anti-ban pacing queue (`EVOLUTION_MIN_DELAY_MS`), deduplicated order alerts, PIX via WhatsApp, and zero-quota post-sale auto-reply bot | `/_sidecar/webhooks/evolution`, `/_sidecar/evolution/notify-order`, `/_sidecar/evolution/send-pix` |
 | **OpenBot Bridge** | Signed Webhook Routine dispatch (`X-OpenBot-Signature` HMAC-SHA256 & Standard Webhooks), idempotent `429`/`503`/`504` retries, JSON Pointer operational digests, and shared Agent Skill | `/_sidecar/openbot/status`, `/_sidecar/openbot/config`, `/_sidecar/openbot/dispatch-digest` |
+| **agentes.chat Bridge** | Routine Hooks (ADR 0106: 24h `Idempotency-Key`, `X-Event-Type`/`X-Event-Key`, `groupBy` via `tenantId`/`groupKey`, optional `X-Agentes-Signature` HMAC-SHA256, 256 KiB cap), Custom MCP Connector (ADR 0186) with approval matrix, and URL-importable `SKILL.md` | `/_sidecar/agentes-chat/status`, `/_sidecar/agentes-chat/config`, `/_sidecar/agentes-chat/digest` |
 | **Observability & CLI** | Self-contained Web Console (`/_sidecar/ui`, `Ctrl+K` palette, dark/light theme), `doctor` diagnostics with X.509 mTLS expiry inspection, JSON/Prometheus metrics, and DLQ replay | `/_sidecar/ui`, `/_sidecar/metrics?format=prometheus`, `/_sidecar/webhooks/dlq` |
 
 ---
@@ -162,11 +164,12 @@ const res = await sidecar.proxy.forward({
 | Command | Description |
 | :--- | :--- |
 | `erp-sidecar start` | Starts the HTTP gateway, ERP reverse proxy, webhooks, Web Console (`/_sidecar/ui`), and Streamable HTTP MCP (`/_sidecar/mcp`) |
-| `erp-sidecar mcp` | Runs the native MCP server over `stdio` (33 tools + 3 resources) |
+| `erp-sidecar mcp` | Runs the native MCP server over `stdio` (37 tools + 3 resources) |
 | `erp-sidecar doctor` | Non-destructive diagnostics for config, security hardening, DB schema, OAuth2 token lifetimes, and mTLS cert expiry (`--json`, `--tenant`) |
 | `erp-sidecar sync` | Runs one-shot full or incremental sync into SQLite or PostgreSQL/Supabase |
 | `erp-sidecar homologate` | Executes the official 5-step Bling v3 homologation chain (`GET -> POST -> PUT -> PATCH -> DELETE`) |
 | `erp-sidecar openbot-config` | Prints ready-to-use OpenBot MCP (`stdio`/HTTP), Agent Skill, and Webhook Routine filter templates (`--json`) |
+| `erp-sidecar agentes-chat-config` | Prints ready-to-use agentes.chat Custom MCP Connector (ADR 0186), approval matrix, `SKILL.md` import URL, and Routine Hook config (ADR 0106; `--json`) |
 | `erp-sidecar codex-config` | Prints ready-to-use Codex CLI (`~/.codex/config.toml`) and `codex mcp add` snippets (`--json`) |
 
 ---
@@ -175,7 +178,7 @@ const res = await sidecar.proxy.forward({
 
 ERP Sidecar includes a built-in **Model Context Protocol (MCP)** server supporting both **`stdio`** and **Streamable HTTP (`POST /_sidecar/mcp`)**, published in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, exposing **33 rate-safe tools** (designed to query the local SQL mirror first) and **3 resources**.
 
-Works out of the box with **Claude Desktop**, **Claude Code**, **Codex CLI**, **Grok Build** *(formerly Cursor)*, **OpenBot**, and **Antigravity**.
+Works out of the box with **Claude Desktop**, **Claude Code**, **Codex CLI**, **Grok Build** *(formerly Cursor)*, **OpenBot**, **agentes.chat**, and **Antigravity**.
 
 ### Claude Desktop, Claude Code, Grok Build & Antigravity (`stdio` JSON)
 
@@ -209,14 +212,19 @@ For Streamable HTTP with environment-backed authentication (`bearer_token_env_va
 - Generate the complete setup bundle with `npx -y erp-sidecar openbot-config` (see [integrations/openbot/README.md](./integrations/openbot/README.md)).
 - Copy the shared Agent Skill [integrations/openbot/skills/erp-sidecar/SKILL.md](./integrations/openbot/skills/erp-sidecar/SKILL.md) into `~/.agents/skills/erp-sidecar/SKILL.md` (auto-discovered by OpenBot, Codex, and Agent Skills-compatible clients).
 
+### agentes.chat (Custom MCP Connector + Skills URL + Routine Hooks)
+
+- Generate the complete setup bundle (ADR 0106 + ADR 0186 + approval matrix) with `npx -y erp-sidecar agentes-chat-config` or read [integrations/agentes-chat/README.md](./integrations/agentes-chat/README.md).
+- Import the Skill directly via **Settings → Skills → Import from URL**: `https://raw.githubusercontent.com/asleugim/erp-sidecar/main/integrations/agentes-chat/skills/erp-sidecar/SKILL.md`.
+
 ---
 
 ## Security, Reliability & Supply Chain
 
 - **Fail-Closed `live` Mode:** enforces `SIDECAR_ADMIN_KEY` or tenant-scoped keys (`SIDECAR_TENANT_KEYS`) plus optional tenant allowlists (`SIDECAR_ALLOWED_TENANTS`), preventing cross-tenant access and protecting global operational routes (`403`).
 - **Secrets Protection in Transit & at Rest:** OAuth2 tokens encrypted with **AES-256-GCM + `scrypt`** (`SIDECAR_ENCRYPTION_KEY`); webhook tokens accepted **strictly via HTTP headers** (`?token=` query strings rejected with `400`); strict mTLS (`rejectUnauthorized: true`) with secret redaction across logs and `doctor`.
-- **PostgreSQL / Supabase RLS:** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) enables `ROW LEVEL SECURITY` across all 20 tables and supports Supavisor Transaction Pooler (`6543`).
-- **Verifiable Release Pipeline:** keyless npm **OIDC Trusted Publishing + SLSA Provenance**, **Sigstore Cosign** signed release artifacts, `sha256`-pinned Docker base image, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, property-based fuzzing (`fast-check`), and **57 automated tests**.
+- **PostgreSQL / Supabase RLS:** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) enables `ROW LEVEL SECURITY` across all 21 tables and supports Supavisor Transaction Pooler (`6543`).
+- **Verifiable Release Pipeline:** keyless npm **OIDC Trusted Publishing + SLSA Provenance**, **Sigstore Cosign** signed release artifacts, `sha256`-pinned Docker base image, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, property-based fuzzing (`fast-check`), and **64 automated tests**.
 
 For vulnerability disclosures, see [SECURITY.md](./SECURITY.md).
 
@@ -226,6 +234,7 @@ For vulnerability disclosures, see [SECURITY.md](./SECURITY.md).
 
 - **Codex CLI:** [integrations/codex/README.md](./integrations/codex/README.md) · [config.toml](./integrations/codex/config.toml)
 - **OpenBot:** [integrations/openbot/README.md](./integrations/openbot/README.md) · [SKILL.md](./integrations/openbot/skills/erp-sidecar/SKILL.md) · [plugin.template.json](./integrations/openbot/plugin.template.json)
+- **agentes.chat:** [integrations/agentes-chat/README.md](./integrations/agentes-chat/README.md) · [SKILL.md](./integrations/agentes-chat/skills/erp-sidecar/SKILL.md) · [connector.template.json](./integrations/agentes-chat/connector.template.json)
 - **PostgreSQL / Supabase (RLS + BI Views):** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql)
 - **n8n + WhatsApp (Evolution API):** [reactive order lookup](./integrations/n8n/bling-sidecar-order-tracking.workflow.json) · [proactive order alerts](./integrations/n8n/evolution-proactive-order-alerts.workflow.json)
 - **MCP Tool Schemas:** [integrations/mcp/tool-definitions.json](./integrations/mcp/tool-definitions.json)
@@ -256,5 +265,6 @@ Active roadmap areas (see [open issues](https://github.com/asleugim/erp-sidecar/
 - **Receita Federal do Brasil (RTC — LC 214/2025):** optional HTTP bridge to MIT calculators at [github.com/ReceitaFederal](https://github.com/ReceitaFederal) (sandbox estimates do not replace official tax validation or licensed accounting advice).
 - **Banco Central do Brasil (Pix API):** interoperability with the public OpenAPI 3.0 specification at [github.com/bacen/pix-api](https://github.com/bacen/pix-api) (Apache 2.0). **Pix** is a registered trademark of BCB; ERP Sidecar is not a payment institution or PSP.
 - **OpenBot** ([github.com/openbot-hub/openbot](https://github.com/openbot-hub/openbot)): interoperability strictly over open protocols (MCP, Agent Skills, signed webhooks) with zero OpenBot source code bundled.
+- **agentes.chat** ([github.com/agentes-chat/agentes-chat](https://github.com/agentes-chat/agentes-chat), AGPL-3.0): independent interoperability strictly over open protocols (Custom MCP Streamable HTTP ADR 0186, Routine Hooks ADR 0106, Markdown Skills) with zero AGPL code bundled.
 
 See [NOTICE.md](./NOTICE.md) for the complete disclosure and [LICENSE](./LICENSE) for the MIT license text.

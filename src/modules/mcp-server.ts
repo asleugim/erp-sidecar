@@ -13,6 +13,7 @@ import type { ContaAzulService } from "./conta-azul-service.js";
 import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
 import type { MercadoPagoService } from "./mercadopago-service.js";
+import type { AgentesChatService } from "./agentes-chat-service.js";
 import type { OpenBotAuthMode, OpenBotService } from "./openbot-service.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
@@ -67,6 +68,7 @@ export interface McpServerDeps {
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
   openbot: OpenBotService;
+  agentesChat: AgentesChatService;
   bacenPix: BacenPixService;
 }
 
@@ -548,6 +550,105 @@ const MCP_TOOLS: McpToolDefinition[] = [
         lowStockThreshold: {
           type: "number",
           description: "Optional stock threshold when mode='digest' (default: 10).",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_agentes_chat_status",
+    description:
+      "Returns agentes.chat Routine Hook bridge status (redacted /api/hooks/[REDACTED] target, optional HMAC signing state, groupBy dot-path, ADR 0106 limits) and optional Custom MCP Connector (ADR 0186) + Approval policy + Skill URL bundle.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        includeConfig: {
+          type: "boolean",
+          description:
+            "Include ready-to-paste agentes.chat Custom MCP Connector, Approval policy, Skill URL import, and Routine Hook recipes (default: false).",
+        },
+        limit: {
+          type: "number",
+          description: "Max recent agentes.chat deliveries to include (default: 10, max: 50).",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_agentes_chat_send_event",
+    description:
+      "Dispatches a structured ERP event to an agentes.chat Routine Hook (POST /api/hooks/<token>) with Idempotency-Key (24h dedup), X-Event-Type/X-Event-Key headers, groupKey for 'Group calls by', and optional X-Agentes-Signature HMAC-SHA256.",
+    inputSchema: {
+      type: "object",
+      required: ["event"],
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        event: {
+          type: "string",
+          description: "Event name (1..256 chars, e.g. 'erp.ops.alert' or 'erp.order.created').",
+        },
+        groupKey: {
+          type: "string",
+          description:
+            "Optional grouping value for agentes.chat Routine 'Group calls by' dot-path (defaults to tenantId).",
+        },
+        data: {
+          type: "object",
+          description: "Optional JSON event data payload (keep total body <= 16,000 chars to avoid model truncation; hard limit 256 KiB).",
+        },
+        idempotencyKey: {
+          type: "string",
+          description:
+            "Optional Idempotency-Key (1..128 ASCII [A-Za-z0-9._:-]). Reusing a key deduplicates runs for 24h.",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_agentes_chat_send_digest",
+    description:
+      "Builds a compact zero-quota operational snapshot from the local SQL mirror (BI KPIs, low stock, ML oversell drift, unanswered ML questions, MP reconciliation, 7-day cashflow, and Bacen Pix charges) and dispatches it to agentes.chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        lowStockThreshold: {
+          type: "number",
+          description: "Stock threshold for low-stock alerts (default: 10).",
+        },
+        eventType: {
+          type: "string",
+          description: "Optional override for event type (default: erp.ops.alert or erp.ops.digest).",
+        },
+        groupKey: {
+          type: "string",
+          description: "Optional groupKey override (default: tenantId).",
+        },
+        idempotencyKey: {
+          type: "string",
+          description: "Optional Idempotency-Key for 24h deduplication.",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_agentes_chat_deliveries",
+    description:
+      "Lists persisted agentes.chat Routine Hook deliveries for the tenant with runId, duplicate flag, signing status, and retryable idempotencyKey history.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        eventType: { type: "string", description: "Optional filter by eventType." },
+        groupKey: { type: "string", description: "Optional filter by groupKey." },
+        status: {
+          type: "string",
+          enum: ["accepted", "duplicate", "simulated", "failed"],
+          description: "Optional filter by delivery status.",
+        },
+        limit: {
+          type: "number",
+          description: "Max records to return (default: 20, max: 100).",
         },
       },
     },
@@ -1233,6 +1334,118 @@ export class SidecarMcpServer {
             authMode,
           });
           return textResult(res);
+        }
+
+        case "erp_agentes_chat_status": {
+          const limit = clampInt(args.limit, 10, 1, 50);
+          const deliveries = await this.deps.store.listAgentesChatDeliveries(tenantId, {
+            limit,
+          });
+          const payload: Record<string, unknown> = {
+            status: this.deps.agentesChat.getStatus(),
+            recentDeliveriesCount: deliveries.length,
+            recentDeliveries: deliveries.map((d) => ({
+              idempotencyKey: d.idempotencyKey,
+              eventType: d.eventType,
+              groupKey: d.groupKey,
+              mode: d.mode,
+              signed: d.signed,
+              status: d.status,
+              runId: d.runId || null,
+              httpStatus: d.httpStatus,
+              attempts: d.attempts,
+              updatedAt: new Date(d.updatedAt).toISOString(),
+              ...(d.lastError ? { lastError: d.lastError } : {}),
+            })),
+          };
+          if (args.includeConfig === true) {
+            payload.integrationBundle = this.deps.agentesChat.buildIntegrationBundle({
+              tenantId,
+            });
+          }
+          return textResult(payload);
+        }
+
+        case "erp_agentes_chat_send_event": {
+          const eventName =
+            typeof args.event === "string" && args.event.trim()
+              ? args.event.trim()
+              : typeof args.type === "string" && args.type.trim()
+                ? args.type.trim()
+                : "";
+          if (!eventName) {
+            return errorResult("Provide required 'event' (e.g. 'erp.ops.alert').");
+          }
+          const res = await this.deps.agentesChat.sendEvent({
+            tenantId,
+            event: eventName,
+            groupKey:
+              typeof args.groupKey === "string" && args.groupKey.trim()
+                ? args.groupKey.trim()
+                : undefined,
+            data: args.data ?? {},
+            idempotencyKey:
+              typeof args.idempotencyKey === "string" && args.idempotencyKey.trim()
+                ? args.idempotencyKey.trim()
+                : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_agentes_chat_send_digest": {
+          const threshold = clampInt(args.lowStockThreshold, 10, 0, 10000);
+          const res = await this.deps.agentesChat.dispatchOperationalDigest({
+            tenantId,
+            lowStockThreshold: threshold,
+            eventType:
+              typeof args.eventType === "string" && args.eventType.trim()
+                ? args.eventType.trim()
+                : undefined,
+            groupKey:
+              typeof args.groupKey === "string" && args.groupKey.trim()
+                ? args.groupKey.trim()
+                : undefined,
+            idempotencyKey:
+              typeof args.idempotencyKey === "string" && args.idempotencyKey.trim()
+                ? args.idempotencyKey.trim()
+                : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_agentes_chat_deliveries": {
+          const limit = clampInt(args.limit, 20, 1, 100);
+          const rawStatus = args.status;
+          const status =
+            rawStatus === "accepted" ||
+            rawStatus === "duplicate" ||
+            rawStatus === "simulated" ||
+            rawStatus === "failed"
+              ? rawStatus
+              : undefined;
+          const deliveries = await this.deps.store.listAgentesChatDeliveries(tenantId, {
+            eventType: typeof args.eventType === "string" ? args.eventType : undefined,
+            groupKey: typeof args.groupKey === "string" ? args.groupKey : undefined,
+            status,
+            limit,
+          });
+          return textResult({
+            tenantId,
+            count: deliveries.length,
+            deliveries: deliveries.map((d) => ({
+              idempotencyKey: d.idempotencyKey,
+              eventType: d.eventType,
+              groupKey: d.groupKey,
+              mode: d.mode,
+              signed: d.signed,
+              status: d.status,
+              runId: d.runId || null,
+              httpStatus: d.httpStatus,
+              attempts: d.attempts,
+              updatedAt: new Date(d.updatedAt).toISOString(),
+              ...(d.lastError ? { lastError: d.lastError } : {}),
+            })),
+          });
         }
 
         case "erp_pix_status": {

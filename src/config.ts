@@ -112,6 +112,22 @@ const configSchema = z.object({
   openbotTimeoutMs: numberFromEnv(5000).pipe(z.number().int().min(500).max(30000)),
   openbotRetryBaseDelayMs: numberFromEnv(400).pipe(z.number().int().min(0).max(30000)),
 
+  // Optional agentes.chat Routine Hook & Custom MCP Connector integration (github.com/agentes-chat/agentes-chat)
+  agentesChatWebhookUrl: z.string().url().optional(),
+  agentesChatWebhookSecret: z.string().optional(),
+  agentesChatAutoForward: z.boolean().default(true),
+  agentesChatEventPrefix: z
+    .string()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/)
+    .default("erp"),
+  agentesChatGroupBy: z
+    .string()
+    .regex(/^[a-zA-Z0-9_.-]{1,200}$/)
+    .default("tenantId"),
+  agentesChatMaxAttempts: numberFromEnv(3).pipe(z.number().int().min(1).max(6)),
+  agentesChatTimeoutMs: numberFromEnv(5000).pipe(z.number().int().min(500).max(30000)),
+  agentesChatRetryBaseDelayMs: numberFromEnv(400).pipe(z.number().int().min(0).max(30000)),
+
   // Optional Bacen Pix API v2.11.0 (multi-PSP mTLS + OAuth2 client_credentials + Tax Split)
   pixPsp: z.string().min(1).default("generic-bacen"),
   pixBaseUrl: z.string().url().optional(),
@@ -429,6 +445,30 @@ export function loadConfig(
     openbotTimeoutMs: overrides.openbotTimeoutMs ?? env.OPENBOT_TIMEOUT_MS,
     openbotRetryBaseDelayMs:
       overrides.openbotRetryBaseDelayMs ?? env.OPENBOT_RETRY_BASE_DELAY_MS,
+
+    agentesChatWebhookUrl:
+      overrides.agentesChatWebhookUrl !== undefined
+        ? overrides.agentesChatWebhookUrl
+        : env.AGENTES_CHAT_WEBHOOK_URL || undefined,
+    agentesChatWebhookSecret:
+      overrides.agentesChatWebhookSecret !== undefined
+        ? overrides.agentesChatWebhookSecret
+        : env.AGENTES_CHAT_WEBHOOK_SECRET || undefined,
+    agentesChatAutoForward:
+      overrides.agentesChatAutoForward ??
+      (env.AGENTES_CHAT_AUTO_FORWARD !== undefined
+        ? env.AGENTES_CHAT_AUTO_FORWARD !== "false" && env.AGENTES_CHAT_AUTO_FORWARD !== "0"
+        : true),
+    agentesChatEventPrefix:
+      overrides.agentesChatEventPrefix ?? env.AGENTES_CHAT_EVENT_PREFIX ?? "erp",
+    agentesChatGroupBy:
+      overrides.agentesChatGroupBy ?? env.AGENTES_CHAT_GROUP_BY ?? "tenantId",
+    agentesChatMaxAttempts:
+      overrides.agentesChatMaxAttempts ?? env.AGENTES_CHAT_MAX_ATTEMPTS,
+    agentesChatTimeoutMs:
+      overrides.agentesChatTimeoutMs ?? env.AGENTES_CHAT_TIMEOUT_MS,
+    agentesChatRetryBaseDelayMs:
+      overrides.agentesChatRetryBaseDelayMs ?? env.AGENTES_CHAT_RETRY_BASE_DELAY_MS,
 
     pixPsp: overrides.pixPsp ?? env.PIX_PSP ?? "generic-bacen",
     pixBaseUrl:

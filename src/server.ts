@@ -64,6 +64,11 @@ import {
 } from "./modules/mercadopago-service.js";
 import { OlistSandboxServer } from "./modules/olist-sandbox-server.js";
 import {
+  AgentesChatConfigError,
+  AgentesChatService,
+  type AgentesChatFetcher,
+} from "./modules/agentes-chat-service.js";
+import {
   OpenBotConfigError,
   OpenBotService,
   type OpenBotAuthMode,
@@ -126,6 +131,7 @@ export interface SidecarRuntime {
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
   openbot: OpenBotService;
+  agentesChat: AgentesChatService;
   bacenPix: BacenPixService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
@@ -146,6 +152,7 @@ export interface CreateSidecarOptions {
   mercadoLivreFetcher?: MlFetcher;
   evolutionFetcher?: EvolutionFetcher;
   openbotFetcher?: OpenBotFetcher;
+  agentesChatFetcher?: AgentesChatFetcher;
   bacenPixFetcher?: BacenPixFetcher;
   onAccessLog?: (entry: AccessLogEntry) => void;
 }
@@ -315,6 +322,7 @@ export function createSidecarApp(
   );
   const contaAzul = new ContaAzulService(config, proxy, oauth);
   const openbot = new OpenBotService(config, store, options.openbotFetcher);
+  const agentesChat = new AgentesChatService(config, store, options.agentesChatFetcher);
   const bacenPix = new BacenPixService(config, store, rtc, options.bacenPixFetcher);
   const mcp = new SidecarMcpServer({
     config,
@@ -331,25 +339,29 @@ export function createSidecarApp(
     evolution,
     contaAzul,
     openbot,
+    agentesChat,
     bacenPix,
   });
 
-  // Forward settled Bacen Pix payments to OpenBot routine when auto-forward is live
+  // Forward settled Bacen Pix payments to OpenBot & agentes.chat routines when auto-forward is live
   bacenPix.onPaymentReceived((tenantId, evt) => {
-    openbot.scheduleErpWebhookForward(tenantId, {
+    const pixPayload = {
       eventId: evt.endToEndId,
       event: "pix.received",
       date: evt.horario,
       version: "2.11.0",
       companyId: config.pixPsp,
       data: evt,
-    });
+    };
+    openbot.scheduleErpWebhookForward(tenantId, pixPayload);
+    agentesChat.scheduleErpWebhookForward(tenantId, pixPayload);
   });
 
-  // Wire real-time webhooks directly into the SQL/BI mirror and optional OpenBot routine bridge!
+  // Wire real-time webhooks directly into the SQL/BI mirror and optional OpenBot / agentes.chat bridges!
   webhookHub.onVerifiedWebhook(async (tenantId, payload) => {
     await syncEngine.applyWebhookEvent(tenantId, payload);
     openbot.scheduleErpWebhookForward(tenantId, payload);
+    agentesChat.scheduleErpWebhookForward(tenantId, payload);
   });
 
   if (config.syncIntervalMinutes > 0) {
@@ -674,6 +686,11 @@ export function createSidecarApp(
         openbotSend: "/_sidecar/openbot/send",
         openbotDigest: "/_sidecar/openbot/dispatch-digest",
         openbotEvents: "/_sidecar/openbot/events",
+        agentesChatStatus: "/_sidecar/agentes-chat/status",
+        agentesChatConfig: "/_sidecar/agentes-chat/config",
+        agentesChatEvents: "/_sidecar/agentes-chat/events",
+        agentesChatDigest: "/_sidecar/agentes-chat/digest",
+        agentesChatDeliveries: "/_sidecar/agentes-chat/deliveries",
         codexConfig: "/_sidecar/codex/config",
         webhooksPix: "/_sidecar/webhooks/pix",
         pixStatus: "/_sidecar/pix/status",
@@ -2162,6 +2179,138 @@ export function createSidecarApp(
     }
   });
 
+  // --- agentes.chat Integration (ADR 0106 Routine Hooks, ADR 0186 Custom MCP Connector & Skills) ---
+  app.get("/_sidecar/agentes-chat/status", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const recent = await store.listAgentesChatDeliveries(tenantId, { limit: 100 });
+    let accepted = 0;
+    let duplicate = 0;
+    let simulated = 0;
+    let failed = 0;
+    for (const d of recent) {
+      if (d.status === "accepted") accepted++;
+      else if (d.status === "duplicate") duplicate++;
+      else if (d.status === "failed") failed++;
+      else simulated++;
+    }
+    return c.json({
+      ...agentesChat.getStatus(),
+      tenantId,
+      deliveriesSummary: {
+        total: recent.length,
+        accepted,
+        duplicate,
+        simulated,
+        failed,
+      },
+    });
+  });
+
+  app.get("/_sidecar/agentes-chat/config", (c) => {
+    const tenantId = resolveTenantId(c);
+    const reqUrl = new URL(c.req.url);
+    const baseUrl = c.req.query("base_url")?.trim() || reqUrl.origin;
+    return c.json(agentesChat.buildIntegrationBundle({ baseUrl, tenantId }), 200);
+  });
+
+  app.get("/_sidecar/agentes-chat/deliveries", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const rawStatus = c.req.query("status");
+    const status =
+      rawStatus === "accepted" ||
+      rawStatus === "duplicate" ||
+      rawStatus === "simulated" ||
+      rawStatus === "failed"
+        ? rawStatus
+        : undefined;
+    const deliveries = await store.listAgentesChatDeliveries(tenantId, {
+      eventType: c.req.query("event_type"),
+      groupKey: c.req.query("group_key"),
+      status,
+      limit: Number(c.req.query("limit") ?? 50),
+    });
+    return c.json({ count: deliveries.length, deliveries }, 200);
+  });
+
+  app.post("/_sidecar/agentes-chat/events", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      event?: string;
+      type?: string;
+      groupKey?: string;
+      data?: unknown;
+      occurredAt?: string;
+      idempotencyKey?: string;
+    };
+    const eventName =
+      typeof body.event === "string" && body.event.trim()
+        ? body.event
+        : typeof body.type === "string" && body.type.trim()
+          ? body.type
+          : "";
+    if (!eventName) {
+      return c.json({ error: "Required non-empty string field: 'event' (or 'type')." }, 400);
+    }
+    try {
+      const result = await agentesChat.sendEvent({
+        tenantId,
+        event: eventName,
+        groupKey: typeof body.groupKey === "string" ? body.groupKey : undefined,
+        data: body.data,
+        occurredAt: typeof body.occurredAt === "string" ? body.occurredAt : undefined,
+        idempotencyKey:
+          typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
+      });
+      return c.json(result, result.ok ? 202 : 502);
+    } catch (err) {
+      if (err instanceof AgentesChatConfigError) {
+        return c.json({ error: "agentes_chat_invalid_request", message: err.message }, 400);
+      }
+      return c.json({ error: "agentes_chat_send_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/agentes-chat/digest", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      lowStockThreshold?: number;
+      eventType?: string;
+      groupKey?: string;
+      idempotencyKey?: string;
+    };
+    try {
+      const result = await agentesChat.dispatchOperationalDigest({
+        tenantId,
+        lowStockThreshold:
+          typeof body.lowStockThreshold === "number" ? body.lowStockThreshold : undefined,
+        eventType: typeof body.eventType === "string" ? body.eventType : undefined,
+        groupKey: typeof body.groupKey === "string" ? body.groupKey : undefined,
+        idempotencyKey:
+          typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
+      });
+      return c.json(result, result.delivery.ok ? 202 : 502);
+    } catch (err) {
+      if (err instanceof AgentesChatConfigError) {
+        return c.json({ error: "agentes_chat_invalid_request", message: err.message }, 400);
+      }
+      return c.json({ error: "agentes_chat_digest_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/agentes-chat/deliveries/:idempotencyKey/retry", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const idempotencyKey = c.req.param("idempotencyKey");
+    try {
+      const result = await agentesChat.retryDelivery(tenantId, idempotencyKey);
+      return c.json(result, result.ok ? 200 : 502);
+    } catch (err) {
+      if (err instanceof AgentesChatConfigError) {
+        return c.json({ error: "agentes_chat_invalid_request", message: err.message }, 400);
+      }
+      return c.json({ error: "agentes_chat_retry_failed", message: errorMessage(err) }, 404);
+    }
+  });
+
   // --- Bacen Pix API v2.11.0 (Multi-PSP mTLS + OAuth2, Cob/CobV, Split Tributário RTC & Webhooks) ---
   const handleBacenPixWebhook = async (c: Context) => {
     if (c.req.query("token") !== undefined) {
@@ -2614,6 +2763,7 @@ export function createSidecarApp(
     evolution,
     contaAzul,
     openbot,
+    agentesChat,
     bacenPix,
     mcp,
     sandbox,
@@ -2634,6 +2784,7 @@ export function createSidecarApp(
       await webhookHub.flushPendingFanouts();
       await mercadoLivre.flushPendingHydrations();
       await openbot.flushPendingForwards();
+      await agentesChat.flushPendingForwards();
       bacenPix.close();
       await store.close();
     },

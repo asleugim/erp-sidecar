@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 import type {
+  AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
@@ -28,6 +29,7 @@ import type {
 } from "./types.js";
 
 export type {
+  AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
@@ -341,6 +343,30 @@ export class SqliteStore implements StorageAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries(tenant_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries(tenant_id, event_type, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agentes_chat_deliveries (
+        tenant_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        event_type TEXT NOT NULL DEFAULT '',
+        group_key TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'sandbox',
+        signed INTEGER NOT NULL DEFAULT 0,
+        target_origin TEXT NOT NULL DEFAULT '',
+        http_status INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'simulated',
+        run_id TEXT NOT NULL DEFAULT '',
+        attempts INTEGER NOT NULL DEFAULT 1,
+        payload_json TEXT NOT NULL,
+        response_snippet TEXT NOT NULL DEFAULT '',
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, idempotency_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_created ON agentes_chat_deliveries(tenant_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_event ON agentes_chat_deliveries(tenant_id, event_type, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agentes_chat_deliveries_group ON agentes_chat_deliveries(tenant_id, group_key, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS pix_charges (
         tenant_id TEXT NOT NULL,
@@ -1777,6 +1803,103 @@ export class SqliteStore implements StorageAdapter {
     return rows.map(mapSqliteOpenBotDelivery);
   }
 
+  // --- agentes.chat Routine Hook Deliveries (ADR 0106) ---
+
+  upsertAgentesChatDelivery(record: AgentesChatDeliveryRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO agentes_chat_deliveries (
+          tenant_id, idempotency_key, event_type, group_key, mode, signed, target_origin,
+          http_status, status, run_id, attempts, payload_json, response_snippet,
+          last_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, idempotency_key) DO UPDATE SET
+          event_type = excluded.event_type,
+          group_key = excluded.group_key,
+          mode = excluded.mode,
+          signed = excluded.signed,
+          target_origin = excluded.target_origin,
+          http_status = excluded.http_status,
+          status = excluded.status,
+          run_id = CASE WHEN excluded.run_id != '' THEN excluded.run_id ELSE agentes_chat_deliveries.run_id END,
+          attempts = excluded.attempts,
+          payload_json = excluded.payload_json,
+          response_snippet = excluded.response_snippet,
+          last_error = excluded.last_error,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        record.tenantId,
+        record.idempotencyKey,
+        record.eventType,
+        record.groupKey,
+        record.mode,
+        record.signed ? 1 : 0,
+        record.targetOrigin,
+        record.httpStatus,
+        record.status,
+        record.runId,
+        record.attempts,
+        record.payloadJson,
+        record.responseSnippet,
+        record.lastError,
+        record.createdAt,
+        record.updatedAt
+      );
+  }
+
+  getAgentesChatDelivery(
+    tenantId: string,
+    idempotencyKey: string
+  ): AgentesChatDeliveryRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM agentes_chat_deliveries WHERE tenant_id = ? AND idempotency_key = ?`
+      )
+      .get(tenantId, idempotencyKey) as Record<string, unknown> | undefined;
+    return row ? mapSqliteAgentesChatDelivery(row) : null;
+  }
+
+  listAgentesChatDeliveries(
+    tenantId: string,
+    filters: {
+      eventType?: string;
+      groupKey?: string;
+      status?: "accepted" | "duplicate" | "simulated" | "failed";
+      limit?: number;
+    } = {}
+  ): AgentesChatDeliveryRecord[] {
+    const clauses: string[] = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.eventType) {
+      clauses.push("event_type = ?");
+      params.push(filters.eventType.trim());
+    }
+    if (filters.groupKey) {
+      clauses.push("group_key = ?");
+      params.push(filters.groupKey.trim());
+    }
+    if (filters.status) {
+      clauses.push("status = ?");
+      params.push(filters.status);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM agentes_chat_deliveries
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY updated_at DESC, idempotency_key DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqliteAgentesChatDelivery);
+  }
+
   // --- Bacen Pix API v2.11.0 Charges ---
 
   upsertPixCharge(record: PixChargeRecord): void {
@@ -1931,6 +2054,34 @@ function mapSqliteOpenBotDelivery(r: Record<string, unknown>): OpenBotDeliveryRe
     targetOrigin: String(r.target_origin),
     httpStatus: Number(r.http_status),
     status,
+    attempts: Number(r.attempts),
+    payloadJson: String(r.payload_json),
+    responseSnippet: String(r.response_snippet),
+    lastError: String(r.last_error),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+function mapSqliteAgentesChatDelivery(r: Record<string, unknown>): AgentesChatDeliveryRecord {
+  const rawStatus = String(r.status);
+  const status: AgentesChatDeliveryRecord["status"] =
+    rawStatus === "accepted" ||
+    rawStatus === "duplicate" ||
+    rawStatus === "failed"
+      ? rawStatus
+      : "simulated";
+  return {
+    tenantId: String(r.tenant_id),
+    idempotencyKey: String(r.idempotency_key),
+    eventType: String(r.event_type),
+    groupKey: String(r.group_key),
+    mode: String(r.mode) === "live" ? "live" : "sandbox",
+    signed: Boolean(Number(r.signed)),
+    targetOrigin: String(r.target_origin),
+    httpStatus: Number(r.http_status),
+    status,
+    runId: String(r.run_id),
     attempts: Number(r.attempts),
     payloadJson: String(r.payload_json),
     responseSnippet: String(r.response_snippet),
