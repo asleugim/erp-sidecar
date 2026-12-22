@@ -40,7 +40,9 @@ export interface PgQueryExecutor {
 export interface PostgresStoreOptions {
   connectionString: string;
   ssl?: boolean;
+  sslRejectUnauthorized?: boolean;
   maxPoolSize?: number;
+  statementTimeoutMs?: number;
   encryptionKey?: string;
   executor?: PgQueryExecutor;
 }
@@ -82,15 +84,27 @@ export class PostgresStore implements StorageAdapter {
         inferredSsl = false;
       }
       const shouldUseSsl = options.ssl ?? inferredSsl;
+      const statementTimeoutMs = options.statementTimeoutMs ?? 30_000;
 
-      this.pool = new Pool({
+      const pgPool = new Pool({
         connectionString: options.connectionString,
         max: options.maxPoolSize ?? 10,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 10_000,
+        statement_timeout: statementTimeoutMs,
+        query_timeout: statementTimeoutMs,
         allowExitOnIdle: true,
-        ssl: shouldUseSsl ? { rejectUnauthorized: false } : undefined,
-      }) as unknown as PgQueryExecutor;
+        ssl: shouldUseSsl
+          ? { rejectUnauthorized: options.sslRejectUnauthorized ?? false }
+          : undefined,
+      });
+
+      // Prevent unhandled 'error' events on dropped idle connections from crashing the process
+      pgPool.on("error", (err) => {
+        console.error(`[erp-sidecar] Postgres idle client error: ${err.message}`);
+      });
+
+      this.pool = pgPool as unknown as PgQueryExecutor;
     }
   }
 

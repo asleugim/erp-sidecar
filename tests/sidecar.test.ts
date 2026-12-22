@@ -29,6 +29,7 @@ import {
   isValidPixTxId,
   listPixPspPresets,
   listProviderPresets,
+  LiveUpstreamTransport,
   loadConfig,
   normalizeBrazilPhone,
   normalizeContaAzulPageSize,
@@ -46,12 +47,14 @@ import {
   splitDateRangeIntoChunks,
   splitDateRangeIntoYearlyChunks,
   SqliteStore,
+  UpstreamTimeoutError,
   validateOpenBotWebhookUrl,
   verifyBlingWebhookSignature,
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
   verifyOpenBotWebhookSignature,
   verifyPixBrCodeCrc,
+  type AccessLogEntry,
   type BacenPixFetcher,
   type DoctorFetcher,
   type OpenBotFetcher,
@@ -4652,6 +4655,286 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
       expect(erpCheck?.details?.otherStoredTokensCount).toBe(0);
     } finally {
       store.close();
+    }
+  });
+
+  it("enforces enterprise HTTP security headers, X-Request-Id correlation, 413 payload limits, structured 404 & secret-free access logs", async () => {
+    const accessLogs: AccessLogEntry[] = [];
+    const rt = await createTestRuntime(
+      {
+        maxRequestBodyBytes: 2048,
+      },
+      {
+        onAccessLog: (entry) => accessLogs.push(entry),
+      }
+    );
+
+    // 1. Health endpoint carries version, uptimeSeconds, security headers, and generated X-Request-Id
+    const healthRes = await rt.app.request("/_sidecar/health?secret=never_log_this");
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(healthRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(healthRes.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(healthRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(healthRes.headers.get("cache-control")).toBe("no-store");
+    const generatedReqId = healthRes.headers.get("x-request-id");
+    expect(generatedReqId).toMatch(/^[0-9a-f-]{36}$/i);
+
+    const healthJson = (await healthRes.json()) as {
+      status: string;
+      version: string;
+      uptimeSeconds: number;
+    };
+    expect(healthJson.status).toBe("ok");
+    expect(healthJson.version).toBe(APP_VERSION);
+    expect(healthJson.uptimeSeconds).toBeGreaterThanOrEqual(0);
+
+    // Access log records path only — query string secrets are never logged
+    expect(accessLogs.length).toBe(1);
+    expect(accessLogs[0]?.path).toBe("/_sidecar/health");
+    expect(accessLogs[0]?.requestId).toBe(generatedReqId);
+    expect(JSON.stringify(accessLogs[0])).not.toContain("never_log_this");
+
+    // 2. Safe incoming X-Request-Id is echoed; unsafe values are replaced with a clean UUID
+    const echoed = await rt.app.request("/_sidecar/health", {
+      headers: { "x-request-id": "corr-trace_2026.01" },
+    });
+    expect(echoed.headers.get("x-request-id")).toBe("corr-trace_2026.01");
+
+    const sanitized = await rt.app.request("/_sidecar/health", {
+      headers: { "x-request-id": "bad<script>alert(1)</script>" },
+    });
+    expect(sanitized.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/i);
+
+    // 3. Dashboard UI serves strict Content-Security-Policy
+    const uiRes = await rt.app.request("/_sidecar/ui");
+    expect(uiRes.status).toBe(200);
+    const csp = uiRes.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+
+    // 4. Content-Length exceeding maxRequestBodyBytes fails fast with 413
+    const tooLargeHeaderRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": "4096",
+      },
+      body: "{}",
+    });
+    expect(tooLargeHeaderRes.status).toBe(413);
+    const tooLargeJson = (await tooLargeHeaderRes.json()) as {
+      error: string;
+      maxBytes: number;
+      requestId: string;
+    };
+    expect(tooLargeJson.error).toBe("payload_too_large");
+    expect(tooLargeJson.maxBytes).toBe(2048);
+    expect(tooLargeJson.requestId).toBeTruthy();
+
+    // 5. Proxy route without Content-Length still enforces maxRequestBodyBytes
+    const oversizedBody = JSON.stringify({ data: "x".repeat(3000) });
+    const tooLargeProxyRes = await rt.app.request("/v3/produtos", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: oversizedBody,
+    });
+    expect(tooLargeProxyRes.status).toBe(413);
+
+    // 6. Unknown routes return structured JSON 404 with requestId & security headers
+    const notFoundRes = await rt.app.request("/_sidecar/does-not-exist");
+    expect(notFoundRes.status).toBe(404);
+    expect(notFoundRes.headers.get("x-content-type-options")).toBe("nosniff");
+    const notFoundJson = (await notFoundRes.json()) as {
+      error: string;
+      path: string;
+      requestId: string;
+    };
+    expect(notFoundJson.error).toBe("not_found");
+    expect(notFoundJson.path).toBe("/_sidecar/does-not-exist");
+    expect(notFoundJson.requestId).toBeTruthy();
+  });
+
+  it("supports Kubernetes /_sidecar/ready probe with storage health checks and graceful drain mode", async () => {
+    const rt = await createTestRuntime({
+      adminKey: "super-secret-admin-key",
+    });
+
+    // 1. Public even when adminKey is set (kubelet readiness probes do not send API keys)
+    const readyRes = await rt.app.request("/_sidecar/ready");
+    expect(readyRes.status).toBe(200);
+    const readyJson = (await readyRes.json()) as {
+      status: string;
+      ready: boolean;
+      version: string;
+      storage: { ok: boolean; driver: string };
+    };
+    expect(readyJson.status).toBe("ready");
+    expect(readyJson.ready).toBe(true);
+    expect(readyJson.version).toBe(APP_VERSION);
+    expect(readyJson.storage.ok).toBe(true);
+
+    // 2. Unhealthy storage causes /_sidecar/ready to fail with 503
+    const originalCheckHealth = rt.store.checkHealth?.bind(rt.store);
+    rt.store.checkHealth = async () => ({
+      ok: false,
+      driver: "sqlite",
+      latencyMs: 2,
+      error: "simulated_db_offline",
+    });
+    const unhealthyRes = await rt.app.request("/_sidecar/ready");
+    expect(unhealthyRes.status).toBe(503);
+    const unhealthyJson = (await unhealthyRes.json()) as {
+      status: string;
+      ready: boolean;
+      storage: { ok: boolean; error?: string };
+    };
+    expect(unhealthyJson.status).toBe("not_ready");
+    expect(unhealthyJson.ready).toBe(false);
+    expect(unhealthyJson.storage.error).toBe("simulated_db_offline");
+    rt.store.checkHealth = originalCheckHealth;
+
+    // 3. Entering graceful drain immediately flips /_sidecar/ready to 503 draining
+    expect(rt.isDraining()).toBe(false);
+    rt.beginDrain();
+    expect(rt.isDraining()).toBe(true);
+    const drainingRes = await rt.app.request("/_sidecar/ready");
+    expect(drainingRes.status).toBe(503);
+    const drainingJson = (await drainingRes.json()) as {
+      status: string;
+      ready: boolean;
+    };
+    expect(drainingJson.status).toBe("draining");
+    expect(drainingJson.ready).toBe(false);
+  });
+
+  it("enforces upstream HTTP timeouts (504 Gateway Timeout), Prometheus HTTP histograms/runtime metrics, and SQLite WAL/busy_timeout PRAGMAs", async () => {
+    // 1. LiveUpstreamTransport aborts slow upstream fetches and throws UpstreamTimeoutError without query leak
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = ((_input: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      })) as typeof fetch;
+
+    try {
+      const liveTransport = new LiveUpstreamTransport("https://api.example.test/v3", 100);
+      await expect(
+        liveTransport.request({
+          method: "GET",
+          path: "/produtos?token=should_not_leak",
+        })
+      ).rejects.toMatchObject({
+        name: "UpstreamTimeoutError",
+        status: 504,
+        timeoutMs: 100,
+        url: "https://api.example.test/v3/produtos",
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 2. Proxy route maps UpstreamTimeoutError to HTTP 504 and records timeout metrics
+    const timeoutTransport: UpstreamTransport = {
+      async request(req) {
+        if (req.path.includes("/oauth/token")) {
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              access_token: "live_tok_timeout_test",
+              refresh_token: "live_ref_timeout_test",
+              token_type: "Bearer",
+              expires_in: 3600,
+            }),
+          };
+        }
+        throw new UpstreamTimeoutError("https://api.bling.com.br/Api/v3/produtos", 2500);
+      },
+    };
+
+    const rt = await createTestRuntime(
+      {
+        gatewayMode: "sandbox",
+      },
+      {
+        transport: timeoutTransport,
+      }
+    );
+    await rt.store.saveToken({
+      tenantId: "default",
+      accessToken: "valid_access_token_for_timeout_test",
+      refreshToken: "valid_refresh_token",
+      tokenType: "Bearer",
+      scope: "",
+      expiresAt: Date.now() + 3_600_000,
+      refreshExpiresAt: Date.now() + 86_400_000,
+      updatedAt: Date.now(),
+    });
+
+    const timeoutRes = await rt.app.request("/v3/produtos");
+    expect(timeoutRes.status).toBe(504);
+    const timeoutJson = (await timeoutRes.json()) as {
+      error: string;
+      timeoutMs: number;
+      requestId: string;
+    };
+    expect(timeoutJson.error).toBe("gateway_timeout");
+    expect(timeoutJson.timeoutMs).toBe(2500);
+    expect(timeoutJson.requestId).toBeTruthy();
+
+    // 3. Prometheus output includes build_info, HTTP status classes, latency histogram, in-flight & RSS gauges
+    const promRes = await rt.app.request("/_sidecar/metrics?format=prometheus");
+    expect(promRes.status).toBe(200);
+    const promText = await promRes.text();
+    expect(promText).toContain(`erp_sidecar_build_info{version="${APP_VERSION}"} 1`);
+    expect(promText).toContain("erp_sidecar_http_in_flight_requests ");
+    expect(promText).toContain("erp_sidecar_process_resident_memory_bytes ");
+    expect(promText).toContain('erp_sidecar_http_requests_total{status_class="5xx"} 1');
+    expect(promText).toContain('erp_sidecar_http_request_duration_ms_bucket{le="+Inf"} ');
+    expect(promText).toContain("erp_sidecar_proxy_timeouts_total 1");
+
+    const jsonMetrics = (await (await rt.app.request("/_sidecar/metrics")).json()) as {
+      version: string;
+      inFlightRequests: number;
+      http: { total: number; status5xx: number; avgDurationMs: number };
+      counters: { proxyTimeoutsTotal: number };
+    };
+    expect(jsonMetrics.version).toBe(APP_VERSION);
+    expect(jsonMetrics.http.total).toBeGreaterThanOrEqual(2);
+    expect(jsonMetrics.http.status5xx).toBe(1);
+    expect(jsonMetrics.counters.proxyTimeoutsTotal).toBe(1);
+
+    // 4. SQLite store applies production busy_timeout & foreign_keys PRAGMAs
+    const pragmaDbPath = path.join(
+      os.tmpdir(),
+      `erp-sidecar-pragma-${crypto.randomUUID()}.db`
+    );
+    const sqlite = new SqliteStore(pragmaDbPath);
+    try {
+      const rawDb = (
+        sqlite as unknown as {
+          db: { prepare(sql: string): { get(): Record<string, unknown> } };
+        }
+      ).db;
+      const busyTimeout = rawDb.prepare("PRAGMA busy_timeout;").get();
+      const foreignKeys = rawDb.prepare("PRAGMA foreign_keys;").get();
+      const journalMode = rawDb.prepare("PRAGMA journal_mode;").get();
+      expect(Number(busyTimeout.timeout ?? busyTimeout.busy_timeout)).toBe(5000);
+      expect(Number(foreignKeys.foreign_keys)).toBe(1);
+      expect(String(journalMode.journal_mode).toLowerCase()).toBe("wal");
+    } finally {
+      sqlite.close();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        try {
+          fs.unlinkSync(`${pragmaDbPath}${suffix}`);
+        } catch {
+          // ignore cleanup
+        }
+      }
     }
   });
 });

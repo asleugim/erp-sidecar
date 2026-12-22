@@ -33,7 +33,11 @@ const configSchema = z.object({
   databasePath: z.string().min(1).default("./data/erp-sidecar.db"),
   databaseUrl: z.string().url().optional(),
   databaseSsl: booleanFromEnv(undefined),
+  databaseSslRejectUnauthorized: booleanFromEnv(undefined),
   databasePoolMax: numberFromEnv(10).pipe(z.number().int().min(1).max(100)),
+  databaseStatementTimeoutMs: numberFromEnv(30000).pipe(
+    z.number().int().min(1000).max(300000)
+  ),
 
   blingClientId: z.string().min(1).default("sandbox-client-id"),
   blingClientSecret: z.string().min(1).default("sandbox-client-secret"),
@@ -154,6 +158,14 @@ const configSchema = z.object({
 
   syncIntervalMinutes: numberFromEnv(0).pipe(z.number().int().min(0)),
   sandboxRateLimitRps: numberFromEnv(3).pipe(z.number().positive().max(1000)),
+
+  // Enterprise runtime hardening controls
+  upstreamTimeoutMs: numberFromEnv(30000).pipe(z.number().int().min(1000).max(120000)),
+  maxRequestBodyBytes: numberFromEnv(1_048_576).pipe(
+    z.number().int().min(1024).max(20_971_520)
+  ),
+  shutdownTimeoutMs: numberFromEnv(15000).pipe(z.number().int().min(1000).max(120000)),
+  logFormat: z.enum(["json", "pretty", "silent"]).default("json"),
 });
 
 export type SidecarConfig = z.infer<typeof configSchema>;
@@ -283,7 +295,11 @@ export function loadConfig(
     databasePath: overrides.databasePath ?? env.DATABASE_PATH ?? "./data/erp-sidecar.db",
     databaseUrl: resolvedDatabaseUrl,
     databaseSsl: overrides.databaseSsl ?? env.DATABASE_SSL,
+    databaseSslRejectUnauthorized:
+      overrides.databaseSslRejectUnauthorized ?? env.DATABASE_SSL_REJECT_UNAUTHORIZED,
     databasePoolMax: overrides.databasePoolMax ?? env.DATABASE_POOL_MAX,
+    databaseStatementTimeoutMs:
+      overrides.databaseStatementTimeoutMs ?? env.DATABASE_STATEMENT_TIMEOUT_MS,
 
     blingClientId: resolvedClientId,
     blingClientSecret: resolvedClientSecret,
@@ -521,6 +537,16 @@ export function loadConfig(
       overrides.sandboxRateLimitRps ??
       env.SANDBOX_RATE_LIMIT_RPS ??
       preset.rateLimits.officialRps,
+
+    upstreamTimeoutMs: overrides.upstreamTimeoutMs ?? env.UPSTREAM_TIMEOUT_MS,
+    maxRequestBodyBytes: overrides.maxRequestBodyBytes ?? env.MAX_REQUEST_BODY_BYTES,
+    shutdownTimeoutMs: overrides.shutdownTimeoutMs ?? env.SHUTDOWN_TIMEOUT_MS,
+    logFormat:
+      overrides.logFormat ??
+      (env.LOG_FORMAT as "json" | "pretty" | "silent" | undefined) ??
+      (env.NODE_ENV === "test" || env.VITEST || process.env.VITEST
+        ? "silent"
+        : "json"),
   };
 
   return configSchema.parse(raw);

@@ -13,6 +13,7 @@ export {
   BlingGatewayProxy,
   ContaAzulDateRangeError,
   LiveUpstreamTransport,
+  UpstreamTimeoutError,
   validateBlingDateRangeParams,
   validateContaAzulDateRangeParams,
   type ProxyRequestInput,
@@ -219,7 +220,11 @@ export {
   type PixPspId,
   type PixPspPreset,
 } from "./providers/pix-psps.js";
-export { createSidecarApp, type SidecarRuntime } from "./server.js";
+export {
+  createSidecarApp,
+  type AccessLogEntry,
+  type SidecarRuntime,
+} from "./server.js";
 export {
   buildMercadoPagoManifest,
   decryptSecret,

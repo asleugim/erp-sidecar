@@ -86,6 +86,7 @@ export class WebhookHub {
   private readonly fetcher: FanoutFetcher;
   private readonly pendingFanouts = new Set<Promise<void>>();
   private readonly contaAzulWatermarks = new Map<string, ContaAzulVersionWatermark>();
+  private static readonly MAX_CONTAAZUL_WATERMARKS = 10_000;
 
   constructor(
     private readonly config: SidecarConfig,
@@ -581,6 +582,15 @@ export class WebhookHub {
         }
       }
       if (!staleOutOfOrder) {
+        if (
+          !this.contaAzulWatermarks.has(wmKey) &&
+          this.contaAzulWatermarks.size >= WebhookHub.MAX_CONTAAZUL_WATERMARKS
+        ) {
+          const oldestKey = this.contaAzulWatermarks.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.contaAzulWatermarks.delete(oldestKey);
+          }
+        }
         this.contaAzulWatermarks.set(wmKey, {
           versao: incomingVersao,
           ocorridoEmMs: safeOcorridoMs,

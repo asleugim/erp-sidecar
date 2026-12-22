@@ -9,11 +9,26 @@ import { sleep, type TenantRateLimiter } from "./rate-limiter.js";
 import type { ResponseCache } from "./response-cache.js";
 import { stripTrailingSlashes } from "./url-utils.js";
 
+export class UpstreamTimeoutError extends Error {
+  readonly status = 504;
+  readonly timeoutMs: number;
+  readonly url: string;
+
+  constructor(url: string, timeoutMs: number) {
+    super(`Upstream ERP request timed out after ${timeoutMs}ms (${url}).`);
+    this.name = "UpstreamTimeoutError";
+    this.timeoutMs = timeoutMs;
+    this.url = url;
+  }
+}
+
 export class LiveUpstreamTransport implements UpstreamTransport {
   private readonly baseUrl: string;
+  private readonly timeoutMs: number;
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, timeoutMs = 30_000) {
     this.baseUrl = stripTrailingSlashes(baseUrl);
+    this.timeoutMs = Math.max(100, timeoutMs);
   }
 
   async request(req: {
@@ -25,26 +40,47 @@ export class LiveUpstreamTransport implements UpstreamTransport {
     const normalizedPath = req.path.startsWith("/") ? req.path : `/${req.path}`;
     const url = `${this.baseUrl}${normalizedPath}`;
 
-    const response = await fetch(url, {
-      method: req.method,
-      headers: req.headers,
-      body:
-        req.body !== undefined && req.method !== "GET" && req.method !== "HEAD"
-          ? req.body
-          : undefined,
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, this.timeoutMs);
+    timer.unref?.();
 
-    const headers: Record<string, string> = {};
-    response.headers.forEach((value, key) => {
-      headers[key.toLowerCase()] = value;
-    });
+    try {
+      const response = await fetch(url, {
+        method: req.method,
+        headers: req.headers,
+        body:
+          req.body !== undefined && req.method !== "GET" && req.method !== "HEAD"
+            ? req.body
+            : undefined,
+        signal: controller.signal,
+      });
 
-    const body = await response.text();
-    return {
-      status: response.status,
-      headers,
-      body,
-    };
+      const headers: Record<string, string> = {};
+      response.headers.forEach((value, key) => {
+        headers[key.toLowerCase()] = value;
+      });
+
+      const body = await response.text();
+      return {
+        status: response.status,
+        headers,
+        body,
+      };
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error &&
+          (err.name === "AbortError" || err.name === "TimeoutError"))
+      ) {
+        const sanitizedUrl = url.split("?")[0] ?? url;
+        throw new UpstreamTimeoutError(sanitizedUrl, this.timeoutMs);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -298,12 +334,22 @@ export class BlingGatewayProxy {
       }
 
       this.metrics.inc("proxyUpstreamCalls");
-      const upstream = await this.transport.request({
-        method,
-        path: input.pathWithQuery,
-        headers: forwardHeaders,
-        body: input.body,
-      });
+      let upstream: UpstreamHttpResponse;
+      try {
+        upstream = await this.transport.request({
+          method,
+          path: input.pathWithQuery,
+          headers: forwardHeaders,
+          body: input.body,
+        });
+      } catch (err) {
+        if (err instanceof UpstreamTimeoutError) {
+          this.rateLimiter.recordUpstreamError(input.tenantId);
+          this.metrics.inc("proxyErrorsTotal");
+          this.metrics.inc("proxyTimeoutsTotal");
+        }
+        throw err;
+      }
 
       // Handle 401 Unauthorized once via single-flight refresh lock
       if (upstream.status === 401 && !didForceRefresh401) {

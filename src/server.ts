@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SidecarConfig } from "./config.js";
@@ -14,6 +15,7 @@ import {
   BlingGatewayProxy,
   ContaAzulDateRangeError,
   LiveUpstreamTransport,
+  UpstreamTimeoutError,
 } from "./core/proxy.js";
 import {
   CircuitBreakerOpenError,
@@ -86,8 +88,21 @@ import { PostgresStore } from "./storage/postgres-store.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import type { StorageAdapter } from "./storage/types.js";
 
+export interface AccessLogEntry {
+  ts: string;
+  level: "info" | "warn" | "error";
+  msg: "http_request";
+  requestId: string;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+  tenantId?: string;
+}
+
 export type SidecarAppEnv = {
   Variables: {
+    requestId: string;
     scopedTenantId?: string;
     isAdmin: boolean;
   };
@@ -116,6 +131,8 @@ export interface SidecarRuntime {
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
   contaAzulSandbox: ContaAzulSandboxServer | null;
+  beginDrain(): void;
+  isDraining(): boolean;
   init(): Promise<void>;
   close(): Promise<void>;
 }
@@ -130,10 +147,12 @@ export interface CreateSidecarOptions {
   evolutionFetcher?: EvolutionFetcher;
   openbotFetcher?: OpenBotFetcher;
   bacenPixFetcher?: BacenPixFetcher;
+  onAccessLog?: (entry: AccessLogEntry) => void;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/health",
+  "/_sidecar/ready",
   "/_sidecar/ui",
   "/_sidecar/oauth/callback",
   "/_sidecar/mercadolivre/oauth/callback",
@@ -147,6 +166,30 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/webhooks/pix/pix",
 ]);
 
+const SAFE_REQUEST_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+const DASHBOARD_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+function resolveRequestId(rawHeader: string | undefined): string {
+  if (rawHeader && SAFE_REQUEST_ID_RE.test(rawHeader.trim())) {
+    return rawHeader.trim();
+  }
+  return crypto.randomUUID();
+}
+
+function applySecurityHeaders(c: Context, requestId: string, path: string): void {
+  c.res.headers.set("X-Request-Id", requestId);
+  c.res.headers.set("X-Content-Type-Options", "nosniff");
+  c.res.headers.set("X-Frame-Options", "DENY");
+  c.res.headers.set("Referrer-Policy", "no-referrer");
+  c.res.headers.set("Cross-Origin-Resource-Policy", "same-origin");
+  if (path === "/_sidecar/ui") {
+    c.res.headers.set("Content-Security-Policy", DASHBOARD_CSP);
+  } else if (!c.res.headers.has("cache-control")) {
+    c.res.headers.set("Cache-Control", "no-store");
+  }
+}
+
 function createDefaultStore(config: SidecarConfig): StorageAdapter {
   if (config.storageDriver === "postgres") {
     if (!config.databaseUrl) {
@@ -157,7 +200,9 @@ function createDefaultStore(config: SidecarConfig): StorageAdapter {
     return new PostgresStore({
       connectionString: config.databaseUrl,
       ssl: config.databaseSsl,
+      sslRejectUnauthorized: config.databaseSslRejectUnauthorized,
       maxPoolSize: config.databasePoolMax,
+      statementTimeoutMs: config.databaseStatementTimeoutMs,
       encryptionKey: config.encryptionKey,
     });
   }
@@ -217,7 +262,10 @@ export function createSidecarApp(
       transport = sandbox;
     }
   } else {
-    transport = new LiveUpstreamTransport(config.blingUpstreamBaseUrl);
+    transport = new LiveUpstreamTransport(
+      config.blingUpstreamBaseUrl,
+      config.upstreamTimeoutMs
+    );
   }
 
   const oauth = new OAuthManager(config, store, rateLimiter, metrics, transport);
@@ -309,6 +357,143 @@ export function createSidecarApp(
   }
 
   const app = new Hono<SidecarAppEnv>();
+  const startedAtMs = Date.now();
+  let draining = false;
+
+  const emitAccessLog = (entry: AccessLogEntry): void => {
+    if (options.onAccessLog) {
+      options.onAccessLog(entry);
+      return;
+    }
+    if (config.logFormat === "silent") return;
+    if (config.logFormat === "pretty") {
+      const tenantTag = entry.tenantId ? ` tenant=${entry.tenantId}` : "";
+      console.log(
+        `[${entry.ts}] ${entry.method} ${entry.path} ${entry.status} ${entry.durationMs}ms req=${entry.requestId}${tenantTag}`
+      );
+      return;
+    }
+    console.log(JSON.stringify(entry));
+  };
+
+  // Enterprise middleware: correlation X-Request-Id, payload-size guard (413),
+  // security headers, HTTP latency/status telemetry, and structured access logging
+  app.use("*", async (c, next) => {
+    const startMs = Date.now();
+    const requestId = resolveRequestId(c.req.header("x-request-id"));
+    const method = c.req.method.toUpperCase();
+    const path = c.req.path;
+    c.set("requestId", requestId);
+
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
+      const contentLengthHeader = c.req.header("content-length");
+      if (contentLengthHeader) {
+        const parsedLength = Number(contentLengthHeader);
+        if (Number.isFinite(parsedLength) && parsedLength > config.maxRequestBodyBytes) {
+          const res = c.json(
+            {
+              error: "payload_too_large",
+              message: `Request body exceeds maximum allowed size of ${config.maxRequestBodyBytes} bytes.`,
+              maxBytes: config.maxRequestBodyBytes,
+              requestId,
+            },
+            413
+          );
+          c.res = res;
+          applySecurityHeaders(c, requestId, path);
+          const durationMs = Math.max(0, Date.now() - startMs);
+          metrics.recordHttpRequest(413, durationMs);
+          emitAccessLog({
+            ts: new Date().toISOString(),
+            level: "warn",
+            msg: "http_request",
+            requestId,
+            method,
+            path,
+            status: 413,
+            durationMs,
+            tenantId: c.req.header("x-tenant-id") ? resolveTenantId(c) : undefined,
+          });
+          return res;
+        }
+      }
+    }
+
+    metrics.incInFlight();
+    try {
+      await next();
+    } finally {
+      metrics.decInFlight();
+    }
+
+    applySecurityHeaders(c, requestId, path);
+    const status = c.res.status;
+    const durationMs = Math.max(0, Date.now() - startMs);
+    metrics.recordHttpRequest(status, durationMs);
+
+    const level: AccessLogEntry["level"] =
+      status >= 500 ? "error" : status >= 400 ? "warn" : "info";
+    const resolvedTenant =
+      c.get("scopedTenantId") ??
+      (c.req.header("x-tenant-id") ? resolveTenantId(c) : undefined);
+
+    emitAccessLog({
+      ts: new Date().toISOString(),
+      level,
+      msg: "http_request",
+      requestId,
+      method,
+      path,
+      status,
+      durationMs,
+      ...(resolvedTenant ? { tenantId: resolvedTenant } : {}),
+    });
+  });
+
+  app.onError((err, c) => {
+    const requestId = c.get("requestId") || resolveRequestId(c.req.header("x-request-id"));
+    if (config.logFormat !== "silent") {
+      console.error(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          level: "error",
+          msg: "unhandled_http_error",
+          requestId,
+          method: c.req.method,
+          path: c.req.path,
+          error: errorMessage(err),
+        })
+      );
+    }
+    const res = c.json(
+      {
+        error: "internal_error",
+        message: "Internal server error",
+        requestId,
+      },
+      500
+    );
+    res.headers.set("X-Request-Id", requestId);
+    res.headers.set("X-Content-Type-Options", "nosniff");
+    res.headers.set("X-Frame-Options", "DENY");
+    res.headers.set("Referrer-Policy", "no-referrer");
+    res.headers.set("Cross-Origin-Resource-Policy", "same-origin");
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  });
+
+  app.notFound((c) => {
+    const requestId = c.get("requestId") || resolveRequestId(c.req.header("x-request-id"));
+    return c.json(
+      {
+        error: "not_found",
+        message: `Route not found: ${c.req.method} ${c.req.path}`,
+        path: c.req.path,
+        requestId,
+      },
+      404
+    );
+  });
 
   const allowedTenantSet =
     config.allowedTenants.length > 0 ? new Set(config.allowedTenants) : null;
@@ -456,6 +641,7 @@ export function createSidecarApp(
         proxy: "/v3/* (Bling/Olist), /v1/* (Conta Azul), /Api/v3/* and /public-api/v3/*",
         mcpHttp: "/_sidecar/mcp",
         health: "/_sidecar/health",
+        ready: "/_sidecar/ready",
         metrics: "/_sidecar/metrics",
         oauthAuthorize: "/_sidecar/oauth/authorize",
         oauthRevoke: "/_sidecar/oauth/revoke",
@@ -564,15 +750,82 @@ export function createSidecarApp(
     return c.json(response, 200);
   });
 
-  // --- Health & Observability ---
+  // --- Health, Readiness & Observability ---
   app.get("/_sidecar/health", (c) =>
     c.json({
       status: "ok",
+      version: APP_VERSION,
       mode: config.gatewayMode,
       storageDriver: store.driver,
+      uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
       timestamp: new Date().toISOString(),
     })
   );
+
+  app.get("/_sidecar/ready", async (c) => {
+    const timestamp = new Date().toISOString();
+    if (draining) {
+      return c.json(
+        {
+          status: "draining",
+          ready: false,
+          version: APP_VERSION,
+          mode: config.gatewayMode,
+          storageDriver: store.driver,
+          timestamp,
+        },
+        503
+      );
+    }
+
+    let storage: {
+      ok: boolean;
+      driver: string;
+      latencyMs: number;
+      error?: string;
+    };
+    const healthStartMs = Date.now();
+    try {
+      storage = store.checkHealth
+        ? await store.checkHealth()
+        : { ok: true, driver: store.driver, latencyMs: 0 };
+    } catch (err) {
+      storage = {
+        ok: false,
+        driver: store.driver,
+        latencyMs: Math.max(0, Date.now() - healthStartMs),
+        error: errorMessage(err),
+      };
+    }
+
+    if (!storage.ok) {
+      return c.json(
+        {
+          status: "not_ready",
+          ready: false,
+          version: APP_VERSION,
+          mode: config.gatewayMode,
+          storageDriver: store.driver,
+          storage,
+          timestamp,
+        },
+        503
+      );
+    }
+
+    return c.json(
+      {
+        status: "ready",
+        ready: true,
+        version: APP_VERSION,
+        mode: config.gatewayMode,
+        storageDriver: store.driver,
+        storage,
+        timestamp,
+      },
+      200
+    );
+  });
 
   app.get("/_sidecar/metrics", async (c) => {
     const format = c.req.query("format");
@@ -2264,6 +2517,18 @@ export function createSidecarApp(
     const body =
       method !== "GET" && method !== "HEAD" ? await c.req.text() : undefined;
 
+    if (body !== undefined && Buffer.byteLength(body, "utf8") > config.maxRequestBodyBytes) {
+      return c.json(
+        {
+          error: "payload_too_large",
+          message: `Request body exceeds maximum allowed size of ${config.maxRequestBodyBytes} bytes.`,
+          maxBytes: config.maxRequestBodyBytes,
+          requestId: c.get("requestId"),
+        },
+        413
+      );
+    }
+
     try {
       const result = await proxy.forward({
         tenantId,
@@ -2304,8 +2569,23 @@ export function createSidecarApp(
           { "Retry-After": String(err.retryAfterSeconds) }
         );
       }
+      if (err instanceof UpstreamTimeoutError) {
+        return c.json(
+          {
+            error: "gateway_timeout",
+            message: err.message,
+            timeoutMs: err.timeoutMs,
+            requestId: c.get("requestId"),
+          },
+          504
+        );
+      }
       return c.json(
-        { error: "proxy_error", message: errorMessage(err) },
+        {
+          error: "proxy_error",
+          message: errorMessage(err),
+          requestId: c.get("requestId"),
+        },
         502
       );
     }
@@ -2339,10 +2619,17 @@ export function createSidecarApp(
     sandbox,
     olistSandbox,
     contaAzulSandbox,
+    beginDrain() {
+      draining = true;
+    },
+    isDraining() {
+      return draining;
+    },
     async init() {
       await store.init();
     },
     async close() {
+      draining = true;
       syncEngine.stopSchedule();
       await webhookHub.flushPendingFanouts();
       await mercadoLivre.flushPendingHydrations();

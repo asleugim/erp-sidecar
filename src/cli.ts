@@ -292,14 +292,54 @@ Options:
     port: config.port,
   });
 
-  const shutdown = () => {
-    console.log("\n[erp-sidecar] Shutting down gracefully...");
-    server.close();
-    void runtime.close().finally(() => process.exit(0));
+  // Enterprise HTTP server timeouts (mitigates slowloris & ALB/NLB 502 keep-alive races)
+  if ("keepAliveTimeout" in server) {
+    server.keepAliveTimeout = 65_000;
+  }
+  if ("headersTimeout" in server) {
+    server.headersTimeout = 66_000;
+  }
+  if ("requestTimeout" in server) {
+    server.requestTimeout = config.upstreamTimeoutMs + 10_000;
+  }
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    console.log(
+      `\n[erp-sidecar] Received ${signal}. Marking /_sidecar/ready=503 and draining gracefully (timeout=${config.shutdownTimeoutMs}ms)...`
+    );
+    runtime.beginDrain();
+
+    const forceTimer = setTimeout(() => {
+      console.error(
+        `[erp-sidecar] Graceful shutdown timed out after ${config.shutdownTimeoutMs}ms; forcing exit.`
+      );
+      process.exit(1);
+    }, config.shutdownTimeoutMs);
+    forceTimer.unref();
+
+    const closeHttpServer = new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+
+    void closeHttpServer
+      .then(() => runtime.close())
+      .then(() => {
+        clearTimeout(forceTimer);
+        process.exit(0);
+      })
+      .catch((err) => {
+        clearTimeout(forceTimer);
+        console.error("[erp-sidecar] Error during graceful shutdown:", err);
+        process.exit(1);
+      });
   };
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 main().catch((err) => {
