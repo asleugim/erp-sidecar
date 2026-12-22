@@ -42,7 +42,15 @@ jobs:
           }
 
           const url = `https://registry.npmjs.org/${encodeURIComponent(npmPkg.identifier)}/${encodeURIComponent(npmPkg.version)}`;
-          const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+          // Wait up to 3 minutes (12 x 15s) for Publish to npm + CDN scan propagation on release events
+          const maxAttempts = process.env.GITHUB_EVENT_NAME === "release" ? 12 : 1;
+          let res;
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+            if (res.status !== 404 || attempt === maxAttempts) break;
+            console.log(`Waiting for ${npmPkg.identifier}@${npmPkg.version} on npm (attempt ${attempt}/${maxAttempts})...`);
+            await new Promise((r) => setTimeout(r, 15000));
+          }
           if (res.status === 404) {
             console.log(`::notice::npm package ${npmPkg.identifier}@${npmPkg.version} is not published on registry.npmjs.org yet. Publish to npm first, then re-run this workflow via Actions > Publish to Official MCP Registry > Run workflow.`);
             appendFileSync(process.env.GITHUB_OUTPUT, "ready=false\n");

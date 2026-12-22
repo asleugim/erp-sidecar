@@ -4,7 +4,9 @@ import type { MetricsRegistry } from "../core/metrics.js";
 import type { BlingGatewayProxy } from "../core/proxy.js";
 import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
+import { LEGAL_NOTICE_TEXT } from "../legal.js";
 import type { StorageAdapter } from "../storage/types.js";
+import { APP_VERSION } from "../version.js";
 import type { AssistService } from "./assist-service.js";
 import type { BacenPixDebtorInput, BacenPixService } from "./bacen-pix-service.js";
 import type { ContaAzulService } from "./conta-azul-service.js";
@@ -68,15 +70,17 @@ export interface McpServerDeps {
   bacenPix: BacenPixService;
 }
 
-const LEGAL_NOTICE_TEXT =
-  "ERP Sidecar is an independent, unofficial open-source project (MIT). " +
-  "Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). " +
-  "Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). " +
-  "Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). " +
-  "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
-  "Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). " +
-  "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br), official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal), the public Banco Central do Brasil Pix API OpenAPI spec (github.com/bacen/pix-api, Apache 2.0), and OpenBot (github.com/openbot-hub/openbot) via standard MCP and signed webhook protocols. " +
-  "No affiliation, payment-institution status, endorsement, or trademark rights are claimed.";
+export interface McpRequestContext {
+  /** When set on a non-admin request, restricts all tool/resource calls strictly to this tenant. */
+  scopedTenantId?: string;
+  /** True for SIDECAR_ADMIN_KEY, local stdio, or unauthenticated sandbox mode. */
+  isAdmin?: boolean;
+}
+
+const ADMIN_ONLY_MCP_TOOLS = new Set([
+  "erp_list_webhook_dlq",
+  "erp_gateway_metrics",
+]);
 
 const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -659,7 +663,10 @@ export class SidecarMcpServer {
     return MCP_RESOURCES;
   }
 
-  async handleJsonRpc(raw: unknown): Promise<JsonRpcResponse | null> {
+  async handleJsonRpc(
+    raw: unknown,
+    ctx: McpRequestContext = {}
+  ): Promise<JsonRpcResponse | null> {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       return {
         jsonrpc: "2.0",
@@ -687,7 +694,7 @@ export class SidecarMcpServer {
     }
 
     try {
-      const result = await this.dispatch(req.method, req.params ?? {});
+      const result = await this.dispatch(req.method, req.params ?? {}, ctx);
       if (isNotification) return null;
       return { jsonrpc: "2.0", id, result };
     } catch (err) {
@@ -742,7 +749,8 @@ export class SidecarMcpServer {
 
   private async dispatch(
     method: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    ctx: McpRequestContext = {}
   ): Promise<unknown> {
     switch (method) {
       case "initialize": {
@@ -756,7 +764,7 @@ export class SidecarMcpServer {
           },
           serverInfo: {
             name: "erp-sidecar",
-            version: "0.4.0",
+            version: APP_VERSION,
           },
           instructions:
             "Rate-safe MCP server for ERP Sidecar (unofficial multi-ERP gateway for Bling v3, Olist/Tiny v3 & Conta Azul v2, SQL/BI mirror, financial/marketplace tools, and customer-support assistant). Prefer SQL/BI mirror tools (erp_bi_summary, erp_lookup_order_status, erp_lookup_product_stock) before calling erp_api_get to conserve upstream API quota.",
@@ -772,14 +780,15 @@ export class SidecarMcpServer {
       case "tools/call":
         return this.callTool(
           String(params.name ?? ""),
-          (params.arguments as Record<string, unknown> | undefined) ?? {}
+          (params.arguments as Record<string, unknown> | undefined) ?? {},
+          ctx
         );
 
       case "resources/list":
         return { resources: MCP_RESOURCES };
 
       case "resources/read":
-        return this.readResource(String(params.uri ?? ""));
+        return this.readResource(String(params.uri ?? ""), ctx);
 
       default:
         throw new McpMethodNotFoundError(`Method not found: ${method}`);
@@ -788,9 +797,38 @@ export class SidecarMcpServer {
 
   private async callTool(
     name: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    ctx: McpRequestContext = {}
   ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
-    const tenantId = sanitizeTenant(args.tenantId);
+    const scopedTenant = ctx.scopedTenantId;
+    const isScopedNonAdmin = Boolean(scopedTenant) && ctx.isAdmin !== true;
+
+    if (isScopedNonAdmin) {
+      if (ADMIN_ONLY_MCP_TOOLS.has(name)) {
+        return errorResult(
+          `MCP tool '${name}' requires SIDECAR_ADMIN_KEY (not available to tenant-scoped API keys).`
+        );
+      }
+
+      const requestedRaw = args.tenantId ?? args.tenant;
+      if (
+        requestedRaw !== undefined &&
+        requestedRaw !== null &&
+        String(requestedRaw).trim() !== ""
+      ) {
+        const requestedTenant = sanitizeTenant(requestedRaw);
+        if (requestedTenant !== scopedTenant) {
+          return errorResult(
+            `Tenant unauthorized: API key is scoped to tenant "${scopedTenant}" and cannot access tenant "${requestedTenant}".`
+          );
+        }
+      }
+    }
+
+    const tenantId =
+      isScopedNonAdmin && scopedTenant
+        ? scopedTenant
+        : sanitizeTenant(args.tenantId ?? args.tenant);
 
     try {
       switch (name) {
@@ -806,11 +844,10 @@ export class SidecarMcpServer {
         }
 
         case "erp_bi_cashflow": {
-          const effectiveTenantId = sanitizeTenant(args.tenantId ?? args.tenant);
           const from = typeof args.from === "string" && args.from.trim() ? args.from.trim() : undefined;
           const to = typeof args.to === "string" && args.to.trim() ? args.to.trim() : undefined;
           const limit = clampInt(args.limit, 30, 1, 365);
-          const rows = await this.deps.store.getCashflowDaily(effectiveTenantId, {
+          const rows = await this.deps.store.getCashflowDaily(tenantId, {
             from,
             to,
             limit,
@@ -826,7 +863,7 @@ export class SidecarMcpServer {
             { inflows: 0, outflows: 0, net_balance: 0, receivables_count: 0, payables_count: 0 }
           );
           return textResult({
-            tenantId: effectiveTenantId,
+            tenantId,
             filters: { from: from ?? null, to: to ?? null, limit },
             totals,
             rows,
@@ -1289,9 +1326,15 @@ export class SidecarMcpServer {
     }
   }
 
-  private async readResource(uri: string): Promise<{
+  private async readResource(
+    uri: string,
+    ctx: McpRequestContext = {}
+  ): Promise<{
     contents: Array<{ uri: string; mimeType: string; text: string }>;
   }> {
+    const scopedTenant = ctx.scopedTenantId;
+    const isScopedNonAdmin = Boolean(scopedTenant) && ctx.isAdmin !== true;
+
     if (uri === "sidecar://legal/notice") {
       return {
         contents: [
@@ -1305,6 +1348,11 @@ export class SidecarMcpServer {
     }
 
     if (uri === "sidecar://status/overview") {
+      if (isScopedNonAdmin) {
+        throw new Error(
+          "MCP resource 'sidecar://status/overview' requires SIDECAR_ADMIN_KEY."
+        );
+      }
       const [tenantRateLimit, syncCounts] = await Promise.all([
         this.deps.rateLimiter.getTenantStats("default"),
         this.deps.store.getSyncCounts("default"),
@@ -1328,7 +1376,8 @@ export class SidecarMcpServer {
     }
 
     if (uri === "sidecar://bi/summary") {
-      const summary = await this.deps.store.getBiSummary("default");
+      const targetTenant = isScopedNonAdmin && scopedTenant ? scopedTenant : "default";
+      const summary = await this.deps.store.getBiSummary(targetTenant);
       return {
         contents: [
           {

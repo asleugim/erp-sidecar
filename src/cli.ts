@@ -3,11 +3,13 @@ import { serve } from "@hono/node-server";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, type SidecarConfig } from "./config.js";
+import { LEGAL_NOTICE_PT_BANNER_LINES } from "./legal.js";
 import { buildCodexIntegrationBundle } from "./modules/codex-config.js";
 import { formatDoctorReport, runDoctor } from "./modules/doctor.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { OpenBotService } from "./modules/openbot-service.js";
 import { createSidecarApp } from "./server.js";
+import { APP_VERSION } from "./version.js";
 
 function loadDotEnvIfPresent(): void {
   const envPath = path.resolve(process.cwd(), ".env");
@@ -94,16 +96,11 @@ function printBanner(config: SidecarConfig): void {
 
   console.log("");
   console.log("=======================================================================");
-  console.log("  ERP SIDECAR v0.5.0 — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC");
+  console.log(`  ERP SIDECAR v${APP_VERSION} — Smart Proxy, OAuth2 Lock, SQL Sync, UI, MCP & RTC`);
   console.log("-----------------------------------------------------------------------");
-  console.log("  Aviso Legal: Projeto independente, open source (MIT) e NAO OFICIAL.");
-  console.log("  Bling (bling.com.br): marca da LWSA S/A (CNPJ 02.351.877/0011-24).");
-  console.log("  Olist ERP / Tiny (erp.olist.com): Olist Servicos Digitais LTDA");
-  console.log("  (CNPJ 18.552.346/0001-68). Conta Azul: Conta Azul Software Ltda.");
-  console.log("  (CNPJ 05.206.246/0001-38) / Contaazul IP (CNPJ 47.381.104/0001-57).");
-  console.log("  Mercado Pago: Mercado Pago Instituicao de Pagamento Ltda.");
-  console.log("  (CNPJ 10.573.521/0001-91). Mercado Livre: Ebazar.com.br Ltda.");
-  console.log("  (CNPJ 03.007.331/0001-41). RTC: APIs MIT da Receita Federal (RFB).");
+  for (const line of LEGAL_NOTICE_PT_BANNER_LINES) {
+    console.log(line);
+  }
   console.log("=======================================================================");
   console.log(`  Provider:     ${config.erpProvider.toUpperCase()}`);
   console.log(`  Mode:         ${config.gatewayMode.toUpperCase()}`);

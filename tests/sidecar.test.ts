@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  APP_MINOR_LABEL,
+  APP_VERSION,
   bbPixPreset,
   blingV3Preset,
   buildCodexIntegrationBundle,
@@ -4381,6 +4383,275 @@ describe("Codex CLI & Grok Build MCP integration", () => {
     expect(uiHtml).toContain("Codex CLI");
     expect(uiHtml).toContain("Grok Build");
     expect(uiHtml).toContain("mcpCodexTomlSnippet");
+  });
+});
+
+describe("Security hardening, version/metadata parity & UI shortcuts", () => {
+  it("enforces strict MCP multi-tenant isolation and protects GET /_sidecar/oauth/status with SIDECAR_ADMIN_KEY", async () => {
+    const adminKey = "adm-isolation-test-key";
+    const rt = createTestRuntime({
+      gatewayMode: "sandbox",
+      adminKey,
+      tenantApiKeys: {
+        "loja-a": "tenant-a-secret-key",
+        "loja-b": "tenant-b-secret-key",
+      },
+    });
+    await rt.init();
+
+    // Seed distinct orders into loja-a vs loja-b
+    await rt.store.upsertOrder({
+      tenantId: "loja-a",
+      id: 9001,
+      numero: "A-100",
+      dataPedido: "2026-12-20",
+      contatoId: 1,
+      contatoNome: "Cliente Loja A",
+      contatoDocumento: "11111111111",
+      situacaoId: 9,
+      situacaoValor: "Atendido",
+      total: 111.0,
+      codigoRastreamento: "TRA-100",
+      nfeChave: "",
+      nfeNumero: "",
+      rawJson: "{}",
+      syncedAt: Date.now(),
+    });
+    await rt.store.upsertOrder({
+      tenantId: "loja-b",
+      id: 9002,
+      numero: "B-200",
+      dataPedido: "2026-12-20",
+      contatoId: 2,
+      contatoNome: "Cliente Loja B",
+      contatoDocumento: "22222222222",
+      situacaoId: 9,
+      situacaoValor: "Atendido",
+      total: 999.0,
+      codigoRastreamento: "TRB-200",
+      nfeChave: "",
+      nfeNumero: "",
+      rawJson: "{}",
+      syncedAt: Date.now(),
+    });
+
+    // P0 #2: tenant-scoped key MUST receive 403 on GET /_sidecar/oauth/status
+    const oauthTenantRes = await rt.app.request("/_sidecar/oauth/status", {
+      headers: {
+        "x-sidecar-key": "tenant-a-secret-key",
+        "x-tenant-id": "loja-a",
+      },
+    });
+    expect(oauthTenantRes.status).toBe(403);
+
+    const oauthAdminRes = await rt.app.request("/_sidecar/oauth/status", {
+      headers: { "x-sidecar-key": adminKey },
+    });
+    expect(oauthAdminRes.status).toBe(200);
+
+    // Helper for calling POST /_sidecar/mcp
+    const callMcp = async (
+      key: string,
+      tenantHeader: string | null,
+      body: Record<string, unknown>
+    ) => {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "x-sidecar-key": key,
+      };
+      if (tenantHeader) headers["x-tenant-id"] = tenantHeader;
+      const res = await rt.app.request("/_sidecar/mcp", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+
+    // P0 #1a: tenant-a key attempting cross-tenant read of loja-b via args.tenantId MUST be rejected
+    const crossTenantRes = await callMcp("tenant-a-secret-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "erp_bi_summary", arguments: { tenantId: "loja-b" } },
+    });
+    expect(crossTenantRes.status).toBe(200);
+    const crossResult = crossTenantRes.json.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(crossResult.isError).toBe(true);
+    expect(crossResult.content[0]?.text).toContain("Tenant unauthorized");
+    expect(crossResult.content[0]?.text).not.toContain("999");
+
+    // P0 #1b: tenant-a key attempting cross-tenant read via legacy args.tenant MUST also be rejected
+    const crossCashflowRes = await callMcp("tenant-a-secret-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "erp_bi_cashflow", arguments: { tenant: "loja-b" } },
+    });
+    expect((crossCashflowRes.json.result as { isError?: boolean }).isError).toBe(true);
+
+    // P0 #1c: tenant-a key omitting args.tenantId MUST default to loja-a (NOT 'default')
+    const ownTenantRes = await callMcp("tenant-a-secret-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "erp_bi_summary", arguments: {} },
+    });
+    const ownResult = ownTenantRes.json.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(ownResult.isError).toBeUndefined();
+    const ownSummary = JSON.parse(ownResult.content[0]!.text) as { revenueTotal: number };
+    expect(ownSummary.revenueTotal).toBe(111);
+
+    // P0 #1d: tenant-a key calling admin-only tools or resources MUST be rejected
+    for (const adminTool of ["erp_list_webhook_dlq", "erp_gateway_metrics"]) {
+      const blockedTool = await callMcp("tenant-a-secret-key", "loja-a", {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: adminTool, arguments: {} },
+      });
+      const r = blockedTool.json.result as { isError?: boolean; content: Array<{ text: string }> };
+      expect(r.isError).toBe(true);
+      expect(r.content[0]?.text).toContain("SIDECAR_ADMIN_KEY");
+    }
+
+    const blockedRes = await callMcp("tenant-a-secret-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "resources/read",
+      params: { uri: "sidecar://status/overview" },
+    });
+    expect(blockedRes.json.error).toBeDefined();
+    expect(String((blockedRes.json.error as { message: string }).message)).toContain(
+      "SIDECAR_ADMIN_KEY"
+    );
+
+    // sidecar://bi/summary for tenant-a returns loja-a summary
+    const scopedBiResource = await callMcp("tenant-a-secret-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "resources/read",
+      params: { uri: "sidecar://bi/summary" },
+    });
+    const scopedBiPayload = JSON.parse(
+      ((scopedBiResource.json.result as { contents: Array<{ text: string }> }).contents[0]!.text)
+    ) as { revenueTotal: number };
+    expect(scopedBiPayload.revenueTotal).toBe(111);
+
+    // Admin key can inspect loja-b and call admin-only tools/resources
+    const adminLojaB = await callMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "erp_bi_summary", arguments: { tenantId: "loja-b" } },
+    });
+    const adminSummary = JSON.parse(
+      ((adminLojaB.json.result as { content: Array<{ text: string }> }).content[0]!.text)
+    ) as { revenueTotal: number };
+    expect(adminSummary.revenueTotal).toBe(999);
+
+    const adminOverview = await callMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 8,
+      method: "resources/read",
+      params: { uri: "sidecar://status/overview" },
+    });
+    expect(adminOverview.json.error).toBeUndefined();
+  });
+
+  it("keeps APP_VERSION, package.json, server.json, MCP initialize, tool-definitions.json & UI shortcuts in lockstep", async () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
+    const srv = JSON.parse(readFileSync("server.json", "utf8")) as { version: string };
+    const toolDefs = JSON.parse(
+      readFileSync("integrations/mcp/tool-definitions.json", "utf8")
+    ) as {
+      version: string;
+      defaultBaseUrl: string;
+      tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }>;
+      resources: Array<{ uri: string }>;
+    };
+
+    expect(APP_VERSION).toBe(pkg.version);
+    expect(srv.version).toBe(APP_VERSION);
+    expect(toolDefs.version).toBe(APP_VERSION);
+    expect(toolDefs.defaultBaseUrl).toBe("http://localhost:4189");
+
+    const rt = createTestRuntime({ gatewayMode: "sandbox" });
+    await rt.init();
+
+    // Check GET /, GET /_sidecar/mcp, and MCP initialize serverInfo.version
+    const rootJson = (await (await rt.app.request("/")).json()) as { version: string };
+    const mcpInfoJson = (await (await rt.app.request("/_sidecar/mcp")).json()) as {
+      version: string;
+    };
+    const initResp = await rt.mcp.handleJsonRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26" },
+    });
+    const serverInfo = (initResp?.result as { serverInfo: { version: string } }).serverInfo;
+
+    expect(rootJson.version).toBe(APP_VERSION);
+    expect(mcpInfoJson.version).toBe(APP_VERSION);
+    expect(serverInfo.version).toBe(APP_VERSION);
+
+    // Exact tool & resource parity between live MCP server and integrations/mcp/tool-definitions.json
+    const liveToolNames = rt.mcp.listTools().map((t) => t.name);
+    const fileToolNames = toolDefs.tools.map((t) => t.name);
+    expect(fileToolNames).toEqual(liveToolNames);
+    expect(fileToolNames.length).toBe(33);
+
+    const cashflowTool = toolDefs.tools.find((t) => t.name === "erp_bi_cashflow");
+    expect(cashflowTool?.inputSchema.properties).toHaveProperty("from");
+    expect(cashflowTool?.inputSchema.properties).toHaveProperty("to");
+    expect(cashflowTool?.inputSchema.properties).toHaveProperty("limit");
+    expect(cashflowTool?.inputSchema.properties).not.toHaveProperty("days");
+
+    const liveResourceUris = rt.mcp.listResources().map((r) => r.uri);
+    expect(toolDefs.resources.map((r) => r.uri)).toEqual(liveResourceUris);
+
+    // Dashboard UI version chip, Pix keyboard shortcut 'P', and valid <script> syntax
+    const uiHtml = await (await rt.app.request("/_sidecar/ui")).text();
+    expect(uiHtml).toContain(`class="version-chip">${APP_MINOR_LABEL}</span>`);
+    expect(uiHtml).toContain("Painel · P");
+    expect(uiHtml).toContain('e.key === "p"');
+
+    const scriptMatch = uiHtml.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    expect(() => new Function(scriptMatch![1]!)).not.toThrow();
+
+    // Doctor excludes pix:<tenant> from otherStoredTokensCount
+    const store = new SqliteStore(":memory:", "doctor-pix-filter-enc-key");
+    try {
+      const fixedNow = Date.UTC(2026, 11, 21, 18, 0, 0);
+      store.saveToken({
+        tenantId: "pix:loja-a",
+        accessToken: "pix_tok_secret_value",
+        refreshToken: "",
+        tokenType: "Bearer",
+        scope: "cob.write",
+        expiresAt: fixedNow + 3600_000,
+        refreshExpiresAt: fixedNow + 3600_000,
+        updatedAt: fixedNow,
+      });
+      const docReport = await runDoctor({
+        env: { GATEWAY_MODE: "sandbox" },
+        tenantId: "loja-a",
+        store,
+        now: () => fixedNow,
+      });
+      const erpCheck = docReport.checks.find((c) => c.id === "oauth.erp");
+      expect(erpCheck?.details?.otherStoredTokensCount).toBe(0);
+    } finally {
+      store.close();
+    }
   });
 });
 

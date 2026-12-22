@@ -1,6 +1,8 @@
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SidecarConfig } from "./config.js";
+import { LEGAL_NOTICE_TEXT } from "./legal.js";
+import { APP_VERSION } from "./version.js";
 import { MetricsRegistry } from "./core/metrics.js";
 import {
   OAuthManager,
@@ -84,8 +86,15 @@ import { PostgresStore } from "./storage/postgres-store.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import type { StorageAdapter } from "./storage/types.js";
 
+export type SidecarAppEnv = {
+  Variables: {
+    scopedTenantId?: string;
+    isAdmin: boolean;
+  };
+};
+
 export interface SidecarRuntime {
-  app: Hono;
+  app: Hono<SidecarAppEnv>;
   config: SidecarConfig;
   store: StorageAdapter;
   metrics: MetricsRegistry;
@@ -299,7 +308,7 @@ export function createSidecarApp(
     syncEngine.startSchedule(config.syncIntervalMinutes);
   }
 
-  const app = new Hono();
+  const app = new Hono<SidecarAppEnv>();
 
   const allowedTenantSet =
     config.allowedTenants.length > 0 ? new Set(config.allowedTenants) : null;
@@ -307,7 +316,7 @@ export function createSidecarApp(
   const hasAnyAuthKey = Boolean(config.adminKey) || tenantKeyEntries.length > 0;
   const ADMIN_ONLY_PATHS = new Set([
     "/_sidecar/metrics",
-    "/_sidecar/oauth/tokens",
+    "/_sidecar/oauth/status",
     "/_sidecar/webhooks/events",
     "/_sidecar/webhooks/dlq",
   ]);
@@ -420,7 +429,14 @@ export function createSidecarApp(
             403
           );
         }
+
+        c.set("isAdmin", false);
+        c.set("scopedTenantId", matchedTenant);
+      } else {
+        c.set("isAdmin", true);
       }
+    } else {
+      c.set("isAdmin", true);
     }
 
     await next();
@@ -430,12 +446,11 @@ export function createSidecarApp(
   app.get("/", (c) =>
     c.json({
       service: "erp-sidecar",
-      version: "0.5.0",
+      version: APP_VERSION,
       provider: config.erpProvider,
       mode: config.gatewayMode,
       storageDriver: store.driver,
-      notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0), Receita Federal RTC calculators (MIT), Banco Central do Brasil Pix API OpenAPI spec (github.com/bacen/pix-api, Apache 2.0), and OpenBot (github.com/openbot-hub/openbot) over open MCP and signed webhook protocols. No affiliation, payment-institution status, or trademark ownership is claimed.",
+      notice: LEGAL_NOTICE_TEXT,
       endpoints: {
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (Bling/Olist), /v1/* (Conta Azul), /Api/v3/* and /public-api/v3/*",
@@ -501,7 +516,7 @@ export function createSidecarApp(
   app.get("/_sidecar/mcp", (c) =>
     c.json({
       name: "erp-sidecar",
-      version: "0.5.0",
+      version: APP_VERSION,
       transport: ["streamable-http", "stdio"],
       stdioCommand: "erp-sidecar mcp",
       toolsCount: mcp.listTools().length,
@@ -525,10 +540,15 @@ export function createSidecarApp(
       );
     }
 
+    const mcpCtx = {
+      scopedTenantId: c.get("scopedTenantId"),
+      isAdmin: c.get("isAdmin"),
+    };
+
     if (Array.isArray(payload)) {
       const results = [];
       for (const item of payload) {
-        const resp = await mcp.handleJsonRpc(item);
+        const resp = await mcp.handleJsonRpc(item, mcpCtx);
         if (resp !== null) results.push(resp);
       }
       if (results.length === 0) {
@@ -537,7 +557,7 @@ export function createSidecarApp(
       return c.json(results, 200);
     }
 
-    const response = await mcp.handleJsonRpc(payload);
+    const response = await mcp.handleJsonRpc(payload, mcpCtx);
     if (response === null) {
       return c.body(null, 202);
     }
@@ -2327,6 +2347,7 @@ export function createSidecarApp(
       await webhookHub.flushPendingFanouts();
       await mercadoLivre.flushPendingHydrations();
       await openbot.flushPendingForwards();
+      bacenPix.close();
       await store.close();
     },
   };

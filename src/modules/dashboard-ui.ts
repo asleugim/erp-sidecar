@@ -1,4 +1,5 @@
 import type { ErpProviderId } from "../config.js";
+import { APP_MINOR_LABEL } from "../version.js";
 
 export interface DashboardUiOptions {
   provider: ErpProviderId;
@@ -1221,7 +1222,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
         <div class="brand-meta">
           <div class="brand-title-row">
             <h1>ERP Sidecar</h1>
-            <span class="version-chip">v0.5</span>
+            <span class="version-chip">${APP_MINOR_LABEL}</span>
           </div>
           <div class="brand-sub">
             <span>${providerLabel}</span>
@@ -2468,7 +2469,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       { label: "Conta Azul API v2 — Financeiro & NFS-e", group: "Painel · 3", run: () => activateTab("ca") },
       { label: "Mercado Livre — Stock Drift & Q&A", group: "Painel · 4", run: () => activateTab("ml") },
       { label: "Mercado Pago — Conciliação & PIX", group: "Painel · 5", run: () => activateTab("mp") },
-      { label: "Pix Bacen v2.11.0 — Multi-PSP, mTLS & Split Tributário", group: "Painel", run: () => activateTab("pix") },
+      { label: "Pix Bacen v2.11.0 — Multi-PSP, mTLS & Split Tributário", group: "Painel · P", run: () => activateTab("pix") },
       { label: "WhatsApp · Evolution API v2", group: "Painel · 6", run: () => activateTab("evo") },
       { label: "Reforma Tributária — Auditoria NCM & IBS/CBS", group: "Painel · 7", run: () => activateTab("rtc") },
       { label: "Pós-Venda / Lookup Zero-Quota", group: "Painel · 8", run: () => activateTab("assist") },
@@ -2527,7 +2528,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       if (e.key === "Enter" && list[cmdkIndex]) { e.preventDefault(); const it = list[cmdkIndex]; closeCmdk(); it.run(); }
     });
 
-    // Global shortcuts: Ctrl/Cmd+K palette, 1-9/0 tabs, R refresh, T theme
+    // Global shortcuts: Ctrl/Cmd+K palette, 1-9/0/P tabs, R refresh, T theme
     const tabOrder = ["bi", "webhooks", "ca", "ml", "mp", "evo", "rtc", "assist", "mcp", "openbot"];
     document.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -2548,6 +2549,8 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         showToast("Métricas atualizadas.");
       } else if (e.key === "t" || e.key === "T") {
         $("themeToggle").click();
+      } else if (e.key === "p" || e.key === "P") {
+        window.activateTab("pix");
       } else if (e.key >= "1" && e.key <= "9") {
         window.activateTab(tabOrder[Number(e.key) - 1]);
       } else if (e.key === "0") {

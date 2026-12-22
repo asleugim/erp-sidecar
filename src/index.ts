@@ -1,4 +1,6 @@
 export { loadConfig, type ErpProviderId, type SidecarConfig } from "./config.js";
+export { LEGAL_NOTICE_PT_BANNER_LINES, LEGAL_NOTICE_TEXT } from "./legal.js";
+export { APP_MINOR_LABEL, APP_USER_AGENT, APP_VERSION } from "./version.js";
 export { MetricsRegistry } from "./core/metrics.js";
 export {
   OAuthManager,
@@ -107,6 +109,7 @@ export {
   SidecarMcpServer,
   type JsonRpcRequest,
   type JsonRpcResponse,
+  type McpRequestContext,
   type McpResourceDefinition,
   type McpToolDefinition,
 } from "./modules/mcp-server.js";

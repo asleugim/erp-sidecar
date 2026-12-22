@@ -779,7 +779,10 @@ async function checkOAuthTokens(
         provider: config.erpProvider,
         tenantId,
         otherStoredTokensCount: statuses.filter(
-          (s) => s.tenantId !== tenantId && s.tenantId !== `ml:${tenantId}`
+          (s) =>
+            s.tenantId !== tenantId &&
+            s.tenantId !== `ml:${tenantId}` &&
+            s.tenantId !== `pix:${tenantId}`
         ).length,
       },
     })

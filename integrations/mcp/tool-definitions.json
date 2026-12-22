@@ -1,76 +1,835 @@
 {
-  "schemaVersion": "1.0",
-  "notice": "Unofficial community AI/MCP tool schemas for ERP Sidecar (MIT). Bling is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24).",
+  "schemaVersion": "1.1",
+  "serverName": "erp-sidecar",
+  "version": "0.5.0",
+  "notice": "ERP Sidecar is an independent, unofficial open-source project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br), official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal), the public Banco Central do Brasil Pix API OpenAPI spec (github.com/bacen/pix-api, Apache 2.0), and OpenBot (github.com/openbot-hub/openbot) via standard MCP and signed webhook protocols. No affiliation, payment-institution status, endorsement, or trademark rights are claimed.",
   "baseUrlEnv": "ERP_SIDECAR_URL",
-  "defaultBaseUrl": "http://localhost:8080",
+  "defaultBaseUrl": "http://localhost:4189",
+  "mcpHttpEndpoint": "/_sidecar/mcp",
+  "stdioCommand": "erp-sidecar mcp",
   "tools": [
     {
-      "name": "erp_lookup_order_status",
-      "description": "Looks up sanitized order status, tracking code, and NF-e info from the local ERP Sidecar mirror without hitting Bling API rate limits.",
-      "http": {
-        "method": "GET",
-        "path": "/_sidecar/assist/order-status"
-      },
+      "name": "erp_bi_summary",
+      "description": "Returns ERP KPI summary (total revenue, average ticket, order/product counts, low-stock count, recent daily sales) directly from the local SQL/BI mirror with zero Bling API calls.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_sales_daily",
+      "description": "Returns daily revenue, order count, and average ticket series from vw_sales_daily without consuming Bling API quota.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max days to return (default: 30, max: 365)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_bi_cashflow",
+      "description": "Returns daily cashflow aggregation (inflows, outflows, net balance, receivables & payables counts) from vw_cashflow_daily directly from the local SQL/BI mirror with zero ERP API calls.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "tenant": {
+            "type": "string",
+            "description": "Optional alias for tenantId."
+          },
+          "from": {
+            "type": "string",
+            "description": "Optional start date filter (YYYY-MM-DD)."
+          },
+          "to": {
+            "type": "string",
+            "description": "Optional end date filter (YYYY-MM-DD)."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max days to return (default: 30, max: 365)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_low_stock_products",
+      "description": "Lists active products at or below a stock threshold from the local mirror (zero Bling API calls).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "threshold": {
+            "type": "number",
+            "description": "Max stock balance to flag (default: 10)."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max rows to return (default: 50)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_lookup_order_status",
+      "description": "Customer-support safe order lookup by order number or customer CPF/CNPJ. Returns status, tracking code, NF-e info, and Portuguese friendly summary.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
           "numero": {
             "type": "string",
-            "description": "Order number (e.g. '10042')"
+            "description": "Sales order number (e.g. '10042')."
           },
           "documento": {
             "type": "string",
-            "description": "Customer CPF or CNPJ digits"
+            "description": "Customer CPF or CNPJ digits."
           }
         }
       }
     },
     {
       "name": "erp_lookup_product_stock",
-      "description": "Checks product price and available stock in real time from the local ERP Sidecar SQL mirror.",
-      "http": {
-        "method": "GET",
-        "path": "/_sidecar/assist/product-stock"
-      },
+      "description": "Instant product price and stock availability lookup by name or SKU from the local SQL mirror.",
       "inputSchema": {
         "type": "object",
-        "required": ["query"],
+        "required": [
+          "query"
+        ],
         "properties": {
+          "tenantId": {
+            "type": "string"
+          },
           "query": {
             "type": "string",
-            "description": "Product name or SKU keyword"
+            "description": "Product name or SKU substring."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max results (default: 10)."
           }
         }
       }
     },
     {
-      "name": "erp_bi_summary",
-      "description": "Returns high-level ERP business metrics (total revenue, average ticket, low-stock count, recent daily sales).",
-      "http": {
-        "method": "GET",
-        "path": "/_sidecar/bi/summary"
-      },
+      "name": "erp_gateway_metrics",
+      "description": "Returns live gateway telemetry: storage driver, mode, queue depth, daily quota usage, cache hit ratio, 429/401 counters, and circuit breaker state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_sync_now",
+      "description": "Triggers a full or incremental (dataAlteracaoInicial) SQL/BI sync through the rate-limited gateway (respects 2.5 req/s pacing, 1-year Bling date-range chunking, and OAuth2 lock).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "enum": [
+              "all",
+              "products",
+              "contacts",
+              "orders",
+              "invoices",
+              "accounts_payable",
+              "accounts_receivable"
+            ],
+            "description": "Resource to sync (default: 'all')."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "full",
+              "incremental"
+            ],
+            "description": "Sync strategy: 'incremental' uses dataAlteracaoInicial watermark (default: 'incremental')."
+          },
+          "since": {
+            "type": "string",
+            "description": "Optional ISO start date/datetime for incremental sync (e.g. '2026-12-01')."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_list_webhook_dlq",
+      "description": "Lists webhook fan-out deliveries in the Dead-Letter Queue (DLQ) for troubleshooting.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "replayed"
+            ]
+          },
+          "limit": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_api_get",
+      "description": "Performs a read-only GET call to any configured ERP API v3 endpoint (Bling or Olist) through the ERP Sidecar proxy (protected by OAuth2 single-flight lock, pacing queue, and GET cache).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "ERP v3 relative path starting with '/' (e.g. '/produtos?pagina=1' or '/produtos?limit=20&offset=0')."
+          },
+          "bypassCache": {
+            "type": "boolean",
+            "description": "Bypass GET cache if true."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_rtc_status",
+      "description": "Shows connection status of the optional Receita Federal Tax Reform (RTC - LC 214/2025) calculators (Regime Regular, Simples Nacional, DANFSe).",
       "inputSchema": {
         "type": "object",
         "properties": {}
       }
     },
     {
-      "name": "erp_bi_cashflow",
-      "description": "Returns daily cashflow summary (inflows, outflows, net cashflow, and overdue receivables/payables) from vw_cashflow_daily without hitting upstream ERP API rate limits.",
-      "http": {
-        "method": "GET",
-        "path": "/_sidecar/bi/cashflow"
-      },
+      "name": "erp_rtc_audit_catalog",
+      "description": "Audits all synced ERP products for Brazilian Tax Reform (IBS/CBS) readiness: detects missing/invalid NCMs and validates against Receita Federal's official /dados-abertos/ncm when configured (0 ERP API calls).",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "days": {
-            "type": "number",
-            "description": "Optional number of recent days to return (default: 30)"
+          "tenantId": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "Reference date YYYY-MM-DD (default: today)."
           }
         }
       }
+    },
+    {
+      "name": "erp_rtc_simulate",
+      "description": "Simulates CBS, IBS (UF + Municipal) and Imposto Seletivo for a synced ERP order or explicit items using Receita Federal's official RTC observability API (Regime Regular or Simples Nacional) or sandbox estimate.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "regime": {
+            "type": "string",
+            "enum": [
+              "regime-regular",
+              "simples-nacional"
+            ],
+            "description": "Tax regime (default: 'regime-regular')."
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "Synced order number to simulate."
+          },
+          "dhFatoGerador": {
+            "type": "string",
+            "description": "ISO date-time (e.g. '2026-12-20T10:00:00-03:00' or '2027-03-10T10:00:00-03:00')."
+          },
+          "municipio": {
+            "type": "number",
+            "description": "7-digit IBGE municipality code (default: 3550308 Sao Paulo)."
+          },
+          "uf": {
+            "type": "string",
+            "description": "2-letter Brazilian state code (default: 'SP')."
+          },
+          "itens": {
+            "type": "array",
+            "description": "Optional explicit items array if not simulating by orderNumber.",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_mp_reconciliation",
+      "description": "Reconciles synced ERP orders (Bling/Olist) against Mercado Pago payments (vw_payment_reconciliation): shows MATCHED_PAID, PAYMENT_PENDING, UNPAID_IN_GATEWAY, AMOUNT_MISMATCH, fees, and net received.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "MATCHED_PAID",
+              "PAYMENT_PENDING",
+              "UNPAID_IN_GATEWAY",
+              "AMOUNT_MISMATCH",
+              "REFUNDED_OR_CHARGEBACK",
+              "PAYMENT_FAILED"
+            ],
+            "description": "Optional reconciliation status filter."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_mp_sync_payments",
+      "description": "Syncs Mercado Pago payments into the local SQL mirror (sync_payments) for ERP reconciliation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max recent payments to sync (default: 50)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_mp_create_pix",
+      "description": "Creates an idempotent PIX charge via Mercado Pago (auto X-Idempotency-Key) linked to an ERP order externalReference, returning the PIX copy-paste QR code.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "transactionAmount",
+          "payerEmail"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "transactionAmount": {
+            "type": "number",
+            "description": "Amount in BRL (e.g. 249.50)."
+          },
+          "description": {
+            "type": "string"
+          },
+          "externalReference": {
+            "type": "string",
+            "description": "ERP order number for automatic reconciliation."
+          },
+          "payerEmail": {
+            "type": "string"
+          },
+          "payerDocument": {
+            "type": "string",
+            "description": "Customer CPF or CNPJ digits."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Optional explicit X-Idempotency-Key."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ml_sync",
+      "description": "Syncs Mercado Livre listings (/items) and unanswered buyer questions (/questions/search) into the local SQL mirror (sync_ml_items & sync_ml_questions).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ml_stock_drift",
+      "description": "Compares Mercado Livre listings against Bling/Olist ERP inventory & prices (vw_ml_stock_drift) to detect OVERSELL_RISK, UNDERSTOCKED_ON_ML, PRICE_MISMATCH, and SKU_NOT_IN_ERP.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "OVERSELL_RISK",
+              "UNDERSTOCKED_ON_ML",
+              "PRICE_MISMATCH",
+              "SKU_NOT_IN_ERP",
+              "IN_SYNC"
+            ],
+            "description": "Optional drift status filter."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ml_unanswered_questions",
+      "description": "Lists unanswered Mercado Livre buyer questions enriched with real-time ERP stock balance and price so agents can reply accurately without risking overselling.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "UNANSWERED",
+              "ANSWERED"
+            ],
+            "description": "Question status filter (default: 'UNANSWERED')."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ml_answer_question",
+      "description": "Answers a Mercado Livre buyer question via POST /answers and updates the local mirror.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "questionId",
+          "text"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "questionId": {
+            "type": "string",
+            "description": "Mercado Livre question ID."
+          },
+          "text": {
+            "type": "string",
+            "description": "Answer text (max 2000 characters)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_whatsapp_status",
+      "description": "Returns Evolution API (WhatsApp v2) connection status, active instance, auto-reply config, and mode (live vs sandbox).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "Optional Evolution API instance name."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_whatsapp_send_text",
+      "description": "Sends a WhatsApp text message via Evolution API v2 with Brazilian phone normalization (auto DDI 55) and anti-ban pacing delay.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "number",
+          "text"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string",
+            "description": "Recipient WhatsApp number (e.g. '11999990001' or '5511999990001')."
+          },
+          "text": {
+            "type": "string",
+            "description": "Message text to send."
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "Optional ERP order number to associate in message logs."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_whatsapp_notify_order",
+      "description": "Sends a deduplicated WhatsApp order status, tracking code, and NF-e update directly from the local Bling/Olist SQL mirror (auto-resolving customer phone from sync_contacts).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "orderNumber"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "Synced ERP order number (e.g. '10042' or '50021')."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Optional explicit destination phone (auto-resolved from sync_contacts if omitted)."
+          },
+          "eventType": {
+            "type": "string",
+            "description": "Dedup key for event type (default: 'order.status_update')."
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Resend even if already sent for this order/eventType."
+          },
+          "customNote": {
+            "type": "string",
+            "description": "Optional custom note appended to the message."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_whatsapp_send_pix",
+      "description": "Creates an idempotent Mercado Pago PIX payment linked to an ERP order and sends the PIX Copia e Cola code directly to the customer on WhatsApp via Evolution API.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "transactionAmount",
+          "payerEmail"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "ERP order number for reconciliation & customer phone lookup."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Optional explicit WhatsApp phone."
+          },
+          "transactionAmount": {
+            "type": "number",
+            "description": "Amount in BRL."
+          },
+          "payerEmail": {
+            "type": "string"
+          },
+          "payerDocument": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ca_financial_summary",
+      "description": "Fetches a consolidated Conta Azul v2 financial summary: bank accounts with pending reconciliations (conciliacoes_pendentes), accounts receivable & payable, and official derived installment statuses (ATRASADO, RECEBIDO_PARCIAL, PERDIDO).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "fromDate": {
+            "type": "string",
+            "description": "Optional start due date YYYY-MM-DD (default: 30 days ago)."
+          },
+          "toDate": {
+            "type": "string",
+            "description": "Optional end due date YYYY-MM-DD (default: 60 days ahead)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ca_nfse_list",
+      "description": "Queries Conta Azul v2 service invoices (NFS-e) across any date range by automatically chunking into <=15-day windows (official API limit) and valid tamanho_pagina enums.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "dataCompetenciaDe",
+          "dataCompetenciaAte"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "dataCompetenciaDe": {
+            "type": "string",
+            "description": "Start competence date YYYY-MM-DD."
+          },
+          "dataCompetenciaAte": {
+            "type": "string",
+            "description": "End competence date YYYY-MM-DD."
+          },
+          "pageSize": {
+            "type": "number",
+            "description": "Page size snapped to 10, 20, 50, or 100 (default: 100)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ca_revoke_connection",
+      "description": "Programmatically revokes a connected Conta Azul company's OAuth 2.0 connection via DELETE /oauth/connections/{id_empresa} (idempotent HTTP 204).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "companyId": {
+            "type": "string",
+            "description": "Optional id_empresa (auto-discovered via /v1/pessoas/conta-conectada if omitted)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_openbot_status",
+      "description": "Returns OpenBot Webhook Routine bridge status (redacted target, auth mode, auto-forward state), recent delivery history, and ready-to-use OpenBot MCP / Agent Skill / Routine filter config.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "includeConfig": {
+            "type": "boolean",
+            "description": "Include OpenBot MCP, Agent Skill, and Webhook Routine recipes (default: false)."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max recent OpenBot deliveries to include (default: 10, max: 50)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_openbot_trigger_routine",
+      "description": "Triggers an OpenBot Webhook Routine with a signed request (X-OpenBot-Signature HMAC-SHA256, Standard Webhooks, or Bearer) for either a custom typed event or a zero-quota operational digest (low stock, ML oversell drift, MP reconciliation, cashflow).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "event",
+              "digest"
+            ],
+            "description": "Dispatch mode: 'event' sends a custom event; 'digest' builds and sends a zero-quota operational digest (default: 'event')."
+          },
+          "type": {
+            "type": "string",
+            "description": "Event type (1..256 chars, e.g. 'erp.ops.alert' or 'erp.order.created'). Required when mode='event'."
+          },
+          "data": {
+            "type": "object",
+            "description": "Optional JSON event data payload (OpenBot routines can filter via JSON Pointers like /severity or /provider)."
+          },
+          "deliveryId": {
+            "type": "string",
+            "description": "Optional idempotent delivery ID (1..256 ASCII [A-Za-z0-9._:-]). Reusing an ID prevents duplicate runs."
+          },
+          "authMode": {
+            "type": "string",
+            "enum": [
+              "hmac",
+              "standard-webhooks",
+              "bearer"
+            ],
+            "description": "Optional override of OPENBOT_AUTH_MODE."
+          },
+          "lowStockThreshold": {
+            "type": "number",
+            "description": "Optional stock threshold when mode='digest' (default: 10)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_pix_status",
+      "description": "Returns Bacen Pix API v2.11.0 gateway status (active PSP preset, mTLS readiness, live vs sandbox mode, Tax Split support) and recent Pix charges.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Max recent Pix charges to include (default: 10, max: 50)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_pix_create_cob",
+      "description": "Creates an immediate Bacen Pix v2.11.0 charge (PUT /cob/{txid}) with EMVCo BR Code (Pix Copia e Cola), alphanumeric CNPJ support (IN RFB 2229/2024), and optional automatic Split Tributario (CBS + IBS via Receita Federal RTC).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "valor"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "valor": {
+            "type": "number",
+            "description": "Charge amount in BRL (e.g. 249.90)."
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "Optional ERP order number for automatic vw_payment_reconciliation matching."
+          },
+          "txid": {
+            "type": "string",
+            "description": "Optional explicit 26..35 alphanumeric txid."
+          },
+          "expiracao": {
+            "type": "number",
+            "description": "Expiration in seconds (default: 3600)."
+          },
+          "solicitacaoPagador": {
+            "type": "string"
+          },
+          "devedor": {
+            "type": "object",
+            "description": "Optional debtor { nome, cpf | cnpj (supports alphanumeric CNPJ) }."
+          },
+          "autoTaxSplit": {
+            "type": "boolean",
+            "description": "Auto-populate v2.11.0 Split Tributario (tributo.cbs / tributo.ibs + valorLiquidoEstimado) via RTC bridge."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_pix_create_cobv",
+      "description": "Creates a due-date Bacen Pix v2.11.0 charge (PUT /cobv/{txid}) with due date, optional fine/interest/discount, alphanumeric CNPJ support, and optional Split Tributario.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "valor",
+          "dataDeVencimento",
+          "devedor"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "valor": {
+            "type": "number",
+            "description": "Charge amount in BRL."
+          },
+          "dataDeVencimento": {
+            "type": "string",
+            "description": "Due date in YYYY-MM-DD format."
+          },
+          "validadeAposVencimento": {
+            "type": "number",
+            "description": "Days valid after due date (default: 30)."
+          },
+          "orderNumber": {
+            "type": "string"
+          },
+          "devedor": {
+            "type": "object",
+            "description": "Required debtor { nome, cpf | cnpj (numeric or alphanumeric) }."
+          },
+          "autoTaxSplit": {
+            "type": "boolean",
+            "description": "Auto-populate v2.11.0 Split Tributario via RTC bridge."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_pix_refund",
+      "description": "Requests a Bacen Pix v2.11.0 refund (PUT /pix/{e2eid}/devolucao/{id}) enforcing the original Pix value limit and updating local payment reconciliation.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "e2eid",
+          "valor"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "e2eid": {
+            "type": "string",
+            "description": "32-character Bacen Pix endToEndId."
+          },
+          "valor": {
+            "type": "number",
+            "description": "Refund amount in BRL (must be <= original Pix amount)."
+          },
+          "descricao": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "resources": [
+    {
+      "uri": "sidecar://status/overview",
+      "name": "ERP Sidecar Live Status",
+      "description": "Gateway mode, storage driver, rate-limit quota, cache stats, and synced entity counts.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "sidecar://bi/summary",
+      "name": "ERP BI Summary",
+      "description": "Aggregated revenue, average ticket, low-stock count, and recent daily sales.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "sidecar://legal/notice",
+      "name": "Legal & Trademark Notice",
+      "description": "MIT license and non-affiliation disclosure for Bling / LWSA S/A.",
+      "mimeType": "text/plain"
     }
   ]
 }

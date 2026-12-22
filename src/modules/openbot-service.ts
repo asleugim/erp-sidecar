@@ -7,6 +7,7 @@ import {
   signStandardWebhook,
 } from "../storage/crypto.js";
 import type { OpenBotDeliveryRecord, StorageAdapter } from "../storage/types.js";
+import { APP_USER_AGENT } from "../version.js";
 
 export type OpenBotAuthMode = "hmac" | "standard-webhooks" | "bearer";
 
@@ -718,7 +719,7 @@ export class OpenBotService {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "User-Agent": "erp-sidecar/0.5.0",
+            "User-Agent": APP_USER_AGENT,
             ...signed.headers,
           },
           body: params.rawBody,

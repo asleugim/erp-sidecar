@@ -28,7 +28,7 @@ export interface BacenPixFetchResponse {
   text(): Promise<string>;
 }
 
-export type BacenPixFetcher = (
+export type BacenPixFetcher = ((
   url: string,
   init?: {
     method?: string;
@@ -36,7 +36,9 @@ export type BacenPixFetcher = (
     body?: string;
     signal?: AbortSignal;
   }
-) => Promise<BacenPixFetchResponse>;
+) => Promise<BacenPixFetchResponse>) & {
+  close?: () => void;
+};
 
 export interface BacenPixViolation {
   razao: string;
@@ -277,7 +279,7 @@ export function createMtlsPixFetcher(config: SidecarConfig): BacenPixFetcher {
 
   const agent = new https.Agent(agentOptions);
 
-  return (rawUrl, init) =>
+  const mtlsFetcher: BacenPixFetcher = (rawUrl, init) =>
     new Promise<BacenPixFetchResponse>((resolve, reject) => {
       const parsed = new URL(rawUrl);
       if (parsed.protocol !== "https:") {
@@ -342,6 +344,11 @@ export function createMtlsPixFetcher(config: SidecarConfig): BacenPixFetcher {
       }
       req.end();
     });
+
+  mtlsFetcher.close = () => {
+    agent.destroy();
+  };
+  return mtlsFetcher;
 }
 
 /**
@@ -380,6 +387,16 @@ export class BacenPixService {
 
   onPaymentReceived(listener: BacenPixPaymentListener): void {
     this.paymentListeners.push(listener);
+  }
+
+  /**
+   * Destroys any underlying keep-alive mTLS sockets on graceful shutdown.
+   */
+  close(): void {
+    if (this.fetcher && !this.injectedFetcher && typeof this.fetcher.close === "function") {
+      this.fetcher.close();
+      this.fetcher = null;
+    }
   }
 
   get isMtlsConfigured(): boolean {
