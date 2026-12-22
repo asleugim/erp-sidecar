@@ -174,68 +174,191 @@ export class ContaAzulDateRangeError extends Error {
   readonly status = 400;
   readonly fieldPair: [string, string];
   readonly maxDays: number;
+  private readonly customError?: string;
 
-  constructor(startParam: string, endParam: string, daysSpan: number, maxDays: number) {
+  constructor(
+    startParam: string,
+    endParam: string,
+    daysSpan: number,
+    maxDays: number,
+    customError?: string
+  ) {
     super(
-      `Conta Azul date filter range (${startParam} -> ${endParam}) spans ${daysSpan} days, exceeding the official maximum of ${maxDays} days.`
+      customError ??
+        `Conta Azul date filter range (${startParam} -> ${endParam}) spans ${daysSpan} days, exceeding the official maximum of ${maxDays} days.`
     );
     this.name = "ContaAzulDateRangeError";
     this.fieldPair = [startParam, endParam];
     this.maxDays = maxDays;
+    this.customError = customError;
   }
 
   toContaAzulErrorResponse(): Record<string, unknown> {
     return {
-      error: `Intervalo de datas (${this.fieldPair[0]} -> ${this.fieldPair[1]}) superior ao limite oficial de ${this.maxDays} dias da Conta Azul, bloqueado preventivamente pelo ERP Sidecar.`,
+      error:
+        this.customError ??
+        `Intervalo de datas (${this.fieldPair[0]} -> ${this.fieldPair[1]}) superior ao limite oficial de ${this.maxDays} dias da Conta Azul, bloqueado preventivamente pelo ERP Sidecar.`,
+    };
+  }
+}
+
+export class OlistDateRangeError extends Error {
+  readonly status = 400;
+  readonly fieldPair: [string, string];
+
+  constructor(startParam: string, endParam: string, message: string) {
+    super(message);
+    this.name = "OlistDateRangeError";
+    this.fieldPair = [startParam, endParam];
+  }
+
+  toOlistErrorResponse(): Record<string, unknown> {
+    return {
+      mensagem: this.message,
+      detalhes: [{ campo: this.fieldPair.join(","), mensagem: this.message }],
     };
   }
 }
 
 /**
+ * Pre-flight guard for Olist ERP API v3 documented date-range rules:
+ * - `GET /caixa/saldos` (v3.1.26): requires `dataInicial` & `dataFinal` paired and non-inverted.
+ */
+export function validateOlistDateRangeParams(pathWithQuery: string): void {
+  const queryIndex = pathWithQuery.indexOf("?");
+  const pathname = (queryIndex === -1 ? pathWithQuery : pathWithQuery.slice(0, queryIndex)).replace(
+    /^\/public-api\/v3/,
+    ""
+  );
+  if (pathname !== "/caixa/saldos") return;
+
+  const params = new URLSearchParams(queryIndex === -1 ? "" : pathWithQuery.slice(queryIndex + 1));
+  const startRaw = params.get("dataInicial");
+  const endRaw = params.get("dataFinal");
+  if ((startRaw && !endRaw) || (!startRaw && endRaw)) {
+    throw new OlistDateRangeError(
+      "dataInicial",
+      "dataFinal",
+      "Olist GET /caixa/saldos exige dataInicial e dataFinal informadas juntas (YYYY-MM-DD)."
+    );
+  }
+  if (startRaw && endRaw) {
+    const startMs = Date.parse(startRaw.replace(" ", "T"));
+    const endMs = Date.parse(endRaw.replace(" ", "T"));
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs < startMs) {
+      throw new OlistDateRangeError(
+        "dataInicial",
+        "dataFinal",
+        `Olist GET /caixa/saldos: dataFinal (${endRaw}) nao pode ser anterior a dataInicial (${startRaw}).`
+      );
+    }
+  }
+}
+
+/**
  * Pre-flight guard for Conta Azul API v2 documented date-range limits:
- * - `GET /v1/notas-fiscais-servico`: `data_competencia_de`/`data_competencia_ate` <= 15 days
- * - `GET /v1/financeiro/contas-a-pagar` & `contas-a-receber`: `*_de`/`*_ate` <= 365 days
+ * - `GET /v1/notas-fiscais-servico`: `data_competencia_de`/`data_competencia_ate` paired, non-inverted, <= 15 days
+ * - `GET /v1/notas-fiscais`: `data_inicial`/`data_final` non-inverted
+ * - `GET /v1/financeiro/contas-a-pagar` & `contas-a-receber`:
+ *   - every `*_de`/`*_ate` pair must be complete, non-inverted, and <= 365 days
+ *   - at least one primary pair (`data_vencimento_*`, `data_criacao_*`, or `data_alteracao_*`) is required
  */
 export function validateContaAzulDateRangeParams(pathWithQuery: string): void {
   const queryIndex = pathWithQuery.indexOf("?");
-  if (queryIndex === -1) return;
+  const pathname = queryIndex === -1 ? pathWithQuery : pathWithQuery.slice(0, queryIndex);
+  const params = new URLSearchParams(queryIndex === -1 ? "" : pathWithQuery.slice(queryIndex + 1));
 
-  const pathname = pathWithQuery.slice(0, queryIndex);
-  const params = new URLSearchParams(pathWithQuery.slice(queryIndex + 1));
+  const validatePair = (startKey: string, endKey: string, maxDays: number): boolean => {
+    const startRaw = params.get(startKey);
+    const endRaw = params.get(endKey);
+    if (!startRaw && !endRaw) return false;
+    if (!startRaw || !endRaw) {
+      throw new ContaAzulDateRangeError(
+        startKey,
+        endKey,
+        0,
+        maxDays,
+        `Conta Azul exige o par completo ${startKey} e ${endKey} (informar apenas um deles retorna HTTP 400).`
+      );
+    }
+    const startMs = Date.parse(startRaw.replace(" ", "T"));
+    const endMs = Date.parse(endRaw.replace(" ", "T"));
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
+      if (endMs < startMs) {
+        throw new ContaAzulDateRangeError(
+          startKey,
+          endKey,
+          0,
+          maxDays,
+          `Intervalo invertido em Conta Azul: ${endKey} (${endRaw}) nao pode ser anterior a ${startKey} (${startRaw}).`
+        );
+      }
+      const diffDays = Math.ceil((endMs - startMs) / 86_400_000);
+      if (diffDays > maxDays) {
+        throw new ContaAzulDateRangeError(startKey, endKey, diffDays, maxDays);
+      }
+    }
+    return true;
+  };
 
   if (pathname === "/v1/notas-fiscais-servico") {
-    const startRaw = params.get("data_competencia_de");
-    const endRaw = params.get("data_competencia_ate");
+    validatePair("data_competencia_de", "data_competencia_ate", MAX_CONTAAZUL_NFSE_RANGE_DAYS);
+    return;
+  }
+
+  if (pathname === "/v1/notas-fiscais") {
+    const startRaw = params.get("data_inicial");
+    const endRaw = params.get("data_final");
     if (startRaw && endRaw) {
       const startMs = Date.parse(startRaw.replace(" ", "T"));
       const endMs = Date.parse(endRaw.replace(" ", "T"));
-      if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
-        const diffDays = Math.ceil(Math.abs(endMs - startMs) / 86_400_000);
-        if (diffDays > MAX_CONTAAZUL_NFSE_RANGE_DAYS) {
-          throw new ContaAzulDateRangeError(
-            "data_competencia_de",
-            "data_competencia_ate",
-            diffDays,
-            MAX_CONTAAZUL_NFSE_RANGE_DAYS
-          );
-        }
+      if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs < startMs) {
+        throw new ContaAzulDateRangeError(
+          "data_inicial",
+          "data_final",
+          0,
+          MAX_BLING_DATE_RANGE_DAYS,
+          `Intervalo invertido em Conta Azul /v1/notas-fiscais: data_final (${endRaw}) anterior a data_inicial (${startRaw}).`
+        );
       }
     }
     return;
   }
 
   if (pathname.startsWith("/v1/financeiro/")) {
-    for (const [key, startRaw] of params.entries()) {
-      if (!key.endsWith("_de")) continue;
-      const endKey = `${key.slice(0, -"_de".length)}_ate`;
-      const endRaw = params.get(endKey);
-      if (!endRaw) continue;
-      const startMs = Date.parse(startRaw.replace(" ", "T"));
-      const endMs = Date.parse(endRaw.replace(" ", "T"));
-      if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
-      const diffDays = Math.ceil(Math.abs(endMs - startMs) / 86_400_000);
-      if (diffDays > MAX_BLING_DATE_RANGE_DAYS) {
-        throw new ContaAzulDateRangeError(key, endKey, diffDays, MAX_BLING_DATE_RANGE_DAYS);
+    const checkedRoots = new Set<string>();
+    for (const key of params.keys()) {
+      if (key.endsWith("_de")) {
+        checkedRoots.add(key.slice(0, -"_de".length));
+      } else if (key.endsWith("_ate")) {
+        checkedRoots.add(key.slice(0, -"_ate".length));
+      }
+    }
+    for (const root of checkedRoots) {
+      if (root.startsWith("data_")) {
+        validatePair(`${root}_de`, `${root}_ate`, MAX_BLING_DATE_RANGE_DAYS);
+      }
+    }
+
+    const isPayableOrReceivableSearch =
+      pathname === "/v1/financeiro/contas-a-receber" ||
+      pathname === "/v1/financeiro/contas-a-pagar" ||
+      pathname === "/v1/financeiro/eventos-financeiros/contas-a-receber/buscar" ||
+      pathname === "/v1/financeiro/eventos-financeiros/contas-a-pagar/buscar";
+
+    if (isPayableOrReceivableSearch) {
+      const hasPrimaryPair =
+        (Boolean(params.get("data_vencimento_de")) && Boolean(params.get("data_vencimento_ate"))) ||
+        (Boolean(params.get("data_criacao_de")) && Boolean(params.get("data_criacao_ate"))) ||
+        (Boolean(params.get("data_alteracao_de")) && Boolean(params.get("data_alteracao_ate")));
+      if (!hasPrimaryPair) {
+        throw new ContaAzulDateRangeError(
+          "data_vencimento_de",
+          "data_vencimento_ate",
+          0,
+          MAX_BLING_DATE_RANGE_DAYS,
+          "Conta Azul exige ao menos um intervalo completo entre data_vencimento, data_criacao ou data_alteracao (data_competencia e data_pagamento nao bastam sozinhos)."
+        );
       }
     }
   }
@@ -303,6 +426,8 @@ export class BlingGatewayProxy {
         validateBlingDateRangeParams(input.pathWithQuery);
       } else if (this.config.erpProvider === "conta-azul-v2") {
         validateContaAzulDateRangeParams(input.pathWithQuery);
+      } else if (this.config.erpProvider === "olist-v3") {
+        validateOlistDateRangeParams(input.pathWithQuery);
       }
     }
 
@@ -381,6 +506,14 @@ export class BlingGatewayProxy {
         throw err;
       }
 
+      // Proactively respect dynamic upstream rate-limit headers (e.g. Olist X-RateLimit-Remaining: 0)
+      this.rateLimiter.recordUpstreamRateLimitHeaders(
+        input.tenantId,
+        upstream.headers["x-ratelimit-remaining"],
+        upstream.headers["x-ratelimit-reset"],
+        this.config.proxyMaxRetryAfterSec
+      );
+
       // Handle 401 Unauthorized once via single-flight refresh lock.
       // Do NOT trigger a futile refresh loop when Bling signals an inactive company or missing scope
       // (which would waste /oauth/token quota and risk the 1h IP ban).
@@ -398,13 +531,18 @@ export class BlingGatewayProxy {
       const rateLimitPeriod =
         upstream.status === 429 ? detectBlingRateLimitPeriod(upstream.body) : null;
       const isDailyQuotaExhausted = rateLimitPeriod === "day";
+      const retryAfterSec = Number(upstream.headers["retry-after"]);
+      const retryAfterExceedsCap =
+        !Number.isNaN(retryAfterSec) && retryAfterSec > this.config.proxyMaxRetryAfterSec;
 
-      // Handle 429 Too Many Requests (per-second only!) & transient 5xx with exponential backoff + jitter
+      // Per Conta Azul commonmistakes.md (and HTTP idempotency best practices):
+      // 504 (and 502/503) on POST/PUT/PATCH may have already completed upstream — NEVER auto-retry
+      // non-idempotent mutations (avoids duplicate financial entries / payments).
+      const isIdempotentRead = method === "GET" || method === "HEAD" || method === "OPTIONS";
       const isRetryable =
-        (upstream.status === 429 && !isDailyQuotaExhausted) ||
-        upstream.status === 502 ||
-        upstream.status === 503 ||
-        upstream.status === 504;
+        (upstream.status === 429 && !isDailyQuotaExhausted && !retryAfterExceedsCap) ||
+        (isIdempotentRead &&
+          (upstream.status === 502 || upstream.status === 503 || upstream.status === 504));
 
       if (upstream.status >= 400) {
         this.rateLimiter.recordUpstreamError(input.tenantId);
@@ -414,7 +552,6 @@ export class BlingGatewayProxy {
         if (upstream.status === 429) {
           this.metrics.inc("proxy429Retries");
         }
-        const retryAfterSec = Number(upstream.headers["retry-after"]);
         const baseDelayMs =
           !Number.isNaN(retryAfterSec) && retryAfterSec > 0
             ? retryAfterSec * 1000

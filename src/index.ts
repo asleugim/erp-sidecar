@@ -13,9 +13,11 @@ export {
   BlingGatewayProxy,
   ContaAzulDateRangeError,
   LiveUpstreamTransport,
+  OlistDateRangeError,
   UpstreamTimeoutError,
   validateBlingDateRangeParams,
   validateContaAzulDateRangeParams,
+  validateOlistDateRangeParams,
   type ProxyRequestInput,
   type ProxyResult,
 } from "./core/proxy.js";
@@ -154,6 +156,11 @@ export {
   type OlistSandboxOptions,
 } from "./modules/olist-sandbox-server.js";
 export {
+  OlistService,
+  type OlistCashBalanceReport,
+  type OlistNotaDocumentResult,
+} from "./modules/olist-service.js";
+export {
   OpenBotConfigError,
   OpenBotService,
   redactOpenBotWebhookTarget,
@@ -195,6 +202,8 @@ export {
 } from "./modules/sync-engine.js";
 export {
   CONTA_AZUL_VALID_PAGE_SIZES,
+  OLIST_INVOICE_STATUS_MAP,
+  OLIST_ORDER_STATUS_MAP,
   blingV3Preset,
   computeContaAzulInstallmentStatus,
   contaAzulV2Preset,
@@ -205,6 +214,9 @@ export {
   mercadoLivrePreset,
   mercadoLivreTopicToPrefixes,
   normalizeContaAzulPageSize,
+  normalizeContaAzulStatus,
+  normalizeOlistInvoiceStatus,
+  normalizeOlistOrderStatus,
   olistV3Preset,
   olistWebhookEventToPrefixes,
   registerProviderPreset,

@@ -556,7 +556,7 @@
     },
     {
       "name": "erp_ca_financial_summary",
-      "description": "Fetches a consolidated Conta Azul v2 financial summary: bank accounts with pending reconciliations (conciliacoes_pendentes), accounts receivable & payable, and official derived installment statuses (ATRASADO, RECEBIDO_PARCIAL, PERDIDO).",
+      "description": "Fetches a consolidated Conta Azul v2 financial summary: bank accounts with real saldo-atual and pending reconciliations (conciliacoes_pendentes), accounts receivable & payable (with >365d chunking and customer/supplier filtering), and normalized installment statuses (ATRASADO, RECEBIDO_PARCIAL, PERDIDO, QUITADO).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -570,6 +570,24 @@
           "toDate": {
             "type": "string",
             "description": "Optional end due date YYYY-MM-DD (default: 60 days ahead)."
+          },
+          "idsClientes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional customer UUIDs filter for receivables."
+          },
+          "idsFornecedores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional supplier UUIDs filter for payables."
+          },
+          "fetchBalances": {
+            "type": "boolean",
+            "description": "Fetch real bank account balances via GET /v1/financeiro/contas-financeiras/{id}/saldo-atual (default: true)."
           }
         }
       }
@@ -973,6 +991,117 @@
               "pdf"
             ],
             "description": "Document format: 'xml' (returns XML text) or 'pdf' (returns byte count & base64 preview, default: 'xml')."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ca_cobranca_get",
+      "description": "Fetches a Conta Azul v2 charge by ID via GET /v1/financeiro/cobrancas/{id}. Since v2.1.2026.12.22, returns pix_copia_e_cola, linha_digitavel, and codigo_barras directly (ready for WhatsApp/MCP delivery without PDF rendering).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "chargeId"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "chargeId": {
+            "type": "string",
+            "description": "Conta Azul charge UUID."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ca_cobranca_create",
+      "description": "Creates a new Conta Azul v2 charge (BOLETO, PIX_COBRANCA, or LINK_PAGAMENTO) via POST /v1/financeiro/cobrancas. Requires human approval in automated agents.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "payload": {
+            "type": "object",
+            "description": "Official Conta Azul POST /v1/financeiro/cobrancas JSON payload."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_ca_nfe_document",
+      "description": "Downloads a Conta Azul v2 NF-e XML (or ZIP archive when CC-e exists) by 44-digit chaveAcesso via GET /v1/notas-fiscais/{chave}.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "chaveAcesso"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "chaveAcesso": {
+            "type": "string",
+            "description": "44-digit NF-e access key."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_olist_caixa_saldos",
+      "description": "Queries Olist ERP v3.1.26 cash account balances by period via GET /caixa/saldos (with pre-flight date-range validation).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "dataInicial": {
+            "type": "string",
+            "description": "Start date (YYYY-MM-DD, paired with dataFinal)."
+          },
+          "dataFinal": {
+            "type": "string",
+            "description": "End date (YYYY-MM-DD, paired with dataInicial)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_olist_nota_document",
+      "description": "Downloads an Olist ERP v3 invoice receipt (DANFE PDF/HTML/PNG via GET /notas/{idNota}/comprovante) or authorized NF-e XML (GET /notas/{idNota}/xml).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "idNota"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "idNota": {
+            "type": "string",
+            "description": "Numeric Olist invoice ID."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "pdf",
+              "html",
+              "png",
+              "xml"
+            ],
+            "description": "Document format: 'xml' (text), 'html' (text), or 'pdf'/'png' (byte summary + download route, default: 'xml')."
           }
         }
       }

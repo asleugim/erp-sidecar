@@ -34,9 +34,16 @@ Use this skill whenever the user asks about Brazilian ERP operations (orders, st
 - When mutating Bling v3 records through the proxy (`/v3/*`), prefer Bling v358+ partial `PATCH` endpoints (`/produtos/{id}`, `/contatos/{id}`, `/pedidos/vendas/{id}`) over `PUT` (which blanks omitted fields). `enable-jwt: 1` is injected automatically by the sidecar.
 - If the user asks to notify the customer on WhatsApp, call `erp_whatsapp_notify_order` (respects Evolution API anti-ban delay and idempotency).
 
-### 3. Conta Azul v2 Finance & NFS-e
-- Financial overview & pending bank reconciliations (`conciliacoes_pendentes`): call `erp_ca_financial_summary`.
+### 3. Conta Azul v2 Finance, Cobranças & NFS-e
+- Financial overview, real account balances (`saldo-atual`), & pending bank reconciliations (`conciliacoes_pendentes`): call `erp_ca_financial_summary` (supports `idsClientes` and `idsFornecedores` filters).
+- Cobranças with direct `pix_copia_e_cola`, `linha_digitavel`, and `codigo_barras` (`v2.1.2026.12.22`): call `erp_ca_cobranca_get` (or `erp_ca_cobranca_create` after human confirmation).
+- Conta Azul NF-e XML / ZIP (with CC-e) by 44-digit access key: call `erp_ca_nfe_document`.
 - NFS-e queries across periods longer than 15 days: call `erp_ca_nfse_list` (automatically chunks into `<= 15`-day windows and valid `tamanho_pagina` enums).
+
+### 3b. Olist ERP v3 (v3.1.15–v3.1.27) Finance, DANFE & Guardrails
+- Cash account balances by period (`v3.1.26`): call `erp_olist_caixa_saldos` (requires `dataInicial` & `dataFinal` paired).
+- Invoice DANFE (PDF/HTML/PNG) or authorized NF-e XML: call `erp_olist_nota_document`.
+- **Olist v3 safety rules:** `POST /notas/{id}/cancelar` (`v3.1.18`) and `POST /contas-{pagar|receber}/{id}/estornar` (`v3.1.15`) require explicit human confirmation (NF-e cancellation requires 15–255 char justification); `PUT /pedidos/{id}` (`v3.1.27`) rejects payment/installment edits on invoiced orders with HTTP 400; `cpfCnpj` filter (`v3.1.19`) requires formatted CPF/CNPJ mask; check `dataLimiteDespacho` (`v3.1.20`) on marketplace orders to avoid dispatch SLA breaches.
 
 ### 4. Brazilian Tax Reform (RTC — LC 214/2025) & Bacen Pix v2.11.0 Split Tributário
 - Audit catalog NCM readiness: call `erp_rtc_audit_catalog`.

@@ -892,6 +892,15 @@ export class PostgresStore implements StorageAdapter {
     );
   }
 
+  async updateProductPrice(tenantId: string, productId: number, preco: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE sync_products
+       SET preco = $1, synced_at = NOW()
+       WHERE tenant_id = $2 AND id = $3`,
+      [preco, tenantId, productId]
+    );
+  }
+
   async upsertContact(c: SyncedContact): Promise<void> {
     await this.pool.query(
       `INSERT INTO sync_contacts (
@@ -960,6 +969,21 @@ export class PostgresStore implements StorageAdapter {
     );
   }
 
+  async updateOrderTracking(
+    tenantId: string,
+    orderId: number,
+    codigoRastreamento: string
+  ): Promise<void> {
+    const clean = codigoRastreamento.trim();
+    if (!clean) return;
+    await this.pool.query(
+      `UPDATE sync_orders
+       SET codigo_rastreamento = $1, synced_at = NOW()
+       WHERE tenant_id = $2 AND id = $3`,
+      [clean, tenantId, orderId]
+    );
+  }
+
   async deleteOrder(tenantId: string, orderId: number): Promise<void> {
     await this.pool.query(
       `DELETE FROM sync_orders WHERE tenant_id = $1 AND id = $2`,
@@ -1012,8 +1036,22 @@ export class PostgresStore implements StorageAdapter {
     await this.upsertAccountRecord("sync_accounts_payable", record);
   }
 
+  async deleteAccountPayable(tenantId: string, id: number): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sync_accounts_payable WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, id]
+    );
+  }
+
   async upsertAccountReceivable(record: SyncedAccountReceivableRecord): Promise<void> {
     await this.upsertAccountRecord("sync_accounts_receivable", record);
+  }
+
+  async deleteAccountReceivable(tenantId: string, id: number): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sync_accounts_receivable WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, id]
+    );
   }
 
   async listAccountsPayable(
@@ -1040,16 +1078,16 @@ export class PostgresStore implements StorageAdapter {
          valor, saldo, historico, forma_pagamento_id, categoria_id, raw_json, synced_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::JSONB, $14)
        ON CONFLICT (tenant_id, id) DO UPDATE SET
-         contato_id = EXCLUDED.contato_id,
-         contato_nome = EXCLUDED.contato_nome,
-         situacao = EXCLUDED.situacao,
-         vencimento = EXCLUDED.vencimento,
-         data_emissao = EXCLUDED.data_emissao,
+         contato_id = COALESCE(EXCLUDED.contato_id, ${table}.contato_id),
+         contato_nome = CASE WHEN EXCLUDED.contato_nome <> '' THEN EXCLUDED.contato_nome ELSE ${table}.contato_nome END,
+         situacao = CASE WHEN EXCLUDED.situacao <> '' THEN EXCLUDED.situacao ELSE ${table}.situacao END,
+         vencimento = CASE WHEN EXCLUDED.vencimento <> '' THEN EXCLUDED.vencimento ELSE ${table}.vencimento END,
+         data_emissao = CASE WHEN EXCLUDED.data_emissao <> '' THEN EXCLUDED.data_emissao ELSE ${table}.data_emissao END,
          valor = EXCLUDED.valor,
          saldo = EXCLUDED.saldo,
-         historico = EXCLUDED.historico,
-         forma_pagamento_id = EXCLUDED.forma_pagamento_id,
-         categoria_id = EXCLUDED.categoria_id,
+         historico = CASE WHEN EXCLUDED.historico <> '' THEN EXCLUDED.historico ELSE ${table}.historico END,
+         forma_pagamento_id = COALESCE(EXCLUDED.forma_pagamento_id, ${table}.forma_pagamento_id),
+         categoria_id = COALESCE(EXCLUDED.categoria_id, ${table}.categoria_id),
          raw_json = EXCLUDED.raw_json,
          synced_at = EXCLUDED.synced_at`,
       [

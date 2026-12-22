@@ -166,8 +166,15 @@ export class RtcBridgeService {
 
     for (const p of products) {
       const raw = parseJsonObject(p.rawJson);
+      const fiscalObj = raw.fiscal as Record<string, unknown> | undefined;
+      const fiscalNcm = fiscalObj?.ncm as Record<string, unknown> | undefined;
       const rawNcm = String(
-        raw.ncm ?? (raw.tributacao as Record<string, unknown> | undefined)?.ncm ?? ""
+        raw.ncm ??
+          (raw.tributacao as Record<string, unknown> | undefined)?.ncm ??
+          (typeof fiscalNcm === "object" && fiscalNcm !== null
+            ? fiscalNcm.codigo
+            : fiscalObj?.ncm) ??
+          ""
       ).trim();
       const digits = rawNcm.replace(/\D/g, "");
 

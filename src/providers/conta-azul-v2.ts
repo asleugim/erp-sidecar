@@ -49,14 +49,42 @@ export function contaAzulWebhookEventToPrefixes(eventName: string): string[] {
   return ["*"];
 }
 
+const CONTA_AZUL_STATUS_NORMALIZATION: Record<string, string> = {
+  PENDING: "PENDENTE",
+  PENDENTE: "PENDENTE",
+  ACQUITTED: "QUITADO",
+  QUITADO: "QUITADO",
+  OVERDUE: "ATRASADO",
+  ATRASADO: "ATRASADO",
+  PARTIAL: "RECEBIDO_PARCIAL",
+  RECEBIDO_PARCIAL: "RECEBIDO_PARCIAL",
+  PAGO_PARCIAL: "RECEBIDO_PARCIAL",
+  LOST: "PERDIDO",
+  PERDIDO: "PERDIDO",
+  RENEGOTIATED: "RENEGOCIADO",
+  RENEGOCIADO: "RENEGOCIADO",
+  CANCELLED: "CANCELADO",
+  CANCELED: "CANCELADO",
+  CANCELADO: "CANCELADO",
+};
+
+/**
+ * Normalizes a Conta Azul installment status across REST list endpoints
+ * (English enum: `PENDING`, `OVERDUE`, `ACQUITTED`, `PARTIAL`, `LOST`, `RENEGOTIATED`)
+ * and Webhook / Portuguese values (`PENDENTE`, `QUITADO`, `CANCELADO`, `ATRASADO`,
+ * `RECEBIDO_PARCIAL`, `PERDIDO`, `RENEGOCIADO`).
+ */
+export function normalizeContaAzulStatus(raw: unknown): string {
+  const key = String(raw ?? "PENDENTE").trim().toUpperCase();
+  return CONTA_AZUL_STATUS_NORMALIZATION[key] ?? key;
+}
+
 /**
  * Computes the official derived installment status described in
- * `developers.contaazul.com/webhooks/events/financial#status-calculado`.
- *
- * Webhooks emit raw status (`PENDENTE`, `QUITADO`, `CANCELADO`), and Conta Azul
- * does not fire an event when a due date passes. Applying these rules in exact
- * official precedence derives `PERDIDO`, `RECEBIDO_PARCIAL`, and `ATRASADO`
- * using Brasília time (UTC-3).
+ * `developers.contaazul.com/webhooks/events/financial#status-calculado`
+ * and normalizes REST list responses (`GET /v1/financeiro/contas-a-receber|pagar`)
+ * which return English status enums (`ACQUITTED`, `OVERDUE`, `PARTIAL`, `PENDING`)
+ * and `pago` / `nao_pago` / `total` without `valor_composicao`.
  */
 export function computeContaAzulInstallmentStatus(
   dados: Record<string, unknown>,
@@ -68,29 +96,48 @@ export function computeContaAzulInstallmentStatus(
     return "PERDIDO";
   }
 
+  const normalizedRaw = normalizeContaAzulStatus(
+    dados.status ?? dados.status_traduzido ?? "PENDENTE"
+  );
+  if (
+    normalizedRaw === "PERDIDO" ||
+    normalizedRaw === "CANCELADO" ||
+    normalizedRaw === "RENEGOCIADO" ||
+    normalizedRaw === "QUITADO"
+  ) {
+    return normalizedRaw;
+  }
+
   const naoPago = Number(dados.nao_pago ?? NaN);
   const valorComposicao = dados.valor_composicao as Record<string, unknown> | undefined;
-  const valorLiquido = Number(valorComposicao?.valor_liquido ?? NaN);
+  const valorLiquido = Number(valorComposicao?.valor_liquido ?? dados.total ?? NaN);
+  const paidAmount = Number(dados.valor_pago ?? dados.pago ?? NaN);
+
   if (
-    Number.isFinite(naoPago) &&
-    Number.isFinite(valorLiquido) &&
-    naoPago > 0 &&
-    naoPago < valorLiquido
+    normalizedRaw === "RECEBIDO_PARCIAL" ||
+    (Number.isFinite(naoPago) &&
+      naoPago > 0 &&
+      ((Number.isFinite(valorLiquido) && naoPago < valorLiquido) ||
+        (Number.isFinite(paidAmount) && paidAmount > 0)))
   ) {
     return "RECEBIDO_PARCIAL";
   }
 
-  const rawStatus = String(dados.status ?? "PENDENTE").toUpperCase();
-  const dataVencimento = typeof dados.data_vencimento === "string" ? dados.data_vencimento.slice(0, 10) : "";
+  if (normalizedRaw === "ATRASADO") {
+    return "ATRASADO";
+  }
 
-  if (rawStatus === "PENDENTE" && /^\d{4}-\d{2}-\d{2}$/.test(dataVencimento)) {
+  const dataVencimento =
+    typeof dados.data_vencimento === "string" ? dados.data_vencimento.slice(0, 10) : "";
+
+  if (normalizedRaw === "PENDENTE" && /^\d{4}-\d{2}-\d{2}$/.test(dataVencimento)) {
     const todayBr = referenceDateBr ?? getBrasiliaDateIso();
     if (todayBr > dataVencimento) {
       return "ATRASADO";
     }
   }
 
-  return rawStatus;
+  return normalizedRaw;
 }
 
 /**
@@ -137,6 +184,8 @@ export const contaAzulV2Preset: ErpProviderPreset = {
     invoices: "/v1/notas-fiscais",
     companyInfo: "/v1/pessoas/conta-conectada",
     deposits: "/v1/financeiro/contas-financeiras",
+    accountsPayable: "/v1/financeiro/contas-a-pagar",
+    accountsReceivable: "/v1/financeiro/contas-a-receber",
   },
   rateLimits: {
     officialRps: 10, // Official: 10 req/s and 600 req/min per connected company

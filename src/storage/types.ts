@@ -355,13 +355,25 @@ export interface StorageAdapter {
     saldo: number,
     sku?: string
   ): MaybePromise<void>;
+  updateProductPrice(
+    tenantId: string,
+    productId: number,
+    preco: number
+  ): MaybePromise<void>;
   upsertContact(c: SyncedContact): MaybePromise<void>;
   upsertOrder(o: SyncedOrder): MaybePromise<void>;
+  updateOrderTracking(
+    tenantId: string,
+    orderId: number,
+    codigoRastreamento: string
+  ): MaybePromise<void>;
   deleteOrder(tenantId: string, orderId: number): MaybePromise<void>;
   upsertInvoice(i: SyncedInvoice): MaybePromise<void>;
   deleteInvoice(tenantId: string, invoiceId: number): MaybePromise<void>;
   upsertAccountPayable(record: SyncedAccountPayableRecord): MaybePromise<void>;
+  deleteAccountPayable(tenantId: string, id: number): MaybePromise<void>;
   upsertAccountReceivable(record: SyncedAccountReceivableRecord): MaybePromise<void>;
+  deleteAccountReceivable(tenantId: string, id: number): MaybePromise<void>;
   listAccountsPayable(
     tenantId: string,
     filters?: { situacao?: string; from?: string; to?: string; limit?: number }

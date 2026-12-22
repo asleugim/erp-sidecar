@@ -1,6 +1,83 @@
 import type { ErpProviderPreset } from "./types.js";
 
 /**
+ * Official Olist ERP API v3 (`BaseNotaFiscalModel.situacao`) invoice status codes.
+ * Note: shifted by +1 compared to Bling v3 (e.g. Olist 2 = Emitida, 5 = Rejeitada, 6 = Autorizada).
+ */
+export const OLIST_INVOICE_STATUS_MAP: Record<number, string> = {
+  1: "Pendente",
+  2: "Emitida",
+  3: "Cancelada",
+  4: "Enviada Aguardando Recibo",
+  5: "Rejeitada",
+  6: "Autorizada",
+  7: "Emitida Danfe",
+  8: "Registrada",
+  9: "Enviada Aguardando Protocolo",
+  10: "Denegada",
+};
+
+/**
+ * Official Olist ERP API v3 (`ListagemPedidoModelResponse.situacao`) order status codes.
+ */
+export const OLIST_ORDER_STATUS_MAP: Record<number, string> = {
+  0: "Aberta",
+  1: "Faturada",
+  2: "Cancelada",
+  3: "Aprovada",
+  4: "Preparando Envio",
+  5: "Enviada",
+  6: "Entregue",
+  7: "Pronto Envio",
+  8: "Dados Incompletos",
+  9: "Nao Entregue",
+  10: "Em Devolucao",
+};
+
+export function normalizeOlistInvoiceStatus(raw: unknown): string {
+  if (typeof raw === "number" && Number.isInteger(raw)) {
+    return OLIST_INVOICE_STATUS_MAP[raw] ?? String(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const code = Number(trimmed);
+      return OLIST_INVOICE_STATUS_MAP[code] ?? trimmed;
+    }
+    return trimmed;
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.descricao === "string" && obj.descricao.trim()) return obj.descricao.trim();
+    if (typeof obj.nome === "string" && obj.nome.trim()) return obj.nome.trim();
+    if (obj.valor !== undefined) return normalizeOlistInvoiceStatus(obj.valor);
+    if (obj.id !== undefined) return normalizeOlistInvoiceStatus(obj.id);
+  }
+  return "";
+}
+
+export function normalizeOlistOrderStatus(raw: unknown): string {
+  if (typeof raw === "number" && Number.isInteger(raw)) {
+    return OLIST_ORDER_STATUS_MAP[raw] ?? String(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const code = Number(trimmed);
+      return OLIST_ORDER_STATUS_MAP[code] ?? trimmed;
+    }
+    return trimmed;
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.descricao === "string" && obj.descricao.trim()) return obj.descricao.trim();
+    if (typeof obj.nome === "string" && obj.nome.trim()) return obj.nome.trim();
+    if (obj.id !== undefined) return normalizeOlistOrderStatus(obj.id);
+  }
+  return "";
+}
+
+/**
  * Maps Olist ERP (formerly Tiny ERP) webhook event names to affected REST path prefixes.
  */
 export function olistWebhookEventToPrefixes(eventName: string): string[] {
@@ -8,8 +85,14 @@ export function olistWebhookEventToPrefixes(eventName: string): string[] {
   if (lower.includes("estoque") || lower.includes("stock")) {
     return ["/estoque", "/produtos"];
   }
+  if (lower.includes("preco") || lower.includes("price")) {
+    return ["/produtos"];
+  }
   if (lower.includes("produto") || lower.includes("product")) {
     return ["/produtos", "/estoque"];
+  }
+  if (lower.includes("rastreio") || lower.includes("rastreamento") || lower.includes("tracking")) {
+    return ["/pedidos"];
   }
   if (lower.includes("venda") || lower.includes("pedido") || lower.includes("order")) {
     return ["/pedidos"];
@@ -19,6 +102,9 @@ export function olistWebhookEventToPrefixes(eventName: string): string[] {
   }
   if (lower.includes("contato") || lower.includes("contact")) {
     return ["/contatos"];
+  }
+  if (lower.includes("pagar") || lower.includes("receber") || lower.includes("conta")) {
+    return ["/contas-pagar", "/contas-receber", "/caixa"];
   }
   return ["*"];
 }
@@ -60,6 +146,8 @@ export const olistV3Preset: ErpProviderPreset = {
     invoices: "/notas",
     companyInfo: "/info",
     deposits: "/depositos",
+    accountsPayable: "/contas-pagar",
+    accountsReceivable: "/contas-receber",
   },
   rateLimits: {
     officialRps: 2, // Typical 120 req/min account quota (varies by plan, shared across apps)

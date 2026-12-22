@@ -685,6 +685,10 @@ export class AgentesChatService {
             "erp_agentes_chat_deliveries",
             "erp_bling_situacoes",
             "erp_bling_nfe_document",
+            "erp_ca_cobranca_get",
+            "erp_ca_nfe_document",
+            "erp_olist_caixa_saldos",
+            "erp_olist_nota_document",
           ],
           optionalApprovalSync: [
             "erp_sync_now",
@@ -700,6 +704,7 @@ export class AgentesChatService {
             "erp_whatsapp_notify_order",
             "erp_whatsapp_send_pix",
             "erp_ml_answer_question",
+            "erp_ca_cobranca_create",
             "erp_ca_revoke_connection",
             "erp_openbot_trigger_routine",
             "erp_agentes_chat_send_event",

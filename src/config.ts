@@ -56,6 +56,20 @@ const configSchema = z.object({
   oauthTokenUrl: z.string().url().default("https://api.bling.com.br/Api/v3/oauth/token"),
   blingEnableJwt: z.boolean().default(true),
   olistWebhookToken: z.string().optional(),
+  tenantOAuthCredentials: z
+    .record(
+      z.string().min(1),
+      z.object({
+        clientId: z.string().min(1),
+        clientSecret: z.string().min(1),
+        redirectUri: z.string().url().optional(),
+      })
+    )
+    .default({}),
+  oauthKeepAliveEnabled: z.boolean().default(false),
+  oauthKeepAliveIntervalMinutes: numberFromEnv(180).pipe(z.number().int().min(1).max(1440)),
+  proxyMaxRetryAfterSec: numberFromEnv(10).pipe(z.number().int().min(1).max(300)),
+  rateLimitPerMinute: numberFromEnv(0).pipe(z.number().int().min(0).max(10000)),
   contaAzulWebhookSecret: z
     .string()
     .min(1)
@@ -222,6 +236,42 @@ export function loadConfig(
     }
   }
 
+  let parsedTenantOAuthCredentials: Record<
+    string,
+    { clientId: string; clientSecret: string; redirectUri?: string }
+  > = {};
+  const rawTenantCreds = env.ERP_TENANT_CREDENTIALS ?? env.OLIST_TENANT_CREDENTIALS;
+  if (rawTenantCreds) {
+    try {
+      const candidate = JSON.parse(rawTenantCreds) as unknown;
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        for (const [k, v] of Object.entries(candidate as Record<string, unknown>)) {
+          if (v && typeof v === "object" && !Array.isArray(v)) {
+            const obj = v as Record<string, unknown>;
+            if (
+              typeof obj.clientId === "string" &&
+              obj.clientId.trim() &&
+              typeof obj.clientSecret === "string" &&
+              obj.clientSecret.trim()
+            ) {
+              parsedTenantOAuthCredentials[k.trim()] = {
+                clientId: obj.clientId.trim(),
+                clientSecret: obj.clientSecret.trim(),
+                ...(typeof obj.redirectUri === "string" && obj.redirectUri.trim()
+                  ? { redirectUri: obj.redirectUri.trim() }
+                  : {}),
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      throw new Error(
+        "ERP_TENANT_CREDENTIALS / OLIST_TENANT_CREDENTIALS must be a valid JSON object mapping tenantId to { clientId, clientSecret, redirectUri? }."
+      );
+    }
+  }
+
   const resolvedProvider = (overrides.erpProvider ??
     env.ERP_PROVIDER ??
     "bling-v3") as ErpProviderId;
@@ -336,6 +386,17 @@ export function loadConfig(
       overrides.olistWebhookToken !== undefined
         ? overrides.olistWebhookToken
         : env.OLIST_WEBHOOK_TOKEN || undefined,
+    tenantOAuthCredentials: overrides.tenantOAuthCredentials ?? parsedTenantOAuthCredentials,
+    oauthKeepAliveEnabled:
+      overrides.oauthKeepAliveEnabled ??
+      (env.OAUTH_KEEPALIVE_ENABLED === "true" || env.OAUTH_KEEPALIVE_ENABLED === "1"),
+    oauthKeepAliveIntervalMinutes:
+      overrides.oauthKeepAliveIntervalMinutes ?? env.OAUTH_KEEPALIVE_INTERVAL_MINUTES,
+    proxyMaxRetryAfterSec: overrides.proxyMaxRetryAfterSec ?? env.PROXY_MAX_RETRY_AFTER_SEC,
+    rateLimitPerMinute:
+      overrides.rateLimitPerMinute ??
+      env.RATE_LIMIT_PER_MINUTE ??
+      (resolvedProvider === "conta-azul-v2" ? 600 : 0),
     contaAzulWebhookSecret:
       overrides.contaAzulWebhookSecret ??
       env.CONTAAZUL_WEBHOOK_SECRET ??

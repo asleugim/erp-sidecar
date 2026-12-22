@@ -880,6 +880,16 @@ export class SqliteStore implements StorageAdapter {
       .run(saldo, cleanSku, cleanSku, Date.now(), tenantId, productId);
   }
 
+  updateProductPrice(tenantId: string, productId: number, preco: number): void {
+    this.db
+      .prepare(`
+        UPDATE sync_products
+        SET preco = ?, synced_at = ?
+        WHERE tenant_id = ? AND id = ?
+      `)
+      .run(preco, Date.now(), tenantId, productId);
+  }
+
   upsertContact(c: SyncedContact): void {
     this.db
       .prepare(`
@@ -950,6 +960,18 @@ export class SqliteStore implements StorageAdapter {
       );
   }
 
+  updateOrderTracking(tenantId: string, orderId: number, codigoRastreamento: string): void {
+    const clean = codigoRastreamento.trim();
+    if (!clean) return;
+    this.db
+      .prepare(`
+        UPDATE sync_orders
+        SET codigo_rastreamento = ?, synced_at = ?
+        WHERE tenant_id = ? AND id = ?
+      `)
+      .run(clean, Date.now(), tenantId, orderId);
+  }
+
   deleteOrder(tenantId: string, orderId: number): void {
     this.db
       .prepare(`DELETE FROM sync_orders WHERE tenant_id = ? AND id = ?`)
@@ -1001,8 +1023,20 @@ export class SqliteStore implements StorageAdapter {
     this.upsertAccountRecord("sync_accounts_payable", record);
   }
 
+  deleteAccountPayable(tenantId: string, id: number): void {
+    this.db
+      .prepare(`DELETE FROM sync_accounts_payable WHERE tenant_id = ? AND id = ?`)
+      .run(tenantId, id);
+  }
+
   upsertAccountReceivable(record: SyncedAccountReceivableRecord): void {
     this.upsertAccountRecord("sync_accounts_receivable", record);
+  }
+
+  deleteAccountReceivable(tenantId: string, id: number): void {
+    this.db
+      .prepare(`DELETE FROM sync_accounts_receivable WHERE tenant_id = ? AND id = ?`)
+      .run(tenantId, id);
   }
 
   listAccountsPayable(
@@ -1030,16 +1064,16 @@ export class SqliteStore implements StorageAdapter {
           valor, saldo, historico, forma_pagamento_id, categoria_id, raw_json, synced_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, id) DO UPDATE SET
-          contato_id = excluded.contato_id,
-          contato_nome = excluded.contato_nome,
-          situacao = excluded.situacao,
-          vencimento = excluded.vencimento,
-          data_emissao = excluded.data_emissao,
+          contato_id = COALESCE(excluded.contato_id, ${table}.contato_id),
+          contato_nome = CASE WHEN excluded.contato_nome != '' THEN excluded.contato_nome ELSE ${table}.contato_nome END,
+          situacao = CASE WHEN excluded.situacao != '' THEN excluded.situacao ELSE ${table}.situacao END,
+          vencimento = CASE WHEN excluded.vencimento != '' THEN excluded.vencimento ELSE ${table}.vencimento END,
+          data_emissao = CASE WHEN excluded.data_emissao != '' THEN excluded.data_emissao ELSE ${table}.data_emissao END,
           valor = excluded.valor,
           saldo = excluded.saldo,
-          historico = excluded.historico,
-          forma_pagamento_id = excluded.forma_pagamento_id,
-          categoria_id = excluded.categoria_id,
+          historico = CASE WHEN excluded.historico != '' THEN excluded.historico ELSE ${table}.historico END,
+          forma_pagamento_id = COALESCE(excluded.forma_pagamento_id, ${table}.forma_pagamento_id),
+          categoria_id = COALESCE(excluded.categoria_id, ${table}.categoria_id),
           raw_json = excluded.raw_json,
           synced_at = excluded.synced_at
       `)

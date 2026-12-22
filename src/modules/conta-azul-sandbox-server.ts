@@ -60,6 +60,10 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
   private categories: Array<Record<string, unknown>> = [];
   private costCenters: Array<Record<string, unknown>> = [];
   private contracts: Array<Record<string, unknown>> = [];
+  private charges: Array<Record<string, unknown>> = [];
+  private baixas: Array<Record<string, unknown>> = [];
+  private accountBalances = new Map<string, number>();
+  private productNcms = new Map<string, string>();
   private nextSaleNumber = 2048;
 
   constructor(private readonly options: ContaAzulSandboxOptions) {
@@ -113,7 +117,6 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         codigo: "CA-ERP-001",
         nome: "Leitor de Codigo de Barras USB 2D",
         ean: "7891234567893",
-        ncm: "84716090",
         valor_venda: 249.9,
         custo_medio: 135.0,
         saldo: 24,
@@ -129,7 +132,6 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         codigo: "CA-ERP-002",
         nome: "Impressora Termica NFe/Cupom 80mm",
         ean: "7891234567894",
-        ncm: "84433299",
         valor_venda: 689.0,
         custo_medio: 420.0,
         saldo: 4,
@@ -145,7 +147,6 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         codigo: "CA-ERP-003",
         nome: "Bobina Termica 80mm Caixa 30un (sem NCM)",
         ean: "",
-        ncm: "",
         valor_venda: 129.9,
         custo_medio: 72.0,
         saldo: 2,
@@ -156,6 +157,9 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         integracao_ecommerce_ativada: false,
       },
     ];
+    this.productNcms.set("0d4d34e3-5a1e-4d8b-8ed6-e0874ef1ccb8", "84716090");
+    this.productNcms.set("1e5e45f4-6b2f-4e9c-9fe7-f1985fg2ddc9", "84433299");
+    this.productNcms.set("2f6f5605-7c30-4fa0-a0f8-02a96003eed0", "");
 
     this.services = [
       {
@@ -215,16 +219,14 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
       },
     ];
 
+    // Official GET /v1/notas-fiscais returns ONLY 5 fields (no id, no valor_total, no id_venda!)
     this.invoicesNfe = [
       {
-        id: "99a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b5c",
         numero_nota: 12046,
         chave_acesso: "42261205206246000138550010000120461000120469",
         nome_destinatario: "Exemplo Comercio e Servicos Ltda",
         status: "EMITIDA",
         data_emissao: `${today}T11:00:00Z`,
-        valor_total: 938.9,
-        id_venda: "123e4567-e89b-12d3-a456-426614174000",
       },
     ];
 
@@ -244,6 +246,8 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
       },
     ];
 
+    // Official GET /v1/financeiro/contas-financeiras does NOT return `saldo_atual`
+    // (current balance is served by GET /v1/financeiro/contas-financeiras/{id}/saldo-atual)
     this.financialAccounts = [
       {
         id: "a4b7c2d9-1e3f-4c6a-8b5d-9e0f1a2b3c4d",
@@ -255,7 +259,8 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         conta_padrao: true,
         possui_config_boleto_bancario: true,
         conciliacoes_pendentes: 3,
-        saldo_atual: 48250.75,
+        agencia: "0001",
+        numero: "10042",
       },
       {
         id: "b5c8d3e0-2f4a-4d7b-9c6e-0f1a2b3c4d5e",
@@ -267,9 +272,12 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         conta_padrao: false,
         possui_config_boleto_bancario: false,
         conciliacoes_pendentes: 0,
-        saldo_atual: 19400.0,
+        agencia: "0001",
+        numero: "20084",
       },
     ];
+    this.accountBalances.set("a4b7c2d9-1e3f-4c6a-8b5d-9e0f1a2b3c4d", 48250.75);
+    this.accountBalances.set("b5c8d3e0-2f4a-4d7b-9c6e-0f1a2b3c4d5e", 19400.0);
 
     this.categories = [
       { id: "0f1e2d3c-4b5a-4968-8776-655443322110", nome: "Vendas de Produtos", tipo: "RECEITA" },
@@ -282,54 +290,54 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
       { id: "8c7b6a5f-4e3d-4c2b-9a1f-0e9d8c7b6a5f", nome: "BPO & Consultoria", ativo: true },
     ];
 
+    // Official GET /v1/financeiro/contas-a-receber returns English `status` (`PENDING`, `OVERDUE`,
+    // `ACQUITTED`, `PARTIAL`), `status_traduzido`, `pago` (NOT `valor_pago`), and NO `valor_composicao`.
     this.receivables = [
       {
         id: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
-        versao: 1,
-        status: "PENDENTE",
+        status: "PENDING",
+        status_traduzido: "PENDENTE",
         descricao: "Venda #2046 - Equipamentos PDV",
         data_vencimento: nextWeek,
         data_competencia: today,
-        valor_pago: 0,
+        pago: 0,
         nao_pago: 938.9,
         total: 938.9,
-        id_conta_financeira: "a4b7c2d9-1e3f-4c6a-8b5d-9e0f1a2b3c4d",
         cliente: {
           id: "6f1d2c3b-8a4e-4f5a-9b6c-7d8e9f0a1b2c",
           nome: "Exemplo Comercio e Servicos Ltda",
-        },
-        valor_composicao: {
-          valor_bruto: 938.9,
-          multa: 0,
-          juros: 0,
-          desconto: 0,
-          taxa: 0,
-          valor_liquido: 938.9,
         },
         categorias: [{ id: "0f1e2d3c-4b5a-4968-8776-655443322110", nome: "Vendas de Produtos" }],
       },
       {
         id: "4d0a3b82-6c5f-4e9b-a02d-3f8c7b1e5d69",
-        versao: 1,
-        status: "PENDENTE",
+        status: "OVERDUE",
+        status_traduzido: "ATRASADO",
         descricao: "Mensalidade BPO Financeiro (Em atraso)",
         data_vencimento: fiveDaysAgo,
         data_competencia: fiveDaysAgo,
-        valor_pago: 0,
+        pago: 0,
         nao_pago: 1500.0,
         total: 1500.0,
-        id_conta_financeira: "a4b7c2d9-1e3f-4c6a-8b5d-9e0f1a2b3c4d",
         cliente: {
           id: "6f1d2c3b-8a4e-4f5a-9b6c-7d8e9f0a1b2c",
           nome: "Exemplo Comercio e Servicos Ltda",
         },
-        valor_composicao: {
-          valor_bruto: 1500.0,
-          multa: 0,
-          juros: 0,
-          desconto: 0,
-          taxa: 0,
-          valor_liquido: 1500.0,
+        categorias: [{ id: "1f2e3d4c-5b6a-4968-8776-655443322111", nome: "Servicos Recorrentes" }],
+      },
+      {
+        id: "77aa11bb-22cc-4dd3-8ee4-55ff66001122",
+        status: "ACQUITTED",
+        status_traduzido: "QUITADO",
+        descricao: "Setup Inicial ERP (Quitado)",
+        data_vencimento: yesterday,
+        data_competencia: yesterday,
+        pago: 800.0,
+        nao_pago: 0,
+        total: 800.0,
+        cliente: {
+          id: "6f1d2c3b-8a4e-4f5a-9b6c-7d8e9f0a1b2c",
+          nome: "Exemplo Comercio e Servicos Ltda",
         },
         categorias: [{ id: "1f2e3d4c-5b6a-4968-8776-655443322111", nome: "Servicos Recorrentes" }],
       },
@@ -338,28 +346,31 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
     this.payables = [
       {
         id: "5e1b4c93-7d60-4fa0-b13e-4a9d8c2f6e7a",
-        versao: 1,
-        status: "PENDENTE",
+        status: "PENDING",
+        status_traduzido: "PENDENTE",
         descricao: "Reposicao de Estoque - Distribuidora Sul",
         data_vencimento: nextWeek,
         data_competencia: today,
-        valor_pago: 0,
+        pago: 0,
         nao_pago: 2850.0,
         total: 2850.0,
-        id_conta_financeira: "a4b7c2d9-1e3f-4c6a-8b5d-9e0f1a2b3c4d",
         fornecedor: {
           id: "7a2e3d4c-9b5f-4e6b-8c7d-8e9f0a1b2c3d",
           nome: "Distribuidora Sul Insumos Ltda",
         },
-        valor_composicao: {
-          valor_bruto: 2850.0,
-          multa: 0,
-          juros: 0,
-          desconto: 0,
-          taxa: 0,
-          valor_liquido: 2850.0,
-        },
         categorias: [{ id: "2f3e4d5c-6b7a-4968-8776-655443322112", nome: "Fornecedores / Estoque" }],
+      },
+    ];
+
+    this.charges = [
+      {
+        id: "c0b4a9c1-1234-4567-89ab-cdef01234567",
+        status: "REGISTRADO",
+        url: "https://sandbox.contaazul.local/cobrancas/c0b4a9c1-1234-4567-89ab-cdef01234567",
+        linha_digitavel: "23793381286008301234567890123401234567890123456",
+        codigo_barras: "23791123456789012345678901234567890123456789",
+        pix_copia_e_cola:
+          "00020126580014br.gov.bcb.pix0136c0b4a9c1-1234-4567-89ab-cdef012345675204000053039865406938.905802BR5913CONTA AZUL6009JOINVILLE62070503***6304ABCD",
       },
     ];
 
@@ -430,7 +441,7 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
     method: string;
     path: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | Uint8Array;
   }): Promise<UpstreamHttpResponse> {
     const method = req.method.toUpperCase();
     const url = new URL(
@@ -439,9 +450,13 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
     );
     const pathname = url.pathname;
     const headers = normalizeHeaders(req.headers);
+    const bodyStr =
+      req.body instanceof Uint8Array
+        ? Buffer.from(req.body).toString("utf8")
+        : (req.body ?? "");
 
     if (pathname === "/oauth/token" && method === "POST") {
-      return this.handleOAuthToken(headers, req.body ?? "");
+      return this.handleOAuthToken(headers, bodyStr);
     }
 
     // Official Conta Azul rate limits: 10 req/s & 600 req/min per connected company
@@ -532,7 +547,7 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
       });
     }
     if (pathname === "/v1/pessoas" && method === "POST") {
-      const body = parseJson(req.body);
+      const body = parseJson(bodyStr);
       const created = {
         id: crypto.randomUUID(),
         id_legado: 4000 + this.people.length + 1,
@@ -553,8 +568,38 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         totalItems: this.products.length,
       });
     }
+    // Produto detalhe (`GET /v1/produtos/{id}`) returns top-level detail with `fiscal.ncm.codigo` & `codigo_sku`
+    const prodDetailMatch = pathname.match(/^\/v1\/produtos\/([^/]+)$/);
+    if (prodDetailMatch && method === "GET") {
+      const targetId = decodeURIComponent(prodDetailMatch[1] ?? "");
+      const found = this.products.find((p) => String(p.id) === targetId);
+      if (!found) {
+        return jsonResponse(404, { error: "Produto nao encontrado." });
+      }
+      const ncmCode = this.productNcms.get(String(found.id)) ?? "";
+      return jsonResponse(200, {
+        id: found.id,
+        nome: found.nome,
+        codigo_sku: found.codigo,
+        codigo_ean: found.ean,
+        ativo: found.status !== "INATIVO",
+        estoque: {
+          valor_venda: found.valor_venda,
+          custo_medio: found.custo_medio,
+          quantidade_disponivel: found.saldo,
+          quantidade_total: found.saldo,
+          quantidade_reservada: 0,
+        },
+        fiscal: ncmCode
+          ? {
+              ncm: { id: 1, codigo: ncmCode, descricao: `NCM ${ncmCode}` },
+              origem: "NACIONAL",
+            }
+          : { origem: "NACIONAL" },
+      });
+    }
     if (pathname === "/v1/produtos" && method === "POST") {
-      const body = parseJson(req.body);
+      const body = parseJson(bodyStr);
       const created = {
         id: crypto.randomUUID(),
         id_legado: 37600 + this.products.length + 1,
@@ -595,7 +640,7 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
       return jsonResponse(200, { proximo_numero: this.nextSaleNumber });
     }
     if (pathname === "/v1/venda" && method === "POST") {
-      const body = parseJson(req.body);
+      const body = parseJson(bodyStr);
       const created = {
         id: crypto.randomUUID(),
         numero: this.nextSaleNumber++,
@@ -620,6 +665,31 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         itens: paged.slice,
         paginacao: paged.paginacao,
       });
+    }
+
+    // NF-e binary download by 44-digit access key (`GET /v1/notas-fiscais/{chave}`)
+    const nfeKeyMatch = pathname.match(/^\/v1\/notas-fiscais\/(\d{44})$/);
+    if (nfeKeyMatch && method === "GET") {
+      const key = nfeKeyMatch[1] ?? "";
+      const found = this.invoicesNfe.find((n) => String(n.chave_acesso) === key);
+      if (!found) {
+        return jsonResponse(404, { error: "Nota fiscal nao encontrada para a chave informada." });
+      }
+      if (found.status === "CORRIGIDA_SUCESSO") {
+        // ZIP magic bytes PK\x03\x04
+        const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+        return {
+          status: 200,
+          headers: { "content-type": "application/zip" },
+          body: "",
+          bodyBytes: zipBytes,
+        };
+      }
+      return {
+        status: 200,
+        headers: { "content-type": "application/xml; charset=utf-8" },
+        body: `<?xml version="1.0" encoding="UTF-8"?><nfeProc><NFe><infNFe Id="NFe${key}"><ide><nNF>${String(found.numero_nota)}</nNF></ide></infNFe></NFe></nfeProc>`,
+      };
     }
 
     // Notas Fiscais de Servico NFS-e (`data_competencia_de` & `data_competencia_ate` required, max 15 days!)
@@ -665,9 +735,74 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
       /^\/v1\/(?:financeiro\/contas-financeiras|conta-financeira)\/([^/]+)\/saldo-atual$/
     );
     if (balanceMatch && method === "GET") {
-      const acc = this.financialAccounts.find((a) => a.id === balanceMatch[1]);
+      const id = balanceMatch[1] ?? "";
+      const acc = this.financialAccounts.find((a) => a.id === id);
       if (!acc) return jsonResponse(404, { error: "Conta financeira nao encontrada." });
-      return jsonResponse(200, { saldo_atual: acc.saldo_atual ?? 0 });
+      return jsonResponse(200, { saldo_atual: this.accountBalances.get(id) ?? 0 });
+    }
+
+    // Cobrancas (`GET /v1/financeiro/cobrancas/{id}`, `POST /v1/financeiro/cobrancas`, `GET .../imprimir`)
+    const chargePdfMatch = pathname.match(/^\/v1\/financeiro\/cobrancas\/([^/]+)\/imprimir$/);
+    if (chargePdfMatch && method === "GET") {
+      const id = decodeURIComponent(chargePdfMatch[1] ?? "");
+      const found = this.charges.find((ch) => String(ch.id) === id);
+      if (!found) return jsonResponse(404, { error: "Cobranca nao encontrada." });
+      const pdfBytes = new Uint8Array([
+        ...Buffer.from("%PDF-1.4\n", "ascii"),
+        0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a,
+        ...Buffer.from(`% Conta Azul Boleto ${id}\n%%EOF\n`, "ascii"),
+      ]);
+      return {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+        body: "",
+        bodyBytes: pdfBytes,
+      };
+    }
+    const chargeGetMatch = pathname.match(
+      /^\/v1\/financeiro\/(?:cobrancas|eventos-financeiros\/contas-a-receber\/cobranca)\/([^/]+)$/
+    );
+    if (chargeGetMatch && method === "GET") {
+      const id = decodeURIComponent(chargeGetMatch[1] ?? "");
+      const found = this.charges.find((ch) => String(ch.id) === id);
+      if (!found) return jsonResponse(404, { error: "Cobranca nao encontrada." });
+      return jsonResponse(200, found);
+    }
+    if (pathname === "/v1/financeiro/cobrancas" && method === "POST") {
+      const body = parseJson(bodyStr);
+      const id = crypto.randomUUID();
+      const tipo = String(body.tipo ?? "PIX_COBRANCA").toUpperCase();
+      const created: Record<string, unknown> = {
+        id,
+        status: "REGISTRADO",
+        url: `https://sandbox.contaazul.local/cobrancas/${id}`,
+        ...(tipo === "BOLETO"
+          ? {
+              linha_digitavel: "23793381286008301234567890123401234567890123456",
+              codigo_barras: "23791123456789012345678901234567890123456789",
+            }
+          : {}),
+        ...(tipo === "PIX_COBRANCA" || tipo === "BOLETO"
+          ? {
+              pix_copia_e_cola: `00020126580014br.gov.bcb.pix0136${id}5204000053039865802BR5913CONTA AZUL6009JOINVILLE62070503***6304EF01`,
+            }
+          : {}),
+        ...body,
+      };
+      this.charges.push(created);
+      return jsonResponse(201, created);
+    }
+
+    // Baixas (`POST /v1/financeiro/baixas`)
+    if (pathname === "/v1/financeiro/baixas" && method === "POST") {
+      const body = parseJson(bodyStr);
+      const created = {
+        id: crypto.randomUUID(),
+        versao: 1,
+        ...body,
+      };
+      this.baixas.push(created);
+      return jsonResponse(201, created);
     }
 
     // Financeiro: Contas a Receber & Contas a Pagar (GET requires >=1 date range <= 365 days)
@@ -687,7 +822,18 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
             })
           : this.receivables;
       const paged = paginateContaAzul(filtered, url.searchParams);
-      return jsonResponse(200, { itens: paged.slice, itens_totais: filtered.length });
+      const totalTodos = filtered.reduce((acc, r) => acc + Number(r.total ?? 0), 0);
+      const totalPago = filtered.reduce((acc, r) => acc + Number(r.pago ?? 0), 0);
+      const totalAberto = filtered.reduce((acc, r) => acc + Number(r.nao_pago ?? 0), 0);
+      return jsonResponse(200, {
+        itens: paged.slice,
+        itens_totais: filtered.length,
+        totais: {
+          todos: totalTodos,
+          pago: { valor: totalPago },
+          aberto: { valor: totalAberto },
+        },
+      });
     }
 
     if (
@@ -706,7 +852,18 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
             })
           : this.payables;
       const paged = paginateContaAzul(filtered, url.searchParams);
-      return jsonResponse(200, { itens: paged.slice, itens_totais: filtered.length });
+      const totalTodos = filtered.reduce((acc, r) => acc + Number(r.total ?? 0), 0);
+      const totalPago = filtered.reduce((acc, r) => acc + Number(r.pago ?? 0), 0);
+      const totalAberto = filtered.reduce((acc, r) => acc + Number(r.nao_pago ?? 0), 0);
+      return jsonResponse(200, {
+        itens: paged.slice,
+        itens_totais: filtered.length,
+        totais: {
+          todos: totalTodos,
+          pago: { valor: totalPago },
+          aberto: { valor: totalAberto },
+        },
+      });
     }
 
     // Financeiro: Synchronous POST creation (post-18/10/2026 contract -> 201 directly with `id` + `parcelas`, no protocol!)
@@ -715,7 +872,7 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         pathname === "/v1/financeiro/eventos-financeiros/contas-a-receber") &&
       method === "POST"
     ) {
-      const body = parseJson(req.body);
+      const body = parseJson(bodyStr);
       if (!body.descricao || !body.valor) {
         return jsonResponse(400, { error: "Campos obrigatorios ausentes: descricao e valor." });
       }
@@ -752,7 +909,7 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
         pathname === "/v1/financeiro/eventos-financeiros/contas-a-pagar") &&
       method === "POST"
     ) {
-      const body = parseJson(req.body);
+      const body = parseJson(bodyStr);
       if (!body.descricao || !body.valor) {
         return jsonResponse(400, { error: "Campos obrigatorios ausentes: descricao e valor." });
       }
@@ -820,6 +977,13 @@ export class ContaAzulSandboxServer implements UpstreamTransport {
     return jsonResponse(404, {
       error: `Conta Azul sandbox endpoint ${method} ${pathname} not mocked.`,
     });
+  }
+
+  markNfeCorrected(chaveAcesso: string): void {
+    const found = this.invoicesNfe.find((n) => String(n.chave_acesso) === chaveAcesso);
+    if (found) {
+      found.status = "CORRIGIDA_SUCESSO";
+    }
   }
 
   private handleOAuthToken(

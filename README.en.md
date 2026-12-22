@@ -1,6 +1,6 @@
 # ERP Sidecar
 
-**Open-source (MIT) multi-ERP smart proxy, Banco Central do Brasil Pix API (`v2.11.0`) mTLS gateway, single-flight OAuth 2.0 (+ PKCE) token manager, zero-quota SQL/BI mirror, and native MCP server (37 tools) for Brazilian commerce, payments, and tax compliance infrastructure.**
+**Open-source (MIT) multi-ERP smart proxy, Banco Central do Brasil Pix API (`v2.11.0`) mTLS gateway, single-flight OAuth 2.0 (+ PKCE) token manager, zero-quota SQL/BI mirror, and native MCP server (44 tools) for Brazilian commerce, payments, and tax compliance infrastructure.**
 
 [![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml)
@@ -14,7 +14,7 @@
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-[![MCP Server](https://img.shields.io/badge/MCP-33%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#native-mcp-server)
+[![MCP Server](https://img.shields.io/badge/MCP-44%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#native-mcp-server)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
@@ -164,7 +164,7 @@ const res = await sidecar.proxy.forward({
 | Command | Description |
 | :--- | :--- |
 | `erp-sidecar start` | Starts the HTTP gateway, ERP reverse proxy, webhooks, Web Console (`/_sidecar/ui`), and Streamable HTTP MCP (`/_sidecar/mcp`) |
-| `erp-sidecar mcp` | Runs the native MCP server over `stdio` (37 tools + 3 resources) |
+| `erp-sidecar mcp` | Runs the native MCP server over `stdio` (44 tools + 3 resources) |
 | `erp-sidecar doctor` | Non-destructive diagnostics for config, security hardening, DB schema, OAuth2 token lifetimes, and mTLS cert expiry (`--json`, `--tenant`) |
 | `erp-sidecar sync` | Runs one-shot full or incremental sync into SQLite or PostgreSQL/Supabase |
 | `erp-sidecar homologate` | Executes the official 5-step Bling v3 homologation chain (`GET -> POST -> PUT -> PATCH -> DELETE`) |
@@ -176,7 +176,7 @@ const res = await sidecar.proxy.forward({
 
 ## Native MCP Server
 
-ERP Sidecar includes a built-in **Model Context Protocol (MCP)** server supporting both **`stdio`** and **Streamable HTTP (`POST /_sidecar/mcp`)**, published in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, exposing **33 rate-safe tools** (designed to query the local SQL mirror first) and **3 resources**.
+ERP Sidecar includes a built-in **Model Context Protocol (MCP)** server supporting both **`stdio`** and **Streamable HTTP (`POST /_sidecar/mcp`)**, published in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, exposing **44 rate-safe tools** (designed to query the local SQL mirror first) and **3 resources**.
 
 Works out of the box with **Claude Desktop**, **Claude Code**, **Codex CLI**, **Grok Build** *(formerly Cursor)*, **OpenBot**, **agentes.chat**, and **Antigravity**.
 

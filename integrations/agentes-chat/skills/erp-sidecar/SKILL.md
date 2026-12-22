@@ -14,7 +14,7 @@ Use this skill whenever teammates or automated routines in **agentes.chat** ask 
    - Read locally first: `erp_bi_summary`, `erp_sales_daily`, `erp_bi_cashflow`, `erp_low_stock_products`, `erp_lookup_order_status`, `erp_lookup_product_stock`, `erp_ml_stock_drift`, `erp_mp_reconciliation`, `erp_pix_status`.
    - Call `erp_sync_now` (`mode: "incremental"`) only when the user explicitly requests fresh upstream data or the mirror is stale.
 2. **Respect human-in-the-loop approvals for financial, messaging, and write actions.**
-   - Before invoking mutating or external-facing tools (`erp_mp_create_pix`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund`, `erp_whatsapp_send_text`, `erp_whatsapp_notify_order`, `erp_whatsapp_send_pix`, `erp_ml_answer_question`, `erp_ca_revoke_connection`, `erp_agentes_chat_send_event`, `erp_agentes_chat_send_digest`), summarize the exact amount, recipient/order, and impact clearly in the channel so the teammate can approve with confidence.
+   - Before invoking mutating or external-facing tools (`erp_mp_create_pix`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund`, `erp_whatsapp_send_text`, `erp_whatsapp_notify_order`, `erp_whatsapp_send_pix`, `erp_ml_answer_question`, `erp_ca_cobranca_create`, `erp_ca_revoke_connection`, `erp_agentes_chat_send_event`, `erp_agentes_chat_send_digest`), summarize the exact amount, recipient/order, and impact clearly in the channel so the teammate can approve with confidence.
 3. **Never ask teammates to paste ERP OAuth secrets, Pix mTLS keys, or `X-Sidecar-Key` into chat messages.**
    - Credentials belong exclusively in the ERP Sidecar host `.env` and in **agentes.chat -> Settings -> Connectors** (API Key / Custom Headers).
 4. **Always pass `tenantId`** when operating across multiple companies/stores in the same workspace.
@@ -35,9 +35,16 @@ Use this skill whenever teammates or automated routines in **agentes.chat** ask 
 - Bling v3 writes via proxy (`/v3/*`): prefer partial `PATCH` endpoints (v358+: `/produtos/{id}`, `/contatos/{id}`, `/pedidos/vendas/{id}`) over `PUT`, which clears omitted fields. JWT auth (`enable-jwt: 1`) is handled transparently by ERP Sidecar.
 - Only when confirmed/approved in channel: call `erp_whatsapp_notify_order` (deduplicated + anti-ban delay) or `erp_ml_answer_question`.
 
-### 3. Conta Azul v2 Finance & NFS-e (`#financeiro`)
-- Consolidated bank accounts, pending reconciliations (`conciliacoes_pendentes`), and derived installment statuses (`ATRASADO`, `RECEBIDO_PARCIAL`, `PERDIDO`): call `erp_ca_financial_summary`.
+### 3. Conta Azul v2 Finance, Cobranças & NFS-e (`#financeiro`)
+- Consolidated bank accounts with real `saldo-atual`, pending reconciliations (`conciliacoes_pendentes`), `idsClientes` / `idsFornecedores` filtering, and normalized installment statuses (`ATRASADO`, `RECEBIDO_PARCIAL`, `PERDIDO`, `QUITADO`): call `erp_ca_financial_summary`.
+- Charge details with `pix_copia_e_cola`, `linha_digitavel`, and `codigo_barras` (`v2.1.2026.12.22`): call `erp_ca_cobranca_get` (or `erp_ca_cobranca_create` after human approval).
+- Conta Azul NF-e XML / ZIP (when CC-e exists) by 44-digit access key: call `erp_ca_nfe_document`.
 - Service invoices (NFS-e) across any date window (> 15 days auto-chunked): call `erp_ca_nfse_list`.
+
+### 3b. Olist ERP v3 (v3.1.15–v3.1.27) Cash Balances, DANFE & Guardrails
+- Cash account balances by period (`v3.1.26`): call `erp_olist_caixa_saldos` (`dataInicial` and `dataFinal` must be paired and non-inverted).
+- Invoice DANFE (`pdf`/`html`/`png`) or authorized XML: call `erp_olist_nota_document`.
+- **Olist v3 safety rules:** `POST /notas/{id}/cancelar` (`v3.1.18`, requires 15–255 char justification) and `POST /contas-{pagar|receber}/{id}/estornar` (`v3.1.15`) ALWAYS require human approval; `PUT /pedidos/{id}` (`v3.1.27`) returns HTTP 400 if modifying payment/installments on an already-invoiced order; `cpfCnpj` filters (`v3.1.19`) require formatted CPF/CNPJ masks; highlight `dataLimiteDespacho` (`v3.1.20`) on open marketplace orders to prevent SLA violations.
 
 ### 4. Brazilian Tax Reform (RTC — LC 214/2025) & Bacen Pix v2.11.0 Split Tributário
 - Audit catalog NCM readiness: call `erp_rtc_audit_catalog`.

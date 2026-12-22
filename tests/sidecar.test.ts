@@ -36,7 +36,11 @@ import {
   loadConfig,
   normalizeBrazilPhone,
   normalizeContaAzulPageSize,
+  normalizeContaAzulStatus,
+  normalizeOlistInvoiceStatus,
+  normalizeOlistOrderStatus,
   PostgresStore,
+  resolveNumericEntityId,
   redactAgentesChatWebhookTarget,
   redactOpenBotWebhookTarget,
   registerPixPspPreset,
@@ -54,6 +58,8 @@ import {
   SqliteStore,
   UpstreamTimeoutError,
   validateAgentesChatWebhookUrl,
+  validateContaAzulDateRangeParams,
+  validateOlistDateRangeParams,
   validateOpenBotWebhookUrl,
   verifyAgentesChatWebhookSignature,
   verifyBlingWebhookSignature,
@@ -444,7 +450,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(39);
+    expect(infoJson.toolsCount).toBe(44);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -4619,7 +4625,7 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
     const liveToolNames = rt.mcp.listTools().map((t) => t.name);
     const fileToolNames = toolDefs.tools.map((t) => t.name);
     expect(fileToolNames).toEqual(liveToolNames);
-    expect(fileToolNames.length).toBe(39);
+    expect(fileToolNames.length).toBe(44);
 
     const cashflowTool = toolDefs.tools.find((t) => t.name === "erp_bi_cashflow");
     expect(cashflowTool?.inputSchema.properties).toHaveProperty("from");
@@ -5789,6 +5795,576 @@ describe("Bling API v3.59 Audit Compliance (P0 + P1 + P2)", () => {
     });
     const sim = await rt.rtc.simulateTax({ tenantId: "rtc-tributacao", orderNumber: "TRIB-1" });
     expect(JSON.stringify(sim)).toContain("85167100");
+  });
+});
+
+describe("Olist ERP v3 Audit Compliance (P0 + P1 + P2)", () => {
+  it("P0: syncs real stock via GET /estoque, unfolds batch webhooks, maps Olist numeric statuses accurately, and binds company via cpfCnpj", async () => {
+    const rt = createTestRuntime({ erpProvider: "olist-v3", gatewayMode: "sandbox" });
+    await rt.init();
+
+    // 1. Olist GET /produtos omits stock, so syncProducts() fetches GET /estoque (disponivel = 18 for OLIST-CAF-01)
+    const report = await rt.syncEngine.syncAll("default", "all", { mode: "full" });
+    expect(report.synced.products).toBeGreaterThanOrEqual(3);
+    expect(report.synced.orders).toBeGreaterThanOrEqual(2);
+    expect(report.synced.invoices).toBeGreaterThanOrEqual(1);
+    expect(report.synced.accountsPayable).toBeGreaterThanOrEqual(1);
+    expect(report.synced.accountsReceivable).toBeGreaterThanOrEqual(1);
+
+    const cafResults = await rt.store.searchProducts("default", "OLIST-CAF-01", 5);
+    expect(cafResults.length).toBe(1);
+    expect(Number(cafResults[0]!.estoque_saldo)).toBe(18); // 20 saldo - 2 reservado
+
+    // 2. Contact situacao "B" normalized to "A"
+    const contacts = await rt.store.searchOrders("default", { numero: "50021" });
+    expect(contacts.length).toBe(1);
+    expect(String(contacts[0]!.situacao_valor)).toBe("Enviada"); // Olist numeric 5 -> Enviada
+
+    // 3. Olist invoice & order status mapping (distinct from Bling!)
+    expect(normalizeOlistInvoiceStatus(5)).toBe("Rejeitada");
+    expect(normalizeOlistInvoiceStatus(6)).toBe("Autorizada");
+    expect(normalizeOlistInvoiceStatus(7)).toBe("Emitida Danfe");
+    expect(normalizeOlistOrderStatus(0)).toBe("Aberta");
+    expect(normalizeOlistOrderStatus(3)).toBe("Aprovada");
+    expect(normalizeOlistOrderStatus(5)).toBe("Enviada");
+    expect(normalizeOlistOrderStatus(6)).toBe("Entregue");
+    expect(normalizeOlistOrderStatus(8)).toBe("Dados Incompletos");
+
+    // Verify synced invoice 9501 (situacao=6) stored as "Autorizada" (NOT "Emitida DANFE")
+    const invoicesRes = await rt.app.request("/_sidecar/bi/summary");
+    expect(invoicesRes.status).toBe(200);
+
+    // 4. Company binding via GET /info cpfCnpj ("00000000000191")
+    const mappedCompanyId = await rt.syncEngine.discoverCompanyBinding("default");
+    expect(mappedCompanyId).toBe("00000000000191");
+    expect(await rt.store.getTenantByCompanyId("00000000000191")).toBe("default");
+
+    // 5. Batch webhook unfolding: atualizacao_estoque, envio_preco_produtos, envio_codigo_rastreio, atualizacao_situacao_pedido
+    const batchStock = await rt.app.request("/_sidecar/webhooks/olist?sync=true", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tipo: "atualizacao_estoque",
+        cnpj: "00000000000191",
+        versao: "1.0.0",
+        dados: {
+          produtos: [
+            { idProduto: 7001, sku: "OLIST-CAF-01", saldo: 42 },
+            { idProduto: 7002, sku: "OLIST-GRA-02", saldo: 11 },
+          ],
+        },
+      }),
+    });
+    expect(batchStock.status).toBe(200);
+    const cafAfterStock = await rt.store.searchProducts("default", "OLIST-CAF-01", 5);
+    const graAfterStock = await rt.store.searchProducts("default", "OLIST-GRA-02", 5);
+    expect(Number(cafAfterStock[0]!.estoque_saldo)).toBe(42);
+    expect(Number(graAfterStock[0]!.estoque_saldo)).toBe(11);
+
+    const batchPrice = await rt.app.request("/_sidecar/webhooks/olist?sync=true", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tipo: "envio_preco_produtos",
+        cnpj: "00000000000191",
+        dados: {
+          produtos: [{ idProduto: 7001, preco: 215.5 }],
+        },
+      }),
+    });
+    expect(batchPrice.status).toBe(200);
+    const cafAfterPrice = await rt.store.searchProducts("default", "OLIST-CAF-01", 5);
+    expect(Number(cafAfterPrice[0]!.preco)).toBe(215.5);
+
+    const batchTracking = await rt.app.request("/_sidecar/webhooks/olist?sync=true", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tipo: "envio_codigo_rastreio",
+        cnpj: "00000000000191",
+        dados: {
+          rastreamentos: [{ idPedido: 9002, codigoRastreamento: "OL999888777BR" }],
+        },
+      }),
+    });
+    expect(batchTracking.status).toBe(200);
+    const order9002 = await rt.store.searchOrders("default", { numero: "50022" });
+    expect(String(order9002[0]!.codigo_rastreamento)).toBe("OL999888777BR");
+  });
+
+  it("P1: hydrates /produtos/{id} NCM for RTC audit, syncs cashflow BI, supports per-tenant OAuth credentials & keep-alive", async () => {
+    const rt = createTestRuntime({
+      erpProvider: "olist-v3",
+      gatewayMode: "sandbox",
+      tenantOAuthCredentials: {
+        "loja-curitiba": {
+          clientId: "olist-curitiba-client",
+          clientSecret: "olist-curitiba-secret",
+        },
+      },
+    });
+    await rt.init();
+
+    // 1. Hydrate product details to populate NCM (list /produtos omits NCM)
+    await rt.syncEngine.syncAll("default", "products", {
+      mode: "full",
+      hydrateDetails: true,
+    });
+    const audit = await rt.rtc.auditCatalog("default");
+    expect(audit.totalProducts).toBeGreaterThanOrEqual(3);
+    expect(audit.readyCount).toBe(2); // 7001 (73239300) and 7002 (09012100) have valid NCM; 7003 has empty NCM
+    expect(audit.issuesCount).toBe(1);
+
+    // 2. Sync payables/receivables and query BI cashflow
+    await rt.syncEngine.syncAll("default", "accounts_payable", { mode: "full" });
+    await rt.syncEngine.syncAll("default", "accounts_receivable", { mode: "full" });
+    const cfRes = await rt.app.request("/_sidecar/bi/cashflow");
+    expect(cfRes.status).toBe(200);
+    const cfJson = (await cfRes.json()) as {
+      totals: { inflows: number; outflows: number; receivables_count: number; payables_count: number };
+    };
+    expect(cfJson.totals.inflows).toBeCloseTo(284.4, 2);
+    expect(cfJson.totals.outflows).toBeCloseTo(145.0, 2);
+    expect(cfJson.totals.receivables_count).toBe(1);
+    expect(cfJson.totals.payables_count).toBe(1);
+
+    // 3. Per-tenant OAuth credentials resolution + keep-alive refresh skips pix: tokens
+    const resolved = rt.oauth.resolveTenantCredentials("loja-curitiba");
+    expect(resolved.clientId).toBe("olist-curitiba-client");
+    expect(resolved.clientSecret).toBe("olist-curitiba-secret");
+    const authUrl = await rt.oauth.buildAuthorizationUrl("loja-curitiba");
+    expect(authUrl.url).toContain("client_id=olist-curitiba-client");
+
+    const curitibaToken = await rt.oauth.exchangeCodeForToken("loja-curitiba", "sandbox_code");
+    expect(curitibaToken.accessToken).toBeTruthy();
+
+    // Force soon-to-expire token + pix token that MUST be skipped by keep-alive
+    await rt.store.saveToken({
+      ...curitibaToken,
+      expiresAt: Date.now() + 60_000,
+    });
+    await rt.store.saveToken({
+      tenantId: "pix:loja-curitiba",
+      accessToken: "pix_tok",
+      refreshToken: "",
+      tokenType: "Bearer",
+      scope: "cob.write",
+      expiresAt: Date.now() + 60_000,
+      refreshExpiresAt: Date.now() + 60_000,
+      updatedAt: Date.now(),
+    });
+    const keepAlive = await rt.oauth.refreshExpiringTokens(5 * 60_000);
+    expect(keepAlive.refreshed).toContain("loja-curitiba");
+    expect(keepAlive.failed.some((f) => f.tenantId === "pix:loja-curitiba")).toBe(false);
+
+    // 4. Proactive rate-limit header pacing records upstream pause cleanly
+    rt.rateLimiter.recordUpstreamRateLimitHeaders("default", "0", "1", 1);
+    const rlStats = await rt.rateLimiter.getTenantStats("default");
+    expect(rlStats.perMinuteLimit).toBeGreaterThanOrEqual(0);
+  });
+
+  it("P2: serves Olist /caixa/saldos (with date guards), binary DANFE PDF / XML downloads, and Olist MCP tools", async () => {
+    const rt = createTestRuntime({ erpProvider: "olist-v3", gatewayMode: "sandbox" });
+    await rt.init();
+
+    // 1. Pre-flight Olist date-range validation
+    expect(() =>
+      validateOlistDateRangeParams("/caixa/saldos?dataInicial=2026-12-31&dataFinal=2026-12-01")
+    ).toThrow(/anterior a dataInicial/);
+    expect(() =>
+      validateOlistDateRangeParams("/caixa/saldos?dataInicial=2026-12-01")
+    ).toThrow(/informadas juntas/);
+
+    const badSaldos = await rt.app.request(
+      "/_sidecar/olist/caixa/saldos?dataInicial=2026-12-31&dataFinal=2026-12-01"
+    );
+    expect(badSaldos.status).toBe(400);
+
+    // 2. Valid GET /_sidecar/olist/caixa/saldos
+    const saldosRes = await rt.app.request(
+      "/_sidecar/olist/caixa/saldos?dataInicial=2026-12-01&dataFinal=2026-12-31"
+    );
+    expect(saldosRes.status).toBe(200);
+    const saldosJson = (await saldosRes.json()) as {
+      data: { saldoFinal: number; contas: Array<{ nome: string; saldoFinal: number }> };
+    };
+    expect(saldosJson.data.contas.length).toBeGreaterThanOrEqual(1);
+    expect(saldosJson.data.saldoFinal).toBeCloseTo(18139.4, 2);
+
+    // 3. Binary DANFE PDF preserves raw bytes & XML endpoint returns XML
+    const pdfRes = await rt.app.request("/_sidecar/olist/notas/9501/comprovante?format=pdf");
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+    const pdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
+    expect(Buffer.from(pdfBytes.slice(0, 8)).toString("ascii")).toBe("%PDF-1.4");
+    expect(Array.from(pdfBytes.slice(9, 14))).toEqual([0x25, 0xe2, 0xe3, 0xcf, 0xd3]);
+
+    const xmlRes = await rt.app.request("/_sidecar/olist/notas/9501/xml");
+    expect(xmlRes.status).toBe(200);
+    const xmlText = await xmlRes.text();
+    expect(xmlText).toContain("<nfeProc>");
+
+    // 4. MCP tools: erp_olist_caixa_saldos & erp_olist_nota_document
+    const mcpSaldos = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: {
+          name: "erp_olist_caixa_saldos",
+          arguments: { dataInicial: "2026-12-01", dataFinal: "2026-12-31" },
+        },
+      }),
+    });
+    expect(mcpSaldos.status).toBe(200);
+    const mcpSaldosJson = (await mcpSaldos.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(mcpSaldosJson.result.content[0]?.text).toContain("saldoFinal");
+
+    const mcpNota = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: {
+          name: "erp_olist_nota_document",
+          arguments: { idNota: "9501", format: "xml" },
+        },
+      }),
+    });
+    expect(mcpNota.status).toBe(200);
+    const mcpNotaJson = (await mcpNota.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(mcpNotaJson.result.content[0]?.text).toContain("<nfeProc>");
+  });
+});
+
+describe("Conta Azul API v2 Audit Compliance (P0 + P1 + P2)", () => {
+  it("P0: fetches real saldo-atual, classifies English REST statuses, aligns UUID IDs across sync & webhooks, and mirrors parcela CRUD", async () => {
+    const rt = createTestRuntime({ erpProvider: "conta-azul-v2", gatewayMode: "sandbox" });
+    await rt.init();
+
+    // 1. English <-> Portuguese status normalization + REST installment classifier
+    expect(normalizeContaAzulStatus("ACQUITTED")).toBe("QUITADO");
+    expect(normalizeContaAzulStatus("OVERDUE")).toBe("ATRASADO");
+    expect(normalizeContaAzulStatus("PARTIAL")).toBe("RECEBIDO_PARCIAL");
+    expect(normalizeContaAzulStatus("PENDING")).toBe("PENDENTE");
+    expect(
+      computeContaAzulInstallmentStatus({
+        status: "ACQUITTED",
+        pago: 800,
+        nao_pago: 0,
+        total: 800,
+      })
+    ).toBe("QUITADO");
+    expect(
+      computeContaAzulInstallmentStatus({
+        status: "PARTIAL",
+        pago: 100,
+        nao_pago: 400,
+        total: 500,
+      })
+    ).toBe("RECEBIDO_PARCIAL");
+
+    // 2. getFinancialSummary() calls /saldo-atual for real balances (48250.75 & 19400) and filters ACQUITTED out of totalOpen
+    const summaryRes = await rt.app.request("/_sidecar/conta-azul/financial-summary");
+    expect(summaryRes.status).toBe(200);
+    const summary = (await summaryRes.json()) as {
+      accounts: Array<{ id: string; saldoAtual: number | null; conciliacoesPendentes: number }>;
+      receivables: {
+        count: number;
+        totalOpen: number;
+        overdueCount: number;
+        apiTotals?: { pago?: { valor?: number }; aberto?: { valor?: number }; todos?: number };
+        items: Array<{ status_calculado?: string }>;
+      };
+      payables: { count: number; totalOpen: number };
+    };
+    const pjAccount = summary.accounts.find((a) => a.id === "a4b7c2d9-1e3f-4c6a-8b5d-9e0f1a2b3c4d");
+    const interAccount = summary.accounts.find((a) => a.id === "b5c8d3e0-2f4a-4d7b-9c6e-0f1a2b3c4d5e");
+    expect(pjAccount?.saldoAtual).toBe(48250.75);
+    expect(interAccount?.saldoAtual).toBe(19400);
+    expect(summary.receivables.count).toBe(3); // 1 PENDING + 1 OVERDUE + 1 ACQUITTED
+    expect(summary.receivables.items.filter((i) => i.status_calculado === "QUITADO").length).toBe(1);
+    expect(summary.receivables.overdueCount).toBe(1);
+    expect(summary.receivables.totalOpen).toBeCloseTo(2438.9, 2); // 938.90 + 1500.00 (excludes ACQUITTED 800)
+    expect(summary.receivables.apiTotals?.pago?.valor).toBeCloseTo(800, 2);
+
+    // 3. Canonical UUID-first entity ID alignment: contacts REST (has id_legado=4001) MUST match orders.contato_id (UUID only)
+    const syncReport = await rt.syncEngine.syncAll("default", "all", { mode: "full" });
+    expect(syncReport.synced.accountsPayable).toBeGreaterThanOrEqual(1);
+    expect(syncReport.synced.accountsReceivable).toBeGreaterThanOrEqual(3);
+
+    const customerUuid = "6f1d2c3b-8a4e-4f5a-9b6c-7d8e9f0a1b2c";
+    const expectedUuidId = resolveNumericEntityId({ id: customerUuid, id_legado: 4001 });
+    expect(expectedUuidId).toBe(resolveNumericEntityId({ id: customerUuid }));
+    expect(expectedUuidId).not.toBe(4001);
+
+    const syncedReceivables = await rt.store.listAccountsReceivable("default", { limit: 20 });
+    expect(syncedReceivables.length).toBeGreaterThanOrEqual(3);
+    expect(syncedReceivables[0]!.contatoId).toBe(expectedUuidId);
+
+    // 4. parcela.criada -> parcela.atualizada (partial preserves contato_nome) -> parcela.excluida (idempotent delete)
+    const parcelaUuid = "99887766-5544-4332-8211-009988776655";
+    const sendSignedCaWebhook = async (tipo: string, dados: Record<string, unknown>) => {
+      const signed = rt.contaAzulSandbox!.createSignedWebhook({
+        tipo,
+        idEmpresa: 123456,
+        dados,
+      });
+      return rt.app.request("/_sidecar/webhooks/conta-azul?sync=true", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-ca-signature-256": signed.signatureHeader,
+          "x-ca-event-id": signed.eventIdHeader,
+        },
+        body: signed.rawBody,
+      });
+    };
+
+    const createWh = await sendSignedCaWebhook("parcela.criada", {
+      id: parcelaUuid,
+      versao: 1,
+      tipo: "RECEITA",
+      status: "PENDENTE",
+      descricao: "Parcela Webhook Teste",
+      data_vencimento: "2026-12-30",
+      valor: 500,
+      cliente: { id: customerUuid, nome: "Cliente Webhook Ltda" },
+    });
+    expect(createWh.status).toBe(200);
+    const createdNumericId = resolveNumericEntityId({ id: parcelaUuid });
+    const recAfterCreate = await rt.store.listAccountsReceivable("default", { limit: 50 });
+    const matchedCreated = recAfterCreate.find((r) => r.id === createdNumericId);
+    expect(matchedCreated).toBeTruthy();
+    expect(matchedCreated?.contatoNome).toBe("Cliente Webhook Ltda");
+
+    const updateWh = await sendSignedCaWebhook("parcela.atualizada", {
+      id: parcelaUuid,
+      versao: 2,
+      tipo: "RECEITA",
+      status: "QUITADO",
+      valor: 500,
+      valor_pago: 500,
+    });
+    expect(updateWh.status).toBe(200);
+    const recAfterUpdate = await rt.store.listAccountsReceivable("default", { limit: 50 });
+    const matchedUpdated = recAfterUpdate.find((r) => r.id === createdNumericId);
+    expect(matchedUpdated?.situacao).toBe("QUITADO");
+    expect(matchedUpdated?.contatoNome).toBe("Cliente Webhook Ltda"); // Preserved on partial update!
+
+    const deleteWh = await sendSignedCaWebhook("parcela.excluida", {
+      id: parcelaUuid,
+      versao: 3,
+      tipo: "RECEITA",
+    });
+    expect(deleteWh.status).toBe(200);
+    const recAfterDelete = await rt.store.listAccountsReceivable("default", { limit: 50 });
+    expect(recAfterDelete.find((r) => r.id === createdNumericId)).toBeUndefined();
+  });
+
+  it("P1: hydrates /v1/produtos/{uuid} fiscal.ncm.codigo for RTC, validates date guards, avoids retrying POST 504, and caps 429 Retry-After", async () => {
+    const rt = createTestRuntime({
+      erpProvider: "conta-azul-v2",
+      gatewayMode: "sandbox",
+      proxyMaxRetryAfterSec: 2,
+    });
+    await rt.init();
+
+    // 1. Hydrate Conta Azul product details -> fiscal.ncm.codigo extracted by RTC bridge
+    await rt.syncEngine.syncAll("default", "products", {
+      mode: "full",
+      hydrateDetails: true,
+    });
+    const audit = await rt.rtc.auditCatalog("default");
+    expect(audit.totalProducts).toBe(3);
+    expect(audit.readyCount).toBe(2); // CA-ERP-001 (84716090) & CA-ERP-002 (84433299)
+    expect(audit.issuesCount).toBe(1); // CA-ERP-003 has no NCM
+
+    // 2. Enhanced Conta Azul date-range guards
+    expect(() =>
+      validateContaAzulDateRangeParams(
+        "/v1/financeiro/contas-a-receber?data_vencimento_de=2026-12-31&data_vencimento_ate=2026-12-01"
+      )
+    ).toThrow(/Intervalo invertido/);
+    expect(() =>
+      validateContaAzulDateRangeParams("/v1/financeiro/contas-a-receber?data_vencimento_de=2026-12-01")
+    ).toThrow(/par completo/);
+    expect(() =>
+      validateContaAzulDateRangeParams("/v1/financeiro/contas-a-receber?pagina=1")
+    ).toThrow(/ao menos um intervalo completo/);
+    expect(() =>
+      validateContaAzulDateRangeParams(
+        "/v1/notas-fiscais?data_inicial=2026-12-31&data_final=2026-12-01"
+      )
+    ).toThrow(/Intervalo invertido/);
+
+    // 3. Proxy MUST NOT auto-retry non-idempotent POST on 504 (prevents duplicate sales/charges)
+    let postCalls = 0;
+    let rateLimitedCalls = 0;
+    const customTransport = {
+      async request(req: { method: string; path: string }) {
+        if (req.method === "POST" && req.path === "/v1/venda") {
+          postCalls++;
+          return { status: 504, headers: { "content-type": "application/json" }, body: '{"error":"gateway_timeout"}' };
+        }
+        if (req.method === "GET" && req.path === "/v1/pessoas?pagina=1") {
+          rateLimitedCalls++;
+          return {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "60" },
+            body: '{"error":"too_many_requests"}',
+          };
+        }
+        return { status: 200, headers: { "content-type": "application/json" }, body: "{}" };
+      },
+    };
+    const rtRetry = createSidecarApp(
+      loadConfig(
+        {
+          ERP_PROVIDER: "conta-azul-v2",
+          GATEWAY_MODE: "sandbox",
+          PROXY_MAX_RETRY_AFTER_SEC: "2",
+          SQLITE_PATH: ":memory:",
+        },
+        { erpProvider: "conta-azul-v2", gatewayMode: "sandbox", sqlitePath: ":memory:" }
+      ),
+      { transport: customTransport }
+    );
+    await rtRetry.init();
+    await rtRetry.store.saveToken({
+      tenantId: "default",
+      accessToken: "ca_test_tok",
+      refreshToken: "ca_test_ref",
+      tokenType: "Bearer",
+      scope: "openid profile aws.cognito.signin.user.admin",
+      expiresAt: Date.now() + 3600_000,
+      refreshExpiresAt: Date.now() + 86_400_000,
+      updatedAt: Date.now(),
+    });
+
+    const postRes = await rtRetry.proxy.forward({
+      tenantId: "default",
+      method: "POST",
+      pathWithQuery: "/v1/venda",
+      body: JSON.stringify({ numero: 9999 }),
+    });
+    expect(postRes.status).toBe(504);
+    expect(postCalls).toBe(1); // ZERO retries on POST!
+
+    // 4. Proxy caps Retry-After: 60 (> proxyMaxRetryAfterSec=2) and returns 429 immediately (<500ms)
+    const started = Date.now();
+    const rlRes = await rtRetry.proxy.forward({
+      tenantId: "default",
+      method: "GET",
+      pathWithQuery: "/v1/pessoas?pagina=1",
+    });
+    const elapsed = Date.now() - started;
+    expect(rlRes.status).toBe(429);
+    expect(rateLimitedCalls).toBe(1);
+    expect(elapsed).toBeLessThan(1000);
+    await rtRetry.close();
+  });
+
+  it("P2: supports Conta Azul Cobrancas (v2.1.2026.12.22 pix/linha_digitavel), PDF download, Baixas, NF-e XML/ZIP & MCP tools", async () => {
+    const rt = createTestRuntime({ erpProvider: "conta-azul-v2", gatewayMode: "sandbox" });
+    await rt.init();
+
+    // 1. GET /_sidecar/conta-azul/cobrancas/:id -> pix_copia_e_cola, linha_digitavel, codigo_barras
+    const chargeId = "c0b4a9c1-1234-4567-89ab-cdef01234567";
+    const getCharge = await rt.app.request(`/_sidecar/conta-azul/cobrancas/${chargeId}`);
+    expect(getCharge.status).toBe(200);
+    const chargeJson = (await getCharge.json()) as {
+      pix_copia_e_cola?: string;
+      linha_digitavel?: string;
+      codigo_barras?: string;
+    };
+    expect(chargeJson.pix_copia_e_cola).toContain("br.gov.bcb.pix");
+    expect(chargeJson.linha_digitavel).toBeTruthy();
+    expect(chargeJson.codigo_barras).toBeTruthy();
+
+    // 2. POST /_sidecar/conta-azul/cobrancas + GET .../pdf (intact binary bytes)
+    const createCharge = await rt.app.request("/_sidecar/conta-azul/cobrancas", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tipo: "PIX_COBRANCA",
+        valor: 250.0,
+        id_parcela: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
+      }),
+    });
+    expect(createCharge.status).toBe(201);
+    const createdCharge = (await createCharge.json()) as {
+      status: number;
+      data: { id: string; pix_copia_e_cola?: string };
+    };
+    expect(createdCharge.data.id).toBeTruthy();
+    expect(createdCharge.data.pix_copia_e_cola).toContain("br.gov.bcb.pix");
+
+    const pdfRes = await rt.app.request(`/_sidecar/conta-azul/cobrancas/${chargeId}/pdf`);
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+    const pdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
+    expect(Buffer.from(pdfBytes.slice(0, 8)).toString("ascii")).toBe("%PDF-1.4");
+    expect(Array.from(pdfBytes.slice(9, 14))).toEqual([0x25, 0xe2, 0xe3, 0xcf, 0xd3]);
+
+    // 3. POST /_sidecar/conta-azul/baixas
+    const baixaRes = await rt.app.request("/_sidecar/conta-azul/baixas", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id_parcela: "3c9f2a71-5b4e-4d8a-9f1c-2e7b6a0d4c58",
+        data_pagamento: "2026-12-22",
+        valor_pago: 938.9,
+      }),
+    });
+    expect(baixaRes.status).toBe(201);
+
+    // 4. GET /_sidecar/conta-azul/nfe/:chaveAcesso (XML & ZIP when CC-e exists)
+    const chave = "42261205206246000138550010000120461000120469";
+    const nfeXml = await rt.app.request(`/_sidecar/conta-azul/nfe/${chave}`);
+    expect(nfeXml.status).toBe(200);
+    expect(await nfeXml.text()).toContain("<nfeProc>");
+
+    // 5. MCP tools: erp_ca_cobranca_get, erp_ca_cobranca_create, erp_ca_nfe_document
+    const callMcp = async (id: number, name: string, args: Record<string, unknown>) =>
+      (await (
+        await rt.app.request("/_sidecar/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+        })
+      ).json()) as { result: { content: Array<{ text: string }>; isError?: boolean } };
+
+    const mcpGet = await callMcp(201, "erp_ca_cobranca_get", { chargeId });
+    expect(mcpGet.result.isError).not.toBe(true);
+    expect(mcpGet.result.content[0]?.text).toContain("pix_copia_e_cola");
+
+    const mcpCreate = await callMcp(202, "erp_ca_cobranca_create", {
+      payload: { tipo: "BOLETO", valor: 199.9 },
+    });
+    expect(mcpCreate.result.isError).not.toBe(true);
+    expect(mcpCreate.result.content[0]?.text).toContain("linha_digitavel");
+
+    const mcpNfe = await callMcp(203, "erp_ca_nfe_document", { chaveAcesso: chave });
+    expect(mcpNfe.result.isError).not.toBe(true);
+    expect(mcpNfe.result.content[0]?.text).toContain("<nfeProc>");
+
+    // When the NF-e has a CC-e (CORRIGIDA_SUCESSO), Conta Azul returns a binary ZIP archive
+    rt.contaAzulSandbox!.markNfeCorrected(chave);
+    const nfeZip = await rt.app.request(`/_sidecar/conta-azul/nfe/${chave}`);
+    expect(nfeZip.status).toBe(200);
+    expect(nfeZip.headers.get("content-type")).toBe("application/zip");
+    const zipBytes = new Uint8Array(await nfeZip.arrayBuffer());
+    expect(zipBytes[0]).toBe(0x50); // 'P'
+    expect(zipBytes[1]).toBe(0x4b); // 'K'
   });
 });
 

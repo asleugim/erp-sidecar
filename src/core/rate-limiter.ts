@@ -31,6 +31,7 @@ interface TenantQueueState {
   errorTimestamps: number[];
   circuitOpenUntil: number;
   authTimestamps: number[];
+  minuteTimestamps: number[];
 }
 
 export interface RateLimiterOptions {
@@ -40,6 +41,7 @@ export interface RateLimiterOptions {
   circuitBreakerErrorThreshold: number;
   circuitBreakerWindowMs: number;
   circuitBreakerCooldownMs: number;
+  perMinuteLimit?: number;
 }
 
 /**
@@ -72,6 +74,7 @@ export class TenantRateLimiter {
         errorTimestamps: [],
         circuitOpenUntil: 0,
         authTimestamps: [],
+        minuteTimestamps: [],
       };
       this.tenants.set(tenantId, state);
     }
@@ -133,6 +136,27 @@ export class TenantRateLimiter {
         if (sleepMs > 0) {
           await sleep(sleepMs);
         }
+
+        // Enforce optional per-minute sliding window ceiling (e.g. Conta Azul 600 req/min)
+        if (this.options.perMinuteLimit && this.options.perMinuteLimit > 0) {
+          const checkNow = Date.now();
+          const minCutoff = checkNow - 60_000;
+          state.minuteTimestamps = state.minuteTimestamps.filter((ts) => ts > minCutoff);
+          if (state.minuteTimestamps.length >= this.options.perMinuteLimit) {
+            const oldest = state.minuteTimestamps[0] ?? checkNow;
+            const minWaitMs = Math.max(50, oldest + 60_000 - checkNow);
+            if (minWaitMs <= 10_000) {
+              await sleep(minWaitMs);
+            } else {
+              throw new QuotaExceededError(
+                `Per-minute API ceiling (${this.options.perMinuteLimit}/min) reached for tenant "${tenantId}".`,
+                Math.ceil(minWaitMs / 1000)
+              );
+            }
+          }
+          state.minuteTimestamps.push(Date.now());
+        }
+
         state.nextAvailableAt = Date.now() + this.minIntervalMs;
       } finally {
         state.queueDepth = Math.max(0, state.queueDepth - 1);
@@ -172,6 +196,30 @@ export class TenantRateLimiter {
   }
 
   /**
+   * Proactively paces the next request slot when an upstream API (such as Olist v3)
+   * signals `X-RateLimit-Remaining: 0` alongside `X-RateLimit-Reset` seconds.
+   */
+  recordUpstreamRateLimitHeaders(
+    tenantId: string,
+    remainingHeader: string | undefined,
+    resetHeader: string | undefined,
+    maxPauseSec = 10
+  ): void {
+    if (remainingHeader === undefined) return;
+    const remaining = Number(remainingHeader);
+    if (!Number.isFinite(remaining) || remaining > 0) return;
+
+    const resetSec = Number(resetHeader ?? 1);
+    const boundedSec =
+      Number.isFinite(resetSec) && resetSec > 0 ? Math.min(resetSec, maxPauseSec) : 1;
+    const state = this.getState(tenantId);
+    const pauseUntil = Date.now() + boundedSec * 1000;
+    if (pauseUntil > state.nextAvailableAt) {
+      state.nextAvailableAt = pauseUntil;
+    }
+  }
+
+  /**
    * Records upstream error statuses (4xx/5xx) to trip the anti-ban circuit breaker
    * long before reaching Bling's 300 errors/10s IP ban threshold.
    */
@@ -196,6 +244,7 @@ export class TenantRateLimiter {
     dailyUsed: number;
     dailyLimit: number;
     rpsLimit: number;
+    perMinuteLimit: number;
     circuitOpen: boolean;
     recentErrorsInWindow: number;
   }> {
@@ -209,6 +258,7 @@ export class TenantRateLimiter {
       dailyUsed: await this.store.getDailyQuota(tenantId, this.todayKey()),
       dailyLimit: this.options.dailyLimit,
       rpsLimit: this.options.rps,
+      perMinuteLimit: this.options.perMinuteLimit ?? 0,
       circuitOpen: state.circuitOpenUntil > now,
       recentErrorsInWindow: recentErrors,
     };

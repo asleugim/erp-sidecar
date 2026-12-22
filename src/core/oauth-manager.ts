@@ -69,7 +69,9 @@ const PROACTIVE_REFRESH_MARGIN_MS = 5 * 60 * 1000; // 5 minutes before expiratio
  */
 export class OAuthManager {
   private readonly inFlightRefreshes = new Map<string, Promise<StoredOAuthToken>>();
+  private readonly revokedTenants = new Set<string>();
   private readonly preset: ErpProviderPreset;
+  private keepAliveTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly config: SidecarConfig,
@@ -81,15 +83,90 @@ export class OAuthManager {
     this.preset = getProviderPreset(config.erpProvider) ?? blingV3Preset;
   }
 
+  /**
+   * Resolves OAuth client credentials for a specific tenant.
+   * Supports per-tenant private apps (essential for Olist ERP v3 multi-tenant deployments
+   * via `ERP_TENANT_CREDENTIALS` / `OLIST_TENANT_CREDENTIALS`) with fallback to global config.
+   */
+  resolveTenantCredentials(tenantId = "default"): {
+    clientId: string;
+    clientSecret: string;
+    redirectUri: string;
+  } {
+    const custom = this.config.tenantOAuthCredentials[tenantId];
+    if (custom) {
+      return {
+        clientId: custom.clientId,
+        clientSecret: custom.clientSecret,
+        redirectUri: custom.redirectUri ?? this.config.blingRedirectUri,
+      };
+    }
+    return {
+      clientId: this.config.blingClientId,
+      clientSecret: this.config.blingClientSecret,
+      redirectUri: this.config.blingRedirectUri,
+    };
+  }
+
+  /**
+   * Optional proactive OAuth refresh loop (especially valuable for Olist v3's 24h refresh_token TTL).
+   */
+  startKeepAlive(intervalMinutes = this.config.oauthKeepAliveIntervalMinutes): void {
+    if (intervalMinutes <= 0 || this.keepAliveTimer) return;
+    const intervalMs = Math.max(60_000, intervalMinutes * 60 * 1000);
+    this.keepAliveTimer = setInterval(() => {
+      void this.refreshExpiringTokens().catch(() => {});
+    }, intervalMs);
+    this.keepAliveTimer.unref?.();
+  }
+
+  stopKeepAlive(): void {
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+  }
+
+  async refreshExpiringTokens(marginMs = 30 * 60 * 1000): Promise<{
+    checked: number;
+    refreshed: string[];
+    failed: Array<{ tenantId: string; error: string }>;
+  }> {
+    const statuses = await this.store.listTokenStatuses();
+    const refreshed: string[] = [];
+    const failed: Array<{ tenantId: string; error: string }> = [];
+    const now = Date.now();
+
+    for (const st of statuses) {
+      if (st.tenantId.startsWith("pix:") || this.revokedTenants.has(st.tenantId)) {
+        continue;
+      }
+      if (st.expiresAt <= now + marginMs || st.refreshExpiresAt <= now + 6 * 3600 * 1000) {
+        try {
+          await this.refreshWithSingleFlightLock(st.tenantId);
+          refreshed.push(st.tenantId);
+        } catch (err) {
+          failed.push({
+            tenantId: st.tenantId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    return { checked: statuses.length, refreshed, failed };
+  }
+
   async buildAuthorizationUrl(tenantId = "default"): Promise<{ url: string; state: string }> {
     const state = crypto.randomBytes(24).toString("hex");
     await this.store.saveOAuthState(state, tenantId);
+    const creds = this.resolveTenantCredentials(tenantId);
 
     const params = new URLSearchParams();
     params.set("response_type", "code");
-    params.set("client_id", this.config.blingClientId);
+    params.set("client_id", creds.clientId);
     if (this.preset.oauthIncludeRedirectUri) {
-      params.set("redirect_uri", this.config.blingRedirectUri);
+      params.set("redirect_uri", creds.redirectUri);
     }
     params.set("state", state);
     if (this.preset.oauthAuthorizeScope) {
@@ -132,16 +209,18 @@ export class OAuthManager {
   ): Promise<StoredOAuthToken> {
     this.rateLimiter.acquireAuthSlot(tenantId);
 
+    const creds = this.resolveTenantCredentials(tenantId);
     const form = new URLSearchParams({
       grant_type: "authorization_code",
       code,
     });
     if (this.preset.oauthIncludeRedirectUri) {
-      form.set("redirect_uri", this.config.blingRedirectUri);
+      form.set("redirect_uri", creds.redirectUri);
     }
 
-    const tokenPayload = await this.callTokenEndpoint(form);
+    const tokenPayload = await this.callTokenEndpoint(form, tenantId);
     const stored = this.toStoredToken(tenantId, tokenPayload);
+    this.revokedTenants.delete(tenantId);
     await this.store.saveToken(stored);
     return stored;
   }
@@ -150,6 +229,7 @@ export class OAuthManager {
    * Manually seeds credentials (useful for CLI bootstrap, migration, or sandbox).
    */
   async seedToken(token: StoredOAuthToken): Promise<void> {
+    this.revokedTenants.delete(token.tenantId);
     await this.store.saveToken(token);
   }
 
@@ -164,11 +244,24 @@ export class OAuthManager {
     const existing = await this.store.getToken(tenantId);
     if (!existing) {
       if (this.config.gatewayMode === "sandbox") {
-        const bootstrapped = await this.exchangeCodeForToken(
-          tenantId,
-          `sandbox-bootstrap-${tenantId}`
-        );
-        return bootstrapped.accessToken;
+        const activeBootstrap = this.inFlightRefreshes.get(tenantId);
+        if (activeBootstrap) {
+          this.metrics.inc("oauthSingleFlightDeduped");
+          const bootstrapped = await activeBootstrap;
+          return bootstrapped.accessToken;
+        }
+        const bootstrapPromise = (async () => {
+          const already = await this.store.getToken(tenantId);
+          if (already) return already;
+          return this.exchangeCodeForToken(tenantId, `sandbox-bootstrap-${tenantId}`);
+        })();
+        this.inFlightRefreshes.set(tenantId, bootstrapPromise);
+        try {
+          const bootstrapped = await bootstrapPromise;
+          return bootstrapped.accessToken;
+        } finally {
+          this.inFlightRefreshes.delete(tenantId);
+        }
       }
       throw new Error(
         `No OAuth2 token stored for tenant "${tenantId}". Authorize first via GET /_sidecar/oauth/authorize?tenant=${encodeURIComponent(tenantId)}`
@@ -205,6 +298,16 @@ export class OAuthManager {
       // Double-check DB in case another refresh completed just before acquiring
       const latest = (await this.store.getToken(tenantId)) ?? snapshot;
       if (!latest) {
+        if (this.revokedTenants.has(tenantId)) {
+          throw new OAuthTokenError({
+            status: 400,
+            errorCode: "invalid_grant",
+            errorSubtype: "access_revoked",
+            errorDescription:
+              "O acesso desta empresa foi revogado. Autorize novamente via /_sidecar/oauth/authorize.",
+            message: `OAuth2 access for tenant "${tenantId}" was revoked (invalid_grant / access_revoked). Re-authorization required.`,
+          });
+        }
         throw new Error(`No refresh token available for tenant "${tenantId}".`);
       }
 
@@ -224,7 +327,7 @@ export class OAuthManager {
         refresh_token: latest.refreshToken,
       });
 
-      const tokenPayload = await this.callTokenEndpoint(form);
+      const tokenPayload = await this.callTokenEndpoint(form, tenantId);
       const updated = this.toStoredToken(tenantId, tokenPayload);
       await this.store.saveToken(updated);
       return updated;
@@ -249,8 +352,9 @@ export class OAuthManager {
    */
   async revokeContaAzulConnection(
     tenantId = "default",
-    explicitCompanyId?: string
-  ): Promise<{ revoked: boolean; status: number; companyId: string }> {
+    explicitCompanyId?: string,
+    options: { clearLocal?: boolean } = {}
+  ): Promise<{ revoked: boolean; status: number; companyId: string; localTokenCleared: boolean }> {
     if (this.config.erpProvider !== "conta-azul-v2") {
       throw new Error(
         `Programmatic connection revocation is only supported for provider "conta-azul-v2" (active: "${this.config.erpProvider}").`
@@ -281,22 +385,41 @@ export class OAuthManager {
       }
     }
 
-    const revokeRes = await this.transport.request({
-      method: "DELETE",
-      path: `/oauth/connections/${encodeURIComponent(companyId)}`,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/json",
-      },
-    });
+    // Per developers.contaazul.com/revokingaccess: DELETE is idempotent; retry transient 502s.
+    let revokeRes: UpstreamHttpResponse | null = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      revokeRes = await this.transport.request({
+        method: "DELETE",
+        path: `/oauth/connections/${encodeURIComponent(companyId)}`,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+        },
+      });
+      if (revokeRes.status !== 502 || attempt === 3) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 200 * attempt));
+    }
 
-    if (revokeRes.status === 204 || (revokeRes.status >= 200 && revokeRes.status < 300)) {
-      return { revoked: true, status: revokeRes.status, companyId };
+    const finalRes = revokeRes!;
+    if (finalRes.status === 204 || (finalRes.status >= 200 && finalRes.status < 300)) {
+      const shouldClear = options.clearLocal !== false;
+      this.revokedTenants.add(tenantId);
+      if (shouldClear) {
+        await this.store.deleteToken(tenantId);
+      }
+      return {
+        revoked: true,
+        status: finalRes.status,
+        companyId,
+        localTokenCleared: shouldClear,
+      };
     }
 
     throw new OAuthTokenError({
-      status: revokeRes.status,
-      message: `Conta Azul connection revocation failed with HTTP ${revokeRes.status}: ${revokeRes.body.slice(0, 300)}`,
+      status: finalRes.status,
+      message: `Conta Azul connection revocation failed with HTTP ${finalRes.status}: ${finalRes.body.slice(0, 300)}`,
     });
   }
 
@@ -374,6 +497,7 @@ export class OAuthManager {
 
     if (response.status >= 200 && response.status < 300) {
       const shouldClear = options.clearLocal !== false;
+      this.revokedTenants.add(tenantId);
       if (shouldClear) {
         await this.store.deleteToken(tenantId);
       }
@@ -396,7 +520,11 @@ export class OAuthManager {
     });
   }
 
-  private async callTokenEndpoint(form: URLSearchParams): Promise<TokenApiResponse> {
+  private async callTokenEndpoint(
+    form: URLSearchParams,
+    tenantId = "default"
+  ): Promise<TokenApiResponse> {
+    const creds = this.resolveTenantCredentials(tenantId);
     const headers: Record<string, string> = {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
@@ -409,14 +537,14 @@ export class OAuthManager {
 
     if (this.preset.oauthClientAuthMethod === "basic") {
       const basicCredentials = Buffer.from(
-        `${this.config.blingClientId}:${this.config.blingClientSecret}`,
+        `${creds.clientId}:${creds.clientSecret}`,
         "utf8"
       ).toString("base64");
       headers.Authorization = `Basic ${basicCredentials}`;
     } else {
       // Olist ERP / Keycloak passes client_id & client_secret in form body
-      form.set("client_id", this.config.blingClientId);
-      form.set("client_secret", this.config.blingClientSecret);
+      form.set("client_id", creds.clientId);
+      form.set("client_secret", creds.clientSecret);
     }
 
     let response: UpstreamHttpResponse;

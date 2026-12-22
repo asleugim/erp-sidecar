@@ -2,7 +2,7 @@
 
 Independent, **MIT-licensed** interoperability bundle connecting **ERP Sidecar** with **[agentes.chat](https://github.com/agentes-chat/agentes-chat)** over open protocols only:
 
-1. **Custom MCP Connector (ADR 0186 — Streamable HTTP):** connects `agentes.chat` channel agents directly to all **37** ERP Sidecar MCP tools (`/_sidecar/mcp`) with clear read-only vs human-approval boundaries.
+1. **Custom MCP Connector (ADR 0186 — Streamable HTTP):** connects `agentes.chat` channel agents directly to all **44** ERP Sidecar MCP tools (`/_sidecar/mcp`) with clear read-only vs human-approval boundaries.
 2. **Skills Library URL Import:** import [`skills/erp-sidecar/SKILL.md`](./skills/erp-sidecar/SKILL.md) directly by raw GitHub URL (`Settings → Skills → Import from URL`, with optional daily auto-update).
 3. **Routine Hooks Bridge (ADR 0106 — Event-Driven Channels):** forwards verified ERP webhooks (Bling v3, Olist/Tiny v3, Conta Azul v2), Bacen Pix v2.11.0 settlements, and zero-quota operational digests into `agentes.chat` routines (`POST /api/hooks/<token>`) with `Idempotency-Key` (24h deduplication), `X-Event-Type` / `X-Event-Key` headers, dot-path `groupBy` (`tenantId` / `groupKey`), and optional `X-Agentes-Signature: sha256=<hex>` HMAC-SHA256 verification.
 
@@ -36,8 +36,8 @@ curl http://localhost:8080/_sidecar/agentes-chat/config
 
 `agentes.chat` supports native approval cards in chat before sensitive tool calls execute. Recommended split (full list in [`connector.template.json`](./connector.template.json)):
 
-- **Auto-approve (22 read-only tools):** `erp_bi_summary`, `erp_sales_daily`, `erp_bi_cashflow`, `erp_low_stock_products`, `erp_lookup_order_status`, `erp_lookup_product_stock`, `erp_ml_stock_drift`, `erp_mp_reconciliation`, `erp_ml_unanswered_questions`, `erp_ca_financial_summary`, `erp_ca_nfse_list`, `erp_rtc_status`, `erp_rtc_audit_catalog`, `erp_rtc_simulate`, `erp_pix_status`, `erp_whatsapp_status`, `erp_agentes_chat_status`, `erp_agentes_chat_deliveries`, etc.
-- **Require human approval (12 mutating / financial / messaging tools):** `erp_mp_create_pix`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund`, `erp_whatsapp_send_text`, `erp_whatsapp_notify_order`, `erp_whatsapp_send_pix`, `erp_ml_answer_question`, `erp_ca_revoke_connection`, `erp_openbot_trigger_routine`, `erp_agentes_chat_send_event`, `erp_agentes_chat_send_digest`.
+- **Auto-approve (28 read-only tools):** `erp_bi_summary`, `erp_sales_daily`, `erp_bi_cashflow`, `erp_low_stock_products`, `erp_lookup_order_status`, `erp_lookup_product_stock`, `erp_ml_stock_drift`, `erp_mp_reconciliation`, `erp_ml_unanswered_questions`, `erp_ca_financial_summary`, `erp_ca_nfse_list`, `erp_ca_cobranca_get`, `erp_ca_nfe_document`, `erp_olist_caixa_saldos`, `erp_olist_nota_document`, `erp_bling_situacoes`, `erp_bling_nfe_document`, `erp_rtc_status`, `erp_rtc_audit_catalog`, `erp_rtc_simulate`, `erp_pix_status`, `erp_whatsapp_status`, `erp_agentes_chat_status`, `erp_agentes_chat_deliveries`, etc.
+- **Require human approval (13 mutating / financial / messaging tools):** `erp_mp_create_pix`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund`, `erp_whatsapp_send_text`, `erp_whatsapp_notify_order`, `erp_whatsapp_send_pix`, `erp_ml_answer_question`, `erp_ca_cobranca_create`, `erp_ca_revoke_connection`, `erp_openbot_trigger_routine`, `erp_agentes_chat_send_event`, `erp_agentes_chat_send_digest`.
 
 ### 3. Import the `erp-sidecar` Skill
 

@@ -12,13 +12,21 @@ export {
   contaAzulWebhookEventToPrefixes,
   getBrasiliaDateIso,
   normalizeContaAzulPageSize,
+  normalizeContaAzulStatus,
   type ContaAzulPageSize,
 } from "./conta-azul-v2.js";
 export {
   mercadoLivrePreset,
   mercadoLivreTopicToPrefixes,
 } from "./mercado-livre.js";
-export { olistV3Preset, olistWebhookEventToPrefixes } from "./olist-v3.js";
+export {
+  OLIST_INVOICE_STATUS_MAP,
+  OLIST_ORDER_STATUS_MAP,
+  normalizeOlistInvoiceStatus,
+  normalizeOlistOrderStatus,
+  olistV3Preset,
+  olistWebhookEventToPrefixes,
+} from "./olist-v3.js";
 export type { ErpProviderPreset } from "./types.js";
 
 const registry = new Map<string, ErpProviderPreset>([

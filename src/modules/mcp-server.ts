@@ -14,6 +14,7 @@ import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
 import type { MercadoPagoService } from "./mercadopago-service.js";
 import type { AgentesChatService } from "./agentes-chat-service.js";
+import type { OlistService } from "./olist-service.js";
 import type { OpenBotAuthMode, OpenBotService } from "./openbot-service.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
@@ -67,6 +68,7 @@ export interface McpServerDeps {
   mercadoLivre: MercadoLivreService;
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
+  olist: OlistService;
   openbot: OpenBotService;
   agentesChat: AgentesChatService;
   bacenPix: BacenPixService;
@@ -461,13 +463,27 @@ const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "erp_ca_financial_summary",
     description:
-      "Fetches a consolidated Conta Azul v2 financial summary: bank accounts with pending reconciliations (conciliacoes_pendentes), accounts receivable & payable, and official derived installment statuses (ATRASADO, RECEBIDO_PARCIAL, PERDIDO).",
+      "Fetches a consolidated Conta Azul v2 financial summary: bank accounts with real saldo-atual and pending reconciliations (conciliacoes_pendentes), accounts receivable & payable (with >365d chunking and customer/supplier filtering), and normalized installment statuses (ATRASADO, RECEBIDO_PARCIAL, PERDIDO, QUITADO).",
     inputSchema: {
       type: "object",
       properties: {
         tenantId: { type: "string" },
         fromDate: { type: "string", description: "Optional start due date YYYY-MM-DD (default: 30 days ago)." },
         toDate: { type: "string", description: "Optional end due date YYYY-MM-DD (default: 60 days ahead)." },
+        idsClientes: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional customer UUIDs filter for receivables.",
+        },
+        idsFornecedores: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional supplier UUIDs filter for payables.",
+        },
+        fetchBalances: {
+          type: "boolean",
+          description: "Fetch real bank account balances via GET /v1/financeiro/contas-financeiras/{id}/saldo-atual (default: true).",
+        },
       },
     },
   },
@@ -762,6 +778,79 @@ const MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           enum: ["xml", "pdf"],
           description: "Document format: 'xml' (returns XML text) or 'pdf' (returns byte count & base64 preview, default: 'xml').",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_ca_cobranca_get",
+    description:
+      "Fetches a Conta Azul v2 charge by ID via GET /v1/financeiro/cobrancas/{id}. Since v2.1.2026.12.22, returns pix_copia_e_cola, linha_digitavel, and codigo_barras directly (ready for WhatsApp/MCP delivery without PDF rendering).",
+    inputSchema: {
+      type: "object",
+      required: ["chargeId"],
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        chargeId: { type: "string", description: "Conta Azul charge UUID." },
+      },
+    },
+  },
+  {
+    name: "erp_ca_cobranca_create",
+    description:
+      "Creates a new Conta Azul v2 charge (BOLETO, PIX_COBRANCA, or LINK_PAGAMENTO) via POST /v1/financeiro/cobrancas. Requires human approval in automated agents.",
+    inputSchema: {
+      type: "object",
+      required: ["payload"],
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        payload: {
+          type: "object",
+          description: "Official Conta Azul POST /v1/financeiro/cobrancas JSON payload.",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_ca_nfe_document",
+    description:
+      "Downloads a Conta Azul v2 NF-e XML (or ZIP archive when CC-e exists) by 44-digit chaveAcesso via GET /v1/notas-fiscais/{chave}.",
+    inputSchema: {
+      type: "object",
+      required: ["chaveAcesso"],
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        chaveAcesso: { type: "string", description: "44-digit NF-e access key." },
+      },
+    },
+  },
+  {
+    name: "erp_olist_caixa_saldos",
+    description:
+      "Queries Olist ERP v3.1.26 cash account balances by period via GET /caixa/saldos (with pre-flight date-range validation).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        dataInicial: { type: "string", description: "Start date (YYYY-MM-DD, paired with dataFinal)." },
+        dataFinal: { type: "string", description: "End date (YYYY-MM-DD, paired with dataInicial)." },
+      },
+    },
+  },
+  {
+    name: "erp_olist_nota_document",
+    description:
+      "Downloads an Olist ERP v3 invoice receipt (DANFE PDF/HTML/PNG via GET /notas/{idNota}/comprovante) or authorized NF-e XML (GET /notas/{idNota}/xml).",
+    inputSchema: {
+      type: "object",
+      required: ["idNota"],
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        idNota: { type: "string", description: "Numeric Olist invoice ID." },
+        format: {
+          type: "string",
+          enum: ["pdf", "html", "png", "xml"],
+          description: "Document format: 'xml' (text), 'html' (text), or 'pdf'/'png' (byte summary + download route, default: 'xml').",
         },
       },
     },
@@ -1283,9 +1372,18 @@ export class SidecarMcpServer {
         }
 
         case "erp_ca_financial_summary": {
+          const idsClientes = Array.isArray(args.idsClientes)
+            ? args.idsClientes.map(String).filter(Boolean)
+            : undefined;
+          const idsFornecedores = Array.isArray(args.idsFornecedores)
+            ? args.idsFornecedores.map(String).filter(Boolean)
+            : undefined;
           const report = await this.deps.contaAzul.getFinancialSummary(tenantId, {
             fromDate: typeof args.fromDate === "string" ? args.fromDate : undefined,
             toDate: typeof args.toDate === "string" ? args.toDate : undefined,
+            idsClientes,
+            idsFornecedores,
+            fetchBalances: args.fetchBalances !== false,
           });
           return textResult(report);
         }
@@ -1609,6 +1707,93 @@ export class SidecarMcpServer {
             formato: doc.formato,
             contentType: doc.contentType,
             xml: doc.body,
+          });
+        }
+
+        case "erp_ca_cobranca_get": {
+          const chargeId = typeof args.chargeId === "string" ? args.chargeId.trim() : "";
+          if (!chargeId) {
+            return errorResult("Provide required 'chargeId'.");
+          }
+          const res = await this.deps.contaAzul.getChargeById(tenantId, chargeId);
+          return textResult(res);
+        }
+
+        case "erp_ca_cobranca_create": {
+          const payload =
+            args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+              ? (args.payload as Record<string, unknown>)
+              : null;
+          if (!payload) {
+            return errorResult("Provide required 'payload' object.");
+          }
+          const res = await this.deps.contaAzul.createCharge(tenantId, payload);
+          return textResult(res);
+        }
+
+        case "erp_ca_nfe_document": {
+          const chaveAcesso =
+            typeof args.chaveAcesso === "string" ? args.chaveAcesso.trim() : "";
+          if (!chaveAcesso) {
+            return errorResult("Provide 44-digit 'chaveAcesso'.");
+          }
+          const doc = await this.deps.contaAzul.downloadNfeByKey(tenantId, chaveAcesso);
+          if (doc.bodyBytes) {
+            return textResult({
+              status: doc.status,
+              chaveAcesso: doc.chaveAcesso,
+              contentType: doc.contentType,
+              isZip: doc.isZip === true,
+              bytes: doc.bodyBytes.byteLength,
+              base64Preview: Buffer.from(doc.bodyBytes).toString("base64").slice(0, 128),
+              downloadRoute: `/_sidecar/conta-azul/nfe/${doc.chaveAcesso}`,
+            });
+          }
+          return textResult({
+            status: doc.status,
+            chaveAcesso: doc.chaveAcesso,
+            contentType: doc.contentType,
+            isZip: false,
+            xml: doc.body,
+          });
+        }
+
+        case "erp_olist_caixa_saldos": {
+          const res = await this.deps.olist.getCashBalances(tenantId, {
+            dataInicial: typeof args.dataInicial === "string" ? args.dataInicial : undefined,
+            dataFinal: typeof args.dataFinal === "string" ? args.dataFinal : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_olist_nota_document": {
+          const idNota = String(args.idNota ?? "").trim();
+          if (!idNota) {
+            return errorResult("Provide required numeric 'idNota'.");
+          }
+          const rawFormat = typeof args.format === "string" ? args.format.toLowerCase() : "xml";
+          const format =
+            rawFormat === "pdf" || rawFormat === "html" || rawFormat === "png" || rawFormat === "xml"
+              ? rawFormat
+              : "xml";
+          const doc = await this.deps.olist.downloadNotaDocument(tenantId, idNota, format);
+          if (doc.bodyBytes) {
+            return textResult({
+              status: doc.status,
+              idNota: doc.idNota,
+              format: doc.format,
+              contentType: doc.contentType,
+              bytes: doc.bodyBytes.byteLength,
+              base64Preview: Buffer.from(doc.bodyBytes).toString("base64").slice(0, 128),
+              downloadRoute: `/_sidecar/olist/notas/${doc.idNota}/comprovante?format=${doc.format}`,
+            });
+          }
+          return textResult({
+            status: doc.status,
+            idNota: doc.idNota,
+            format: doc.format,
+            contentType: doc.contentType,
+            content: doc.body,
           });
         }
 

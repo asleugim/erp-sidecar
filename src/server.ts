@@ -16,6 +16,7 @@ import {
   ContaAzulDateRangeError,
   isBinaryContentType,
   LiveUpstreamTransport,
+  OlistDateRangeError,
   UpstreamTimeoutError,
 } from "./core/proxy.js";
 import {
@@ -64,6 +65,7 @@ import {
   type MpFetcher,
 } from "./modules/mercadopago-service.js";
 import { OlistSandboxServer } from "./modules/olist-sandbox-server.js";
+import { OlistService } from "./modules/olist-service.js";
 import {
   AgentesChatConfigError,
   AgentesChatService,
@@ -131,6 +133,7 @@ export interface SidecarRuntime {
   mercadoLivre: MercadoLivreService;
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
+  olist: OlistService;
   openbot: OpenBotService;
   agentesChat: AgentesChatService;
   bacenPix: BacenPixService;
@@ -232,6 +235,7 @@ export function createSidecarApp(
       circuitBreakerErrorThreshold: config.circuitBreakerErrorThreshold,
       circuitBreakerWindowMs: config.circuitBreakerWindowMs,
       circuitBreakerCooldownMs: config.circuitBreakerCooldownMs,
+      perMinuteLimit: config.rateLimitPerMinute > 0 ? config.rateLimitPerMinute : undefined,
     },
     store,
     metrics
@@ -250,6 +254,7 @@ export function createSidecarApp(
         clientId: config.blingClientId,
         clientSecret: config.blingClientSecret,
         rateLimitPerMinute: Math.max(60, Math.round(config.sandboxRateLimitRps * 60)),
+        tenantCredentials: config.tenantOAuthCredentials,
       });
       transport = olistSandbox;
     } else if (config.erpProvider === "conta-azul-v2") {
@@ -322,6 +327,7 @@ export function createSidecarApp(
     options.evolutionFetcher
   );
   const contaAzul = new ContaAzulService(config, proxy, oauth);
+  const olist = new OlistService(config, proxy);
   const openbot = new OpenBotService(config, store, options.openbotFetcher);
   const agentesChat = new AgentesChatService(config, store, options.agentesChatFetcher);
   const bacenPix = new BacenPixService(config, store, rtc, options.bacenPixFetcher);
@@ -339,6 +345,7 @@ export function createSidecarApp(
     mercadoLivre,
     evolution,
     contaAzul,
+    olist,
     openbot,
     agentesChat,
     bacenPix,
@@ -367,6 +374,9 @@ export function createSidecarApp(
 
   if (config.syncIntervalMinutes > 0) {
     syncEngine.startSchedule(config.syncIntervalMinutes);
+  }
+  if (config.oauthKeepAliveEnabled) {
+    oauth.startKeepAlive(config.oauthKeepAliveIntervalMinutes);
   }
 
   const app = new Hono<SidecarAppEnv>();
@@ -667,6 +677,12 @@ export function createSidecarApp(
         contaAzulFinancialSummary: "/_sidecar/conta-azul/financial-summary",
         contaAzulNfse: "/_sidecar/conta-azul/nfse",
         contaAzulFinancialEntry: "/_sidecar/conta-azul/financial-entry",
+        contaAzulCobrancas: "/_sidecar/conta-azul/cobrancas",
+        contaAzulBaixas: "/_sidecar/conta-azul/baixas",
+        contaAzulNfeDocument: "/_sidecar/conta-azul/nfe/:chaveAcesso",
+        olistCaixaSaldos: "/_sidecar/olist/caixa/saldos",
+        olistNotaComprovante: "/_sidecar/olist/notas/:idNota/comprovante",
+        olistNotaXml: "/_sidecar/olist/notas/:idNota/xml",
         sync: "/_sidecar/sync/run",
         bi: "/_sidecar/bi/summary",
         biCashflow: "/_sidecar/bi/cashflow",
@@ -1122,13 +1138,23 @@ export function createSidecarApp(
     }
   });
 
-  // --- Conta Azul v2 Operational Helpers (Financial Summary, <=15d Chunked NFS-e, Sync Entry Creation) ---
+  // --- Conta Azul v2 Operational Helpers (Financial Summary, <=15d Chunked NFS-e, Sync Entry, Cobrancas, Baixas, NFe XML/ZIP) ---
   app.get("/_sidecar/conta-azul/financial-summary", async (c) => {
     const tenantId = resolveTenantId(c);
+    const idsClientesRaw = c.req.query("ids_clientes");
+    const idsFornecedoresRaw = c.req.query("ids_fornecedores");
+    const fetchBalances = c.req.query("fetchBalances") !== "false";
     try {
       const report = await contaAzul.getFinancialSummary(tenantId, {
         fromDate: c.req.query("from") ?? c.req.query("data_vencimento_de"),
         toDate: c.req.query("to") ?? c.req.query("data_vencimento_ate"),
+        idsClientes: idsClientesRaw
+          ? idsClientesRaw.split(",").map((s) => s.trim()).filter(Boolean)
+          : undefined,
+        idsFornecedores: idsFornecedoresRaw
+          ? idsFornecedoresRaw.split(",").map((s) => s.trim()).filter(Boolean)
+          : undefined,
+        fetchBalances,
       });
       return c.json(report, 200);
     } catch (err) {
@@ -1175,6 +1201,130 @@ export function createSidecarApp(
       return c.json(result, 201);
     } catch (err) {
       return c.json({ error: "conta_azul_entry_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/conta-azul/cobrancas/:id", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const chargeId = c.req.param("id");
+    try {
+      const details = await contaAzul.getChargeById(tenantId, chargeId);
+      return c.json(details, 200);
+    } catch (err) {
+      return c.json({ error: "conta_azul_charge_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/conta-azul/cobrancas", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    try {
+      const result = await contaAzul.createCharge(tenantId, body);
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: "conta_azul_charge_create_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/conta-azul/cobrancas/:id/pdf", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const chargeId = c.req.param("id");
+    try {
+      const doc = await contaAzul.downloadChargePdf(tenantId, chargeId);
+      const outHeaders: Record<string, string> = {
+        "content-type": doc.contentType,
+        "content-disposition": `attachment; filename="cobranca-${chargeId}.pdf"`,
+      };
+      if (doc.bodyBytes) {
+        return new Response(Buffer.from(doc.bodyBytes), { status: 200, headers: outHeaders });
+      }
+      return c.body(doc.body, 200, outHeaders);
+    } catch (err) {
+      return c.json({ error: "conta_azul_charge_pdf_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/conta-azul/baixas", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    try {
+      const result = await contaAzul.recordInstallmentPayment(tenantId, body);
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: "conta_azul_baixa_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/conta-azul/nfe/:chaveAcesso", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const chaveAcesso = c.req.param("chaveAcesso");
+    try {
+      const doc = await contaAzul.downloadNfeByKey(tenantId, chaveAcesso);
+      const ext = doc.isZip ? "zip" : "xml";
+      const outHeaders: Record<string, string> = {
+        "content-type": doc.contentType,
+        "content-disposition": `attachment; filename="nfe-${doc.chaveAcesso}.${ext}"`,
+      };
+      if (doc.bodyBytes) {
+        return new Response(Buffer.from(doc.bodyBytes), { status: 200, headers: outHeaders });
+      }
+      return c.body(doc.body, 200, outHeaders);
+    } catch (err) {
+      return c.json({ error: "conta_azul_nfe_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  // --- Olist ERP v3 Operational Helpers (Cash Balances v3.1.26, DANFE Comprovante & XML) ---
+  app.get("/_sidecar/olist/caixa/saldos", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const report = await olist.getCashBalances(tenantId, {
+        dataInicial: c.req.query("dataInicial") ?? c.req.query("from"),
+        dataFinal: c.req.query("dataFinal") ?? c.req.query("to"),
+      });
+      return c.json(report, 200);
+    } catch (err) {
+      if (err instanceof OlistDateRangeError) {
+        return c.json(err.toOlistErrorResponse(), 400);
+      }
+      return c.json({ error: "olist_caixa_saldos_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/olist/notas/:idNota/comprovante", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const idNota = c.req.param("idNota");
+    const fmtRaw = (c.req.query("format") ?? "pdf").toLowerCase();
+    if (fmtRaw !== "pdf" && fmtRaw !== "html" && fmtRaw !== "png") {
+      return c.json({ error: 'Invalid format. Allowed: "pdf", "html", or "png".' }, 400);
+    }
+    try {
+      const doc = await olist.downloadNotaDocument(tenantId, idNota, fmtRaw);
+      const outHeaders: Record<string, string> = {
+        "content-type": doc.contentType,
+        "content-disposition": `attachment; filename="olist-nota-${doc.idNota}.${doc.format}"`,
+      };
+      if (doc.bodyBytes) {
+        return new Response(Buffer.from(doc.bodyBytes), { status: 200, headers: outHeaders });
+      }
+      return c.body(doc.body, 200, outHeaders);
+    } catch (err) {
+      return c.json({ error: "olist_nota_comprovante_error", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/olist/notas/:idNota/xml", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const idNota = c.req.param("idNota");
+    try {
+      const doc = await olist.downloadNotaDocument(tenantId, idNota, "xml");
+      const outHeaders: Record<string, string> = {
+        "content-type": doc.contentType,
+        "content-disposition": `attachment; filename="olist-nota-${doc.idNota}.xml"`,
+      };
+      return c.body(doc.body, 200, outHeaders);
+    } catch (err) {
+      return c.json({ error: "olist_nota_xml_error", message: errorMessage(err) }, 400);
     }
   });
 
@@ -2844,6 +2994,9 @@ export function createSidecarApp(
       if (err instanceof ContaAzulDateRangeError) {
         return c.json(err.toContaAzulErrorResponse(), 400);
       }
+      if (err instanceof OlistDateRangeError) {
+        return c.json(err.toOlistErrorResponse(), 400);
+      }
       if (err instanceof QuotaExceededError) {
         return c.json(
           { error: "quota_exceeded", message: err.message },
@@ -2902,6 +3055,7 @@ export function createSidecarApp(
     mercadoLivre,
     evolution,
     contaAzul,
+    olist,
     openbot,
     agentesChat,
     bacenPix,
@@ -2921,6 +3075,7 @@ export function createSidecarApp(
     async close() {
       draining = true;
       syncEngine.stopSchedule();
+      oauth.stopKeepAlive();
       await webhookHub.flushPendingFanouts();
       await mercadoLivre.flushPendingHydrations();
       await openbot.flushPendingForwards();

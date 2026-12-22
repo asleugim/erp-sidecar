@@ -402,14 +402,22 @@ export class WebhookHub {
       invalidated += this.cache.invalidateByResource(resolvedTenantId, prefix);
     }
 
-    const normalizedEvent = normalizeOlistEventForSync(rawEvent);
-    for (const handler of this.syncHandlers) {
-      await handler(resolvedTenantId, {
-        eventId,
-        event: normalizedEvent,
-        companyId,
-        data: eventData,
-      });
+    const normalizedEvents = unfoldOlistWebhookItems(rawEvent, rawObj, eventData);
+    for (const item of normalizedEvents) {
+      for (const handler of this.syncHandlers) {
+        await handler(resolvedTenantId, {
+          eventId,
+          date:
+            typeof rawObj.data_hora === "string"
+              ? rawObj.data_hora
+              : typeof rawObj.date === "string"
+                ? rawObj.date
+                : undefined,
+          event: item.event,
+          companyId,
+          data: item.data,
+        });
+      }
     }
 
     const executeFanout = async (): Promise<WebhookProcessResult["fanoutResults"]> => {
@@ -848,8 +856,14 @@ export class WebhookSignatureError extends Error {
   }
 }
 
-function normalizeOlistEventForSync(rawEvent: string): string {
+function normalizeOlistEventForSync(rawEvent: string, acao?: string): string {
   const lower = rawEvent.toLowerCase();
+  if (lower.includes("rastreio") || lower.includes("rastreamento") || lower.includes("tracking")) {
+    return "order.tracking_updated";
+  }
+  if (lower.includes("preco") || lower.includes("price")) {
+    return "product.price_updated";
+  }
   if (lower.includes("estoque") || lower.includes("stock")) return "stock.updated";
   if (lower.includes("venda") || lower.includes("pedido") || lower.includes("order")) {
     return "order.updated";
@@ -857,8 +871,55 @@ function normalizeOlistEventForSync(rawEvent: string): string {
   if (lower.includes("nota") || lower.includes("invoice") || lower.includes("nfe")) {
     return "invoice.updated";
   }
-  if (lower.includes("produto") || lower.includes("product")) return "product.updated";
+  if (lower.includes("produto") || lower.includes("product")) {
+    const actionLower = (acao ?? "").toLowerCase();
+    if (actionLower === "exclusao" || actionLower === "delete" || actionLower === "deleted") {
+      return "product.deleted";
+    }
+    return "product.updated";
+  }
+  if (lower.includes("contato") || lower.includes("contact")) return "contact.updated";
   return rawEvent;
+}
+
+/**
+ * Official Olist ERP webhooks deliver batch arrays at the root payload:
+ * - `atualizacao_estoque`: `{ produtos: [{ id, sku, nome, saldo, ... }] }`
+ * - `atualizacao_situacao_pedido`: `{ pedidos: [{ id, numero, situacao_atual, ... }] }`
+ * - `envio_nota_fiscal`: `{ notas: [{ id, numero, serie, chave_acesso, danfe_url, ... }] }`
+ * - `envio_codigo_rastreio`: `{ rastreamentos: [{ id_origem, numero_pedido, codigo_rastreamento }] }`
+ * - `envio_produtos`: `{ acao, produtos: [{ id, sku, nome, preco, ncm, estoque, ... }] }`
+ * - `envio_preco_produtos`: `{ produtos: [{ id, sku, preco_atual, preco_promocional_atual }] }`
+ *
+ * Unfolds batch arrays into per-entity sync events while staying backward-compatible
+ * with single-entity `{ dados }` payloads.
+ */
+function unfoldOlistWebhookItems(
+  rawEvent: string,
+  rawObj: Record<string, unknown>,
+  fallbackData: Record<string, unknown>
+): Array<{ event: string; data: Record<string, unknown> }> {
+  const acao = typeof rawObj.acao === "string" ? rawObj.acao : undefined;
+  const normalizedEvent = normalizeOlistEventForSync(rawEvent, acao);
+
+  const arrayFieldCandidates: Array<{ key: string; eventOverride?: string }> = [
+    { key: "rastreamentos", eventOverride: "order.tracking_updated" },
+    { key: "pedidos", eventOverride: "order.updated" },
+    { key: "notas", eventOverride: "invoice.updated" },
+    { key: "produtos" },
+  ];
+
+  for (const candidate of arrayFieldCandidates) {
+    const arr = rawObj[candidate.key] ?? fallbackData[candidate.key];
+    if (Array.isArray(arr) && arr.length > 0) {
+      const eventName = candidate.eventOverride ?? normalizedEvent;
+      return arr
+        .filter((el): el is Record<string, unknown> => Boolean(el) && typeof el === "object")
+        .map((el) => ({ event: eventName, data: el }));
+    }
+  }
+
+  return [{ event: normalizedEvent, data: fallbackData }];
 }
 
 function normalizeContaAzulEventForSync(rawEvent: string): string {

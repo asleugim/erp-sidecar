@@ -4,10 +4,18 @@ import type { MetricsRegistry } from "../core/metrics.js";
 import type { BlingGatewayProxy } from "../core/proxy.js";
 import type { BlingWebhookPayload } from "../core/webhook-hub.js";
 import {
+  computeContaAzulInstallmentStatus,
+  getBrasiliaDateIso,
+} from "../providers/conta-azul-v2.js";
+import {
   blingV3Preset,
   getProviderPreset,
   type ErpProviderPreset,
 } from "../providers/index.js";
+import {
+  normalizeOlistInvoiceStatus,
+  normalizeOlistOrderStatus,
+} from "../providers/olist-v3.js";
 import type { StorageAdapter } from "../storage/types.js";
 
 export type SyncResource =
@@ -159,28 +167,49 @@ function formatContaAzulDateTime(epochMs: number): string {
   return new Date(epochMs - 3 * 3600 * 1000).toISOString().slice(0, 19);
 }
 
+function formatOlistDateTime(epochMs: number): string {
+  // Olist ERP API v3 expects `YYYY-MM-DD HH:mm:ss` in America/Sao_Paulo (GMT-3)
+  return new Date(epochMs - 3 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+}
+
 function formatBlingDate(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10);
 }
 
 /**
  * Derives a deterministic positive safe integer ID for mirror storage.
- * - Bling / Olist already provide numeric IDs
- * - Conta Azul v2 uses UUID strings (plus optional numeric `id_legado`),
- *   so we prefer `id_legado` when present and fall back to a stable 48-bit hash
- *   while preserving the original UUID inside `rawJson`.
+ * - Bling / Olist already provide numeric IDs (`raw.id`)
+ * - Conta Azul v2 uses UUID strings as canonical identity across REST lists,
+ *   REST details, webhooks (`pessoa.*`, `parcela.*`), and nested references
+ *   (`cliente.id`, `fornecedor.id`). Always hash canonical string `raw.id` BEFORE
+ *   checking `id_legado` so REST lists, details, webhooks, and SQL JOINs map to
+ *   the exact same deterministic numeric ID (preserving UUID + `id_legado` in `rawJson`).
  */
 export function resolveNumericEntityId(raw: Record<string, unknown>): number {
-  const direct = Number(raw.id);
-  if (Number.isSafeInteger(direct) && direct > 0) {
-    return direct;
+  const rawId = raw.id;
+  if (typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0) {
+    return rawId;
+  }
+  if (typeof rawId === "string") {
+    const trimmed = rawId.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsedNum = Number(trimmed);
+      if (Number.isSafeInteger(parsedNum) && parsedNum > 0) {
+        return parsedNum;
+      }
+    }
+    if (trimmed.length > 0) {
+      const hex = crypto.createHash("sha256").update(trimmed, "utf8").digest("hex").slice(0, 12);
+      const parsed = Number.parseInt(hex, 16);
+      return (parsed % 900_000_000_000) + 1;
+    }
   }
   const legacy = Number(raw.id_legado ?? raw.id_servico);
   if (Number.isSafeInteger(legacy) && legacy > 0) {
     return legacy;
   }
   const seed = String(
-    raw.id ?? raw.chave_acesso ?? raw.numero_nota ?? raw.numero_nfse ?? raw.codigo ?? ""
+    raw.chave_acesso ?? raw.numero_nota ?? raw.numero_nfse ?? raw.codigo ?? ""
   ).trim();
   if (!seed) return 0;
   const hex = crypto.createHash("sha256").update(seed, "utf8").digest("hex").slice(0, 12);
@@ -262,6 +291,7 @@ export class BlingSyncEngine {
       const parsed = JSON.parse(res.body) as {
         id?: string | number;
         id_empresa?: string | number;
+        cpfCnpj?: string;
         cnpj?: string;
         documento?: string;
         data?: Record<string, unknown>;
@@ -271,6 +301,7 @@ export class BlingSyncEngine {
           parsed.data?.id ??
           parsed.data?.companyId ??
           parsed.id ??
+          parsed.cpfCnpj ??
           parsed.cnpj ??
           parsed.documento ??
           ""
@@ -498,8 +529,35 @@ export class BlingSyncEngine {
       return;
     }
 
+    if (event === "product.price_updated") {
+      const productId =
+        resolveNumericEntityId(data) ||
+        Number(data.idProduto ?? data.id_produto ?? 0);
+      const rawPrice = data.preco_atual ?? data.preco ?? data.preco_promocional_atual;
+      const preco = Number(rawPrice ?? NaN);
+      if (productId > 0 && Number.isFinite(preco)) {
+        await this.store.updateProductPrice(tenantId, productId, preco);
+        this.metrics.inc("syncItemsUpserted");
+      }
+      return;
+    }
+
+    if (event === "order.tracking_updated") {
+      const orderId = Number(
+        data.id_origem ?? data.idPedido ?? data.id_pedido ?? data.pedido_id ?? data.id ?? 0
+      );
+      const tracking = String(
+        data.codigo_rastreamento ?? data.codigoRastreamento ?? ""
+      ).trim();
+      if (orderId > 0 && tracking) {
+        await this.store.updateOrderTracking(tenantId, orderId, tracking);
+        this.metrics.inc("syncItemsUpserted");
+      }
+      return;
+    }
+
     if (event.startsWith("product.") || event.startsWith("produto.")) {
-      const id = Number(data.id ?? 0);
+      const id = resolveNumericEntityId(data);
       if (isDeleted && id > 0) {
         await this.store.deleteProduct(tenantId, id);
       } else {
@@ -515,14 +573,20 @@ export class BlingSyncEngine {
       event.startsWith("estoque.")
     ) {
       const produtoObj = data.produto as Record<string, unknown> | undefined;
-      const productId = Number(produtoObj?.id ?? data.produtoId ?? data.id ?? 0);
-      // Bling v359 (2026-12-16) added `produto.codigo` (SKU) to stock/virtual_stock webhooks
+      const productId = Number(
+        produtoObj?.id ?? data.idProduto ?? data.produtoId ?? data.id ?? 0
+      );
+      // Bling v359 (2026-12-16) added `produto.codigo` (SKU) to stock/virtual_stock webhooks;
+      // Olist `atualizacao_estoque` sends `sku` directly on each item.
+      const rawSku = produtoObj?.codigo ?? data.sku ?? data.codigo;
       const productSku =
-        typeof produtoObj?.codigo === "string" && produtoObj.codigo.trim()
-          ? produtoObj.codigo.trim()
-          : undefined;
+        typeof rawSku === "string" && rawSku.trim() ? rawSku.trim() : undefined;
       const saldo = Number(
-        data.saldoVirtualTotal ?? data.saldoFisicoTotal ?? data.saldo ?? NaN
+        data.disponivel ??
+          data.saldoVirtualTotal ??
+          data.saldoFisicoTotal ??
+          data.saldo ??
+          NaN
       );
       if (productId > 0 && !Number.isNaN(saldo)) {
         await this.store.updateProductStock(tenantId, productId, saldo, productSku);
@@ -538,7 +602,7 @@ export class BlingSyncEngine {
     }
 
     if (event.startsWith("order.") || event.startsWith("pedido.")) {
-      const id = Number(data.id ?? 0);
+      const id = resolveNumericEntityId(data);
       if (isDeleted && id > 0) {
         await this.store.deleteOrder(tenantId, id);
       } else {
@@ -573,8 +637,39 @@ export class BlingSyncEngine {
     }
 
     if (event.startsWith("parcela.")) {
-      // Financial installment webhooks invalidate /v1/financeiro cache via WebhookHub
-      // and carry derived status in `data.status_calculado`.
+      // Conta Azul financial installment webhooks (`parcela.criada`, `parcela.atualizada`, `parcela.excluida`).
+      // Route into `sync_accounts_payable` (DESPESA) or `sync_accounts_receivable` (RECEITA).
+      const evento = data.evento as Record<string, unknown> | undefined;
+      const tipo = String(evento?.tipo ?? data.tipo ?? "").toUpperCase();
+      const isPayable = tipo === "DESPESA" || tipo === "PAGAR";
+      const id = resolveNumericEntityId(data);
+
+      if (event.endsWith(".excluida") || isDeleted) {
+        if (id > 0) {
+          // Idempotent delete by parcel ID (Conta Azul docs note parcela.excluida can arrive twice)
+          if (isPayable) {
+            await this.store.deleteAccountPayable(tenantId, id);
+          } else {
+            await this.store.deleteAccountReceivable(tenantId, id);
+          }
+          this.metrics.inc("syncItemsUpserted");
+        }
+        return;
+      }
+
+      const enriched: Record<string, unknown> = {
+        ...data,
+        status_calculado:
+          typeof data.status_calculado === "string" && data.status_calculado
+            ? data.status_calculado
+            : computeContaAzulInstallmentStatus(data),
+      };
+      if (isPayable) {
+        await this.upsertAccountPayableFromApi(tenantId, enriched);
+      } else {
+        await this.upsertAccountReceivableFromApi(tenantId, enriched);
+      }
+      this.metrics.inc("syncItemsUpserted");
       return;
     }
 
@@ -817,14 +912,19 @@ export class BlingSyncEngine {
     }
 
     const isContaAzul = this.preset.id === "conta-azul-v2";
+    const isOlist = this.preset.id === "olist-v3";
     const startStr = dateOnly
-      ? formatBlingDate(sinceEpochMs)
+      ? isContaAzul || isOlist
+        ? getBrasiliaDateIso(sinceEpochMs)
+        : formatBlingDate(sinceEpochMs)
       : isContaAzul
         ? formatContaAzulDateTime(sinceEpochMs)
-        : formatBlingDateTime(sinceEpochMs);
+        : isOlist
+          ? formatOlistDateTime(sinceEpochMs)
+          : formatBlingDateTime(sinceEpochMs);
 
     if (!endParam) {
-      // Olist endpoints like /produtos?dataAlteracao=YYYY-MM-DD HH:mm:ss take a single lower-bound param
+      // Olist endpoints like /produtos?dataAlteracao=YYYY-MM-DD HH:mm:ss take a single lower-bound param (BRT)
       return this.fetchPaginated(tenantId, endpoint, maxPages, {
         ...extraQuery,
         [startParam]: startStr,
@@ -832,10 +932,14 @@ export class BlingSyncEngine {
     }
 
     const endStr = dateOnly
-      ? formatBlingDate(Date.now())
+      ? isContaAzul || isOlist
+        ? getBrasiliaDateIso(Date.now())
+        : formatBlingDate(Date.now())
       : isContaAzul
         ? formatContaAzulDateTime(Date.now())
-        : formatBlingDateTime(Date.now());
+        : isOlist
+          ? formatOlistDateTime(Date.now())
+          : formatBlingDateTime(Date.now());
 
     const chunks = splitDateRangeIntoYearlyChunks(startStr, endStr);
     const all: Array<Record<string, unknown>> = [];
@@ -871,8 +975,14 @@ export class BlingSyncEngine {
         pathWithQuery: path,
       });
       if (res.status < 200 || res.status >= 300) return null;
-      const parsed = JSON.parse(res.body) as { data?: Record<string, unknown> };
-      return parsed.data && typeof parsed.data === "object" ? parsed.data : null;
+      const parsed = JSON.parse(res.body) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data)) {
+          return parsed.data as Record<string, unknown>;
+        }
+        return parsed;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -899,18 +1009,37 @@ export class BlingSyncEngine {
     let hydrated = 0;
     for (const item of items) {
       let enriched = item;
+      const fiscalObj = item.fiscal as Record<string, unknown> | undefined;
+      const fiscalNcm = fiscalObj?.ncm as Record<string, unknown> | undefined;
       const hasNcm = Boolean(
-        item.ncm || (item.tributacao as Record<string, unknown> | undefined)?.ncm
+        item.ncm ||
+          (item.tributacao as Record<string, unknown> | undefined)?.ncm ||
+          fiscalNcm?.codigo
       );
-      if (
-        hydrateDetails &&
-        this.preset.id === "bling-v3" &&
-        !hasNcm &&
-        hydrated < hydrateLimit
-      ) {
-        const id = resolveNumericEntityId(item);
-        if (id > 0) {
-          const detail = await this.fetchDetailObject(tenantId, `/produtos/${id}`);
+      if (hydrateDetails && !hasNcm && hydrated < hydrateLimit) {
+        if (this.preset.id === "bling-v3") {
+          const id = resolveNumericEntityId(item);
+          if (id > 0) {
+            const detail = await this.fetchDetailObject(tenantId, `/produtos/${id}`);
+            if (detail) {
+              enriched = { ...item, ...detail };
+              hydrated += 1;
+            }
+          }
+        } else if (isOlist) {
+          const id = resolveNumericEntityId(item);
+          if (id > 0) {
+            const detail = await this.fetchDetailObject(tenantId, `/produtos/${id}`);
+            if (detail) {
+              enriched = { ...item, ...detail };
+              hydrated += 1;
+            }
+          }
+        } else if (isContaAzul && typeof item.id === "string" && item.id.trim()) {
+          const detail = await this.fetchDetailObject(
+            tenantId,
+            `/v1/produtos/${encodeURIComponent(item.id.trim())}`
+          );
           if (detail) {
             enriched = { ...item, ...detail };
             hydrated += 1;
@@ -919,6 +1048,36 @@ export class BlingSyncEngine {
       }
       await this.upsertProductFromApi(tenantId, enriched);
     }
+
+    // Olist ERP API v3 `GET /produtos` omits real stock balances (`estoque: { localizacao }` only).
+    // Fetch consolidated stock balances from `GET /estoque` (`idProduto`, `disponivel`, `saldo`).
+    if (isOlist) {
+      try {
+        const stockItems = await this.fetchByDateChunks(
+          tenantId,
+          "/estoque",
+          maxPages,
+          sinceEpochMs,
+          "dataAlteracao",
+          null,
+          false
+        );
+        for (const stock of stockItems) {
+          const productId = Number(stock.idProduto ?? stock.id ?? 0);
+          const saldo = Number(stock.disponivel ?? stock.saldo ?? NaN);
+          const sku = typeof stock.sku === "string" ? stock.sku : undefined;
+          if (productId > 0 && Number.isFinite(saldo)) {
+            await this.store.updateProductStock(tenantId, productId, saldo, sku);
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.includes("HTTP 403") && !msg.includes("HTTP 404")) {
+          throw err;
+        }
+      }
+    }
+
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
   }
@@ -955,7 +1114,7 @@ export class BlingSyncEngine {
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
     const isContaAzul = this.preset.id === "conta-azul-v2";
-    // Per official Bling OpenAPI 3.0, /pedidos/vendas `dataAlteracaoInicial`/`Final` are `datetime` (`YYYY-MM-DD HH:mm:ss`)
+    // Per official Bling OpenAPI 3.0 & Olist API v3, both use datetime (`YYYY-MM-DD HH:mm:ss`)
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.orders,
@@ -963,7 +1122,7 @@ export class BlingSyncEngine {
       sinceEpochMs,
       isOlist ? "dataAtualizacao" : isContaAzul ? "data_alteracao_de" : "dataAlteracaoInicial",
       isOlist ? null : isContaAzul ? "data_alteracao_ate" : "dataAlteracaoFinal",
-      isOlist
+      false
     );
     let hydrated = 0;
     for (const item of items) {
@@ -1082,13 +1241,21 @@ export class BlingSyncEngine {
     const id = resolveNumericEntityId(raw);
     if (!id) return;
 
-    const estoque = raw.estoque as Record<string, unknown> | undefined;
+    const estoque =
+      raw.estoque && typeof raw.estoque === "object"
+        ? (raw.estoque as Record<string, unknown>)
+        : undefined;
     const precos = raw.precos as Record<string, unknown> | undefined;
     const hasStockField =
       (estoque !== undefined &&
         (estoque.saldoVirtualTotal !== undefined ||
-          estoque.saldoFisicoTotal !== undefined)) ||
+          estoque.saldoFisicoTotal !== undefined ||
+          estoque.quantidade_disponivel !== undefined ||
+          estoque.quantidade_total !== undefined ||
+          estoque.quantidade !== undefined)) ||
+      typeof raw.estoque === "number" ||
       raw.estoqueSaldo !== undefined ||
+      raw.disponivel !== undefined ||
       raw.saldo !== undefined ||
       raw.saldoVirtualTotal !== undefined ||
       raw.saldoFisicoTotal !== undefined;
@@ -1097,7 +1264,12 @@ export class BlingSyncEngine {
       ? Number(
           estoque?.saldoVirtualTotal ??
             estoque?.saldoFisicoTotal ??
+            estoque?.quantidade_disponivel ??
+            estoque?.quantidade_total ??
+            estoque?.quantidade ??
+            (typeof raw.estoque === "number" ? raw.estoque : undefined) ??
             raw.estoqueSaldo ??
+            raw.disponivel ??
             raw.saldoVirtualTotal ??
             raw.saldoFisicoTotal ??
             raw.saldo ??
@@ -1105,9 +1277,20 @@ export class BlingSyncEngine {
         )
       : 0;
     const preco = Number(
-      raw.valor_venda ?? raw.preco ?? precos?.preco ?? precos?.precoPromocional ?? 0
+      raw.valor_venda ??
+        estoque?.valor_venda ??
+        raw.preco_atual ??
+        raw.preco ??
+        precos?.preco ??
+        precos?.precoPromocional ??
+        0
     );
-    const rawStatus = String(raw.status ?? raw.situacao ?? "A").toUpperCase();
+    const rawStatus =
+      typeof raw.ativo === "boolean"
+        ? raw.ativo
+          ? "ATIVO"
+          : "INATIVO"
+        : String(raw.status ?? raw.situacao ?? "A").toUpperCase();
     const situacao =
       rawStatus === "INATIVO" ? "I" : rawStatus === "ATIVO" ? "A" : String(raw.situacao ?? "A");
 
@@ -1115,7 +1298,7 @@ export class BlingSyncEngine {
       {
         tenantId,
         id,
-        codigo: String(raw.codigo ?? raw.sku ?? ""),
+        codigo: String(raw.codigo ?? raw.codigo_sku ?? raw.sku ?? ""),
         nome: String(raw.nome ?? raw.descricao ?? ""),
         preco: Number.isNaN(preco) ? 0 : preco,
         estoqueSaldo: Number.isNaN(saldo) ? 0 : saldo,
@@ -1135,18 +1318,31 @@ export class BlingSyncEngine {
     const id = resolveNumericEntityId(raw);
     if (!id) return;
 
+    const rawSituacao = String(raw.situacao ?? "A").toUpperCase();
+    // Olist ERP uses "B" for regular Active contacts ("A" = Active with system access)
     const situacao =
       typeof raw.ativo === "boolean"
         ? raw.ativo
           ? "A"
           : "I"
-        : String(raw.situacao ?? "A");
+        : this.preset.id === "olist-v3" && rawSituacao === "B"
+          ? "A"
+          : String(raw.situacao ?? "A");
+
+    const rawDoc = String(
+      raw.documento ?? raw.numeroDocumento ?? raw.cpfCnpj ?? raw.cpf_cnpj ?? ""
+    );
+    // Conta Azul webhooks send punctuation-formatted CPF/CNPJ; normalize digits when formatted
+    const normalizedDoc =
+      this.preset.id === "conta-azul-v2" && /[.\-/]/.test(rawDoc)
+        ? rawDoc.replace(/\D/g, "")
+        : rawDoc;
 
     await this.store.upsertContact({
       tenantId,
       id,
       nome: String(raw.nome ?? raw.nome_empresa ?? ""),
-      numeroDocumento: String(raw.documento ?? raw.numeroDocumento ?? raw.cpfCnpj ?? ""),
+      numeroDocumento: normalizedDoc,
       email: String(raw.email ?? ""),
       telefone: String(raw.telefone ?? raw.celular ?? ""),
       situacao,
@@ -1170,15 +1366,20 @@ export class BlingSyncEngine {
     const transporte = (raw.transporte ?? raw.transportador) as
       | Record<string, unknown>
       | undefined;
+    const rastreamento = raw.rastreamento as Record<string, unknown> | undefined;
     const volumes = Array.isArray(transporte?.volumes)
       ? (transporte.volumes as Array<Record<string, unknown>>)
       : [];
-    const notaFiscal = raw.notaFiscal as Record<string, unknown> | undefined;
+    const notaFiscal = (raw.notaFiscal ?? raw.nota_fiscal) as
+      | Record<string, unknown>
+      | undefined;
 
     const tracking = String(
       volumes[0]?.codigoRastreamento ??
         transporte?.codigoRastreamento ??
+        rastreamento?.codigo ??
         raw.codigoRastreamento ??
+        raw.codigo_rastreamento ??
         ""
     );
 
@@ -1186,9 +1387,15 @@ export class BlingSyncEngine {
       ? Number(situacaoObj.id)
       : typeof raw.situacao === "number"
         ? raw.situacao
-        : null;
+        : typeof raw.situacao_atual === "number"
+          ? raw.situacao_atual
+          : null;
 
     const cachedStatusName = this.getCachedStatusName(tenantId, situacaoId);
+    const olistStatusName =
+      this.preset.id === "olist-v3"
+        ? normalizeOlistOrderStatus(raw.situacao_atual ?? raw.situacao)
+        : undefined;
     const rawSituacaoVal =
       situacaoObj?.descricao ??
       situacaoObj?.nome ??
@@ -1197,30 +1404,45 @@ export class BlingSyncEngine {
         : undefined) ??
       raw.situacaoValor ??
       raw.situacaoDescricao ??
+      (typeof raw.situacao_atual === "string" && raw.situacao_atual.trim()
+        ? raw.situacao_atual
+        : undefined) ??
+      (olistStatusName && olistStatusName.trim() ? olistStatusName : undefined) ??
       cachedStatusName ??
       (typeof raw.situacao === "string" ? raw.situacao : undefined);
-    const situacaoValor = rawSituacaoVal !== undefined && rawSituacaoVal !== null
-      ? String(rawSituacaoVal)
-      : "";
+    const situacaoValor =
+      rawSituacaoVal !== undefined && rawSituacaoVal !== null ? String(rawSituacaoVal) : "";
 
-    const total = Number(raw.total ?? raw.valor ?? raw.totalProdutos ?? 0);
+    const total = Number(
+      raw.valorTotalPedido ??
+        raw.valor_total ??
+        raw.total ??
+        raw.valor ??
+        raw.valorTotalProdutos ??
+        raw.totalProdutos ??
+        0
+    );
     const contatoNumericId = contato ? resolveNumericEntityId(contato) : 0;
 
     await this.store.upsertOrder({
       tenantId,
       id,
-      numero: String(raw.numero ?? raw.numeroPedido ?? ""),
+      numero: String(raw.numero ?? raw.numeroPedido ?? raw.numero_pedido ?? ""),
       dataPedido: String(raw.data ?? raw.dataPedido ?? raw.dataCriacao ?? raw.criado_em ?? ""),
       contatoId: contatoNumericId > 0 ? contatoNumericId : null,
       contatoNome: String(contato?.nome ?? ""),
       contatoDocumento: String(
-        contato?.documento ?? contato?.numeroDocumento ?? contato?.cpfCnpj ?? ""
+        contato?.documento ??
+          contato?.numeroDocumento ??
+          contato?.cpfCnpj ??
+          contato?.cpf_cnpj ??
+          ""
       ),
       situacaoId,
       situacaoValor,
       total: Number.isNaN(total) ? 0 : total,
       codigoRastreamento: tracking,
-      nfeChave: String(notaFiscal?.chaveAcesso ?? ""),
+      nfeChave: String(notaFiscal?.chaveAcesso ?? notaFiscal?.chave_acesso ?? ""),
       nfeNumero: String(notaFiscal?.numero ?? ""),
       rawJson: JSON.stringify(raw),
       syncedAt: Date.now(),
@@ -1236,18 +1458,34 @@ export class BlingSyncEngine {
     if (!id) return;
 
     const pedido = raw.pedido as Record<string, unknown> | undefined;
+    const origem = raw.origem as Record<string, unknown> | undefined;
+    const origemPedidoId =
+      origem &&
+      (origem.tipo === undefined || String(origem.tipo).toLowerCase() === "venda") &&
+      origem.id !== undefined
+        ? resolveNumericEntityId({ id: origem.id })
+        : 0;
     const pedidoNumericId = pedido?.id
       ? resolveNumericEntityId(pedido)
       : raw.pedidoId
         ? Number(raw.pedidoId)
-        : raw.idPedido
-          ? Number(raw.idPedido)
-          : raw.id_venda
-            ? resolveNumericEntityId({ id: raw.id_venda })
-            : 0;
+        : raw.pedido_id
+          ? Number(raw.pedido_id)
+          : raw.idPedido
+            ? Number(raw.idPedido)
+            : origemPedidoId > 0
+              ? origemPedidoId
+              : raw.id_venda
+                ? resolveNumericEntityId({ id: raw.id_venda })
+                : 0;
 
     const rawWithModel =
       raw._modelo !== undefined ? raw : { ...raw, _modelo: model };
+
+    const normalizedInvoiceStatus =
+      this.preset.id === "olist-v3"
+        ? normalizeOlistInvoiceStatus(raw.situacao ?? raw.status ?? "")
+        : normalizeBlingInvoiceStatus(raw.status ?? raw.situacao ?? "");
 
     await this.store.upsertInvoice({
       tenantId,
@@ -1255,11 +1493,12 @@ export class BlingSyncEngine {
       numero: String(raw.numero_nota ?? raw.numero_nfse ?? raw.numero ?? ""),
       serie: String(raw.serie ?? ""),
       chaveAcesso: String(raw.chave_acesso ?? raw.chaveAcesso ?? ""),
-      situacao: normalizeBlingInvoiceStatus(raw.status ?? raw.situacao ?? ""),
-      pedidoId: Number.isSafeInteger(pedidoNumericId) && pedidoNumericId > 0 ? pedidoNumericId : null,
+      situacao: normalizedInvoiceStatus,
+      pedidoId:
+        Number.isSafeInteger(pedidoNumericId) && pedidoNumericId > 0 ? pedidoNumericId : null,
       valorNota: Number(raw.valor_total ?? raw.valorNota ?? raw.valor ?? 0),
       dataEmissao: String(raw.data_emissao ?? raw.data_competencia ?? raw.dataEmissao ?? ""),
-      linkDanfe: String(raw.linkDanfe ?? ""),
+      linkDanfe: String(raw.danfe_url ?? raw.linkDanfe ?? ""),
       rawJson: JSON.stringify(rawWithModel),
       syncedAt: Date.now(),
     });
@@ -1272,16 +1511,51 @@ export class BlingSyncEngine {
   ): Promise<number> {
     const endpoint = this.preset.endpoints.accountsPayable;
     if (!endpoint) return 0;
+
+    if (this.preset.id === "conta-azul-v2") {
+      const items = await this.fetchContaAzulFinancialPages(
+        tenantId,
+        endpoint,
+        maxPages,
+        sinceEpochMs
+      );
+      for (const item of items) {
+        await this.upsertAccountPayableFromApi(tenantId, {
+          ...item,
+          status_calculado: computeContaAzulInstallmentStatus(item),
+        });
+      }
+      this.metrics.inc("syncItemsUpserted", items.length);
+      return items.length;
+    }
+
+    if (this.preset.id === "olist-v3") {
+      // Olist GET /contas-pagar filters by dataInicialVencimento / dataFinalVencimento (YYYY-MM-DD)
+      const items = await this.fetchByDateChunks(
+        tenantId,
+        endpoint,
+        maxPages,
+        sinceEpochMs,
+        "dataInicialVencimento",
+        "dataFinalVencimento",
+        true
+      );
+      for (const item of items) {
+        await this.upsertAccountPayableFromApi(tenantId, item);
+      }
+      this.metrics.inc("syncItemsUpserted", items.length);
+      return items.length;
+    }
+
     // Per official Bling OpenAPI 3.0, GET /contas/pagar uses dataVencimentoInicial/Final
     // (NOT dataInicial/dataFinal, which do not exist on /contas/pagar!)
-    const isBling = this.preset.id === "bling-v3";
     const items = await this.fetchByDateChunks(
       tenantId,
       endpoint,
       maxPages,
       sinceEpochMs,
-      isBling ? "dataVencimentoInicial" : "dataInicial",
-      isBling ? "dataVencimentoFinal" : "dataFinal",
+      "dataVencimentoInicial",
+      "dataVencimentoFinal",
       true
     );
     for (const item of items) {
@@ -1299,6 +1573,46 @@ export class BlingSyncEngine {
   ): Promise<number> {
     const endpoint = this.preset.endpoints.accountsReceivable;
     if (!endpoint) return 0;
+
+    if (this.preset.id === "conta-azul-v2") {
+      const items = await this.fetchContaAzulFinancialPages(
+        tenantId,
+        endpoint,
+        maxPages,
+        sinceEpochMs
+      );
+      for (const item of items) {
+        await this.upsertAccountReceivableFromApi(tenantId, {
+          ...item,
+          status_calculado: computeContaAzulInstallmentStatus(item),
+        });
+      }
+      this.metrics.inc("syncItemsUpserted", items.length);
+      return items.length;
+    }
+
+    if (this.preset.id === "olist-v3") {
+      // Olist GET /contas-receber supports `dataAtualizacao` (BRT datetime) for incremental
+      // and `dataInicialVencimento`/`dataFinalVencimento` (or unfiltered) for full sync.
+      const items =
+        sinceEpochMs !== null
+          ? await this.fetchByDateChunks(
+              tenantId,
+              endpoint,
+              maxPages,
+              sinceEpochMs,
+              "dataAtualizacao",
+              null,
+              false
+            )
+          : await this.fetchPaginated(tenantId, endpoint, maxPages);
+      for (const item of items) {
+        await this.upsertAccountReceivableFromApi(tenantId, item);
+      }
+      this.metrics.inc("syncItemsUpserted", items.length);
+      return items.length;
+    }
+
     const extraQuery: Record<string, string> = {};
     if (this.preset.id === "bling-v3" && dateFilterType) {
       extraQuery.tipoFiltroData = dateFilterType;
@@ -1318,6 +1632,37 @@ export class BlingSyncEngine {
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
+  }
+
+  /**
+   * Conta Azul `GET /v1/financeiro/contas-a-pagar` and `contas-a-receber` strictly require
+   * at least one complete date pair (`data_vencimento_*`, `data_criacao_*`, or `data_alteracao_*`)
+   * spanning <= 365 days.
+   */
+  private async fetchContaAzulFinancialPages(
+    tenantId: string,
+    endpoint: string,
+    maxPages: number,
+    sinceEpochMs: number | null
+  ): Promise<Array<Record<string, unknown>>> {
+    if (sinceEpochMs !== null) {
+      return this.fetchByDateChunks(
+        tenantId,
+        endpoint,
+        maxPages,
+        sinceEpochMs,
+        "data_alteracao_de",
+        "data_alteracao_ate",
+        false
+      );
+    }
+    // Full sync: query a safe 360-day due-date window (-180d .. +180d in BRT)
+    const fromDay = getBrasiliaDateIso(Date.now() - 180 * 86_400_000);
+    const toDay = getBrasiliaDateIso(Date.now() + 180 * 86_400_000);
+    return this.fetchPaginated(tenantId, endpoint, maxPages, {
+      data_vencimento_de: fromDay,
+      data_vencimento_ate: toDay,
+    });
   }
 
   private async upsertAccountPayableFromApi(
@@ -1366,34 +1711,64 @@ function toSyncedAccountRecord(tenantId: string, raw: Record<string, unknown>) {
     | undefined;
   const formaPagamento = raw.formaPagamento as Record<string, unknown> | undefined;
   const categoria = raw.categoria as Record<string, unknown> | undefined;
+  const categorias = Array.isArray(raw.categorias)
+    ? (raw.categorias as Array<Record<string, unknown>>)
+    : [];
+  const evento = raw.evento as Record<string, unknown> | undefined;
+  const rateio = Array.isArray(evento?.rateio)
+    ? (evento.rateio as Array<Record<string, unknown>>)
+    : [];
+  const valorComposicao = raw.valor_composicao as Record<string, unknown> | undefined;
 
   const contatoId = contato ? resolveNumericEntityId(contato) : 0;
   const formaPagamentoId = formaPagamento
     ? resolveNumericEntityId(formaPagamento)
     : Number(raw.formaPagamentoId ?? raw.forma_pagamento_id ?? 0);
-  const categoriaId = categoria
-    ? resolveNumericEntityId(categoria)
-    : Number(raw.categoriaId ?? raw.categoria_id ?? 0);
+  const firstCategoriaObj = categoria ?? categorias[0];
+  const categoriaId = firstCategoriaObj
+    ? resolveNumericEntityId(firstCategoriaObj)
+    : rateio[0]?.id_categoria
+      ? resolveNumericEntityId({ id: rateio[0].id_categoria })
+      : Number(raw.categoriaId ?? raw.categoria_id ?? 0);
 
-  const valor = Number(raw.valor ?? raw.valorOriginal ?? 0);
+  const valor = Number(
+    raw.valor ??
+      raw.valorOriginal ??
+      raw.total ??
+      valorComposicao?.valor_liquido ??
+      valorComposicao?.valor_bruto ??
+      0
+  );
   const saldo =
-    raw.saldo !== undefined && raw.saldo !== null ? Number(raw.saldo) : valor;
+    raw.saldo !== undefined && raw.saldo !== null
+      ? Number(raw.saldo)
+      : raw.nao_pago !== undefined && raw.nao_pago !== null
+        ? Number(raw.nao_pago)
+        : valor;
 
   return {
     tenantId,
     id,
     contatoId: contatoId > 0 ? contatoId : null,
     contatoNome: String(contato?.nome ?? raw.contatoNome ?? raw.contato_nome ?? ""),
-    situacao: normalizeAccountStatus(raw.situacao ?? raw.status ?? ""),
+    situacao: normalizeAccountStatus(
+      raw.status_calculado ?? raw.situacao ?? raw.status_traduzido ?? raw.status ?? ""
+    ),
     vencimento: String(
       raw.vencimento ?? raw.dataVencimento ?? raw.data_vencimento ?? ""
     ),
     dataEmissao: String(
-      raw.dataEmissao ?? raw.data_emissao ?? raw.dataCompetencia ?? ""
+      raw.dataEmissao ??
+        raw.data_emissao ??
+        raw.dataCompetencia ??
+        raw.data_competencia ??
+        evento?.data_competencia ??
+        raw.data ??
+        ""
     ),
     valor: Number.isNaN(valor) ? 0 : valor,
     saldo: Number.isNaN(saldo) ? 0 : saldo,
-    historico: String(raw.historico ?? raw.descricao ?? raw.observacoes ?? ""),
+    historico: String(raw.historico ?? raw.descricao ?? raw.observacoes ?? raw.nota ?? ""),
     formaPagamentoId:
       Number.isSafeInteger(formaPagamentoId) && formaPagamentoId > 0
         ? formaPagamentoId
