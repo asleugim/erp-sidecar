@@ -5,17 +5,27 @@ All notable changes to **ERP Sidecar** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-22
 
 ### Added
-- **Bacen Pix API v2.11.0 Multi-PSP Gateway (`github.com/bacen/pix-api`)** (`src/providers/pix-psps.ts`, `src/modules/bacen-pix-service.ts`, `src/server.ts`, `src/modules/mcp-server.ts`, `src/modules/doctor.ts`, `src/modules/dashboard-ui.ts`):
+- **Bacen Pix API v2.11.0 Multi-PSP Gateway (`github.com/bacen/pix-api`)** (`src/providers/pix-psps.ts`, `src/modules/bacen-pix-service.ts`, `src/server.ts`, `src/modules/mcp-server.ts`, `src/modules/doctor.ts`, `src/modules/dashboard-ui.ts`) — closes #20 (Phase 1; Phase 2 tracked in #30):
   - Declarative multi-PSP preset registry (`generic-bacen`, `efi`, `inter`, `bb`, `sicoob`, `itau`) with zero-dependency native `node:https` mTLS transport (`rejectUnauthorized: true`, PEM & PFX/P12 via file or base64 env) and Single-Flight OAuth 2.0 `client_credentials` lock + automatic `401` refresh & `429 Retry-After` retries + RFC 7807 error parser (`violacoes[]`).
   - Official `v2.11.0` immediate (`PUT /cob/{txid}`) and due-date (`PUT /cobv/{txid}`) charges, EMVCo BR Code (Pix Copia e Cola) generator with CRC16-CCITT checksum, **alphanumeric CNPJ** support (IN RFB 2229/2024, `^[0-9A-Z]{14}$`), and **Split Tributário (`cob.tributo` / `valorLiquidoEstimado`)** integrated directly with `RtcBridgeService` (`autoTaxSplit: true`).
   - Official Bacen webhooks (`POST /_sidecar/webhooks/pix` & `/_sidecar/webhooks/pix/pix`) supporting `WebhookPix` (`pix[]`), `WebhookCob` (`cobs[]`), `WebhookCobV` (`cobsv[]` including `CONCLUIDA_POR_OUTRO_ARRANJO`), PSP registration handshakes, `endToEndId` deduplication, unified ERP reconciliation in `sync_payments` (`provider="bacen-pix"` → `vw_payment_reconciliation`), and OpenBot `erp.pix.received` forwarding.
-  - Full `pix_charges` persistence in SQLite and PostgreSQL/Supabase (with RLS), 4 new MCP tools (`erp_pix_status`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund` — **33 total MCP tools**), X.509 mTLS certificate expiration inspection in `erp-sidecar doctor`, and a dedicated **Pix Bacen · v2.11** tab in `/_sidecar/ui`.
+  - Full `pix_charges` persistence in SQLite and PostgreSQL/Supabase (with RLS), 4 new MCP tools (`erp_pix_status`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund` — **33 total MCP tools**), X.509 mTLS certificate expiration inspection in `erp-sidecar doctor`, and a dedicated **Pix Bacen · v2.11** tab in `/_sidecar/ui` (with `P` keyboard shortcut).
 - **Codex CLI MCP support & Grok Build client naming update** (`src/modules/codex-config.ts`, `src/cli.ts`, `src/server.ts`, `src/modules/dashboard-ui.ts`, `integrations/codex/`):
   - Added `erp-sidecar codex-config [--json]` CLI command, `GET /_sidecar/codex/config` endpoint, ready-to-use `integrations/codex/config.toml` + `README.md` (`stdio` & Streamable HTTP with `bearer_token_env_var = "SIDECAR_ADMIN_KEY"` + `codex mcp add`), and a copyable Codex TOML card in `/_sidecar/ui`.
   - Updated MCP client references across UI, CLI help, and READMEs to reflect **Grok Build** (formerly Cursor) and **Codex**.
+
+### Security
+- **Enforced strict multi-tenant isolation on `POST /_sidecar/mcp`** (`src/modules/mcp-server.ts`, `src/server.ts`): tenant-scoped API keys (`SIDECAR_TENANT_KEYS`) are now bound to their assigned tenant across all MCP tools and resources, blocked from accessing other tenants via `args.tenantId`/`args.tenant`, and blocked from calling admin-only tools/resources (`erp_list_webhook_dlq`, `erp_gateway_metrics`, `sidecar://status/overview`).
+- **Protected `GET /_sidecar/oauth/status` with `SIDECAR_ADMIN_KEY`** (`src/server.ts`): corrected `ADMIN_ONLY_PATHS` so tenant-scoped API keys receive HTTP `403` and cannot enumerate OAuth token metadata across tenants.
+
+### Changed & Fixed
+- **Single source of truth for version & legal disclosures** (`src/version.ts`, `src/legal.ts`): unified `APP_VERSION`, `APP_MINOR_LABEL`, `APP_USER_AGENT`, and `LEGAL_NOTICE_TEXT` across HTTP endpoints, CLI banner, Dashboard UI, OpenBot User-Agent, and MCP `initialize` (`serverInfo.version`), locked in CI via Vitest parity assertions.
+- **Synced `integrations/mcp/tool-definitions.json`** with all **33 live MCP tools** and **3 resources** (correcting `defaultBaseUrl` to `http://localhost:4189` and `erp_bi_cashflow` filters to `from`/`to`/`limit`).
+- **Graceful mTLS shutdown & diagnostics polish:** `runtime.close()` now destroys the Bacen Pix keep-alive `https.Agent`, `doctor` excludes internal `pix:<tenant>` tokens from ERP token counts, `.github/workflows/publish-mcp-registry.yml` polls npm propagation before publishing, and `tests/sidecar.test.ts` constructs Standard Webhooks `whsec_` test fixtures dynamically.
+- **Rewrote `README.md` and `README.en.md`** for clarity, architecture overview, quickstart flows, and contributor onboarding.
 
 ## [0.5.0] - 2026-12-21
 
