@@ -39,6 +39,25 @@ export {
   type SanitizedProductStock,
 } from "./modules/assist-service.js";
 export {
+  BacenPixApiError,
+  BacenPixService,
+  BacenPixWebhookAuthError,
+  createMtlsPixFetcher,
+  inspectMtlsCertificate,
+  type BacenPixDebtorInput,
+  type BacenPixFetcher,
+  type BacenPixFetchResponse,
+  type BacenPixPaymentListener,
+  type BacenPixTaxSplitInput,
+  type BacenPixViolation,
+  type BacenPixWebhookIngestInput,
+  type CreateCobInput,
+  type CreateCobVInput,
+  type ListReceivedPixInput,
+  type MtlsCertificateInspection,
+  type RefundPixInput,
+} from "./modules/bacen-pix-service.js";
+export {
   ContaAzulSandboxServer,
   type ContaAzulSandboxOptions,
 } from "./modules/conta-azul-sandbox-server.js";
@@ -167,6 +186,32 @@ export {
   type ContaAzulPageSize,
   type ErpProviderPreset,
 } from "./providers/index.js";
+export {
+  bbPixPreset,
+  buildPixBrCode,
+  computeCrc16Ccitt,
+  efiPixPreset,
+  formatBacenMoney,
+  generatePixTxId,
+  generateSandboxEndToEndId,
+  genericBacenPixPreset,
+  getPixPspPreset,
+  interPixPreset,
+  isValidAlphanumericCnpj,
+  isValidCpf,
+  isValidFiscalAccessKey,
+  isValidPixEndToEndId,
+  isValidPixReceivedTxId,
+  isValidPixTxId,
+  itauPixPreset,
+  listPixPspPresets,
+  normalizePixDocument,
+  registerPixPspPreset,
+  sicoobPixPreset,
+  verifyPixBrCodeCrc,
+  type PixPspId,
+  type PixPspPreset,
+} from "./providers/pix-psps.js";
 export { createSidecarApp, type SidecarRuntime } from "./server.js";
 export {
   buildMercadoPagoManifest,
@@ -195,6 +240,7 @@ export type {
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
+  PixChargeRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,

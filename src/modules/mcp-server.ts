@@ -6,6 +6,7 @@ import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { AssistService } from "./assist-service.js";
+import type { BacenPixDebtorInput, BacenPixService } from "./bacen-pix-service.js";
 import type { ContaAzulService } from "./conta-azul-service.js";
 import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
@@ -64,6 +65,7 @@ export interface McpServerDeps {
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
   openbot: OpenBotService;
+  bacenPix: BacenPixService;
 }
 
 const LEGAL_NOTICE_TEXT =
@@ -73,8 +75,8 @@ const LEGAL_NOTICE_TEXT =
   "Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). " +
   "Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). " +
   "Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). " +
-  "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br), official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal), and OpenBot (github.com/openbot-hub/openbot) via standard MCP and signed webhook protocols. " +
-  "No affiliation, endorsement, or trademark rights are claimed.";
+  "Optional HTTP integrations connect to Evolution API (Apache 2.0, docs.evolutionfoundation.com.br), official open-source MIT calculators by Receita Federal do Brasil (github.com/ReceitaFederal), the public Banco Central do Brasil Pix API OpenAPI spec (github.com/bacen/pix-api, Apache 2.0), and OpenBot (github.com/openbot-hub/openbot) via standard MCP and signed webhook protocols. " +
+  "No affiliation, payment-institution status, endorsement, or trademark rights are claimed.";
 
 const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -543,6 +545,79 @@ const MCP_TOOLS: McpToolDefinition[] = [
           type: "number",
           description: "Optional stock threshold when mode='digest' (default: 10).",
         },
+      },
+    },
+  },
+  {
+    name: "erp_pix_status",
+    description:
+      "Returns Bacen Pix API v2.11.0 gateway status (active PSP preset, mTLS readiness, live vs sandbox mode, Tax Split support) and recent Pix charges.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        limit: { type: "number", description: "Max recent Pix charges to include (default: 10, max: 50)." },
+      },
+    },
+  },
+  {
+    name: "erp_pix_create_cob",
+    description:
+      "Creates an immediate Bacen Pix v2.11.0 charge (PUT /cob/{txid}) with EMVCo BR Code (Pix Copia e Cola), alphanumeric CNPJ support (IN RFB 2229/2024), and optional automatic Split Tributario (CBS + IBS via Receita Federal RTC).",
+    inputSchema: {
+      type: "object",
+      required: ["valor"],
+      properties: {
+        tenantId: { type: "string" },
+        valor: { type: "number", description: "Charge amount in BRL (e.g. 249.90)." },
+        orderNumber: { type: "string", description: "Optional ERP order number for automatic vw_payment_reconciliation matching." },
+        txid: { type: "string", description: "Optional explicit 26..35 alphanumeric txid." },
+        expiracao: { type: "number", description: "Expiration in seconds (default: 3600)." },
+        solicitacaoPagador: { type: "string" },
+        devedor: {
+          type: "object",
+          description: "Optional debtor { nome, cpf | cnpj (supports alphanumeric CNPJ) }.",
+        },
+        autoTaxSplit: {
+          type: "boolean",
+          description: "Auto-populate v2.11.0 Split Tributario (tributo.cbs / tributo.ibs + valorLiquidoEstimado) via RTC bridge.",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_pix_create_cobv",
+    description:
+      "Creates a due-date Bacen Pix v2.11.0 charge (PUT /cobv/{txid}) with due date, optional fine/interest/discount, alphanumeric CNPJ support, and optional Split Tributario.",
+    inputSchema: {
+      type: "object",
+      required: ["valor", "dataDeVencimento", "devedor"],
+      properties: {
+        tenantId: { type: "string" },
+        valor: { type: "number", description: "Charge amount in BRL." },
+        dataDeVencimento: { type: "string", description: "Due date in YYYY-MM-DD format." },
+        validadeAposVencimento: { type: "number", description: "Days valid after due date (default: 30)." },
+        orderNumber: { type: "string" },
+        devedor: {
+          type: "object",
+          description: "Required debtor { nome, cpf | cnpj (numeric or alphanumeric) }.",
+        },
+        autoTaxSplit: { type: "boolean", description: "Auto-populate v2.11.0 Split Tributario via RTC bridge." },
+      },
+    },
+  },
+  {
+    name: "erp_pix_refund",
+    description:
+      "Requests a Bacen Pix v2.11.0 refund (PUT /pix/{e2eid}/devolucao/{id}) enforcing the original Pix value limit and updating local payment reconciliation.",
+    inputSchema: {
+      type: "object",
+      required: ["e2eid", "valor"],
+      properties: {
+        tenantId: { type: "string" },
+        e2eid: { type: "string", description: "32-character Bacen Pix endToEndId." },
+        valor: { type: "number", description: "Refund amount in BRL (must be <= original Pix amount)." },
+        descricao: { type: "string" },
       },
     },
   },
@@ -1119,6 +1194,89 @@ export class SidecarMcpServer {
             data: args.data ?? {},
             deliveryId,
             authMode,
+          });
+          return textResult(res);
+        }
+
+        case "erp_pix_status": {
+          const limit = clampInt(args.limit, 10, 1, 50);
+          const charges = await this.deps.store.listPixCharges(tenantId, { limit });
+          return textResult({
+            status: this.deps.bacenPix.getStatus(),
+            recentChargesCount: charges.length,
+            recentCharges: charges.map((ch) => ({
+              txid: ch.txid,
+              kind: ch.kind,
+              status: ch.status,
+              orderNumber: ch.orderNumber,
+              amount: ch.amount,
+              cbsAmount: ch.cbsAmount,
+              ibsAmount: ch.ibsAmount,
+              estimatedNetAmount: ch.estimatedNetAmount,
+              endToEndId: ch.endToEndId,
+            })),
+          });
+        }
+
+        case "erp_pix_create_cob": {
+          const valor = Number(args.valor);
+          if (!Number.isFinite(valor) || valor <= 0) {
+            return errorResult("Provide positive numeric 'valor'.");
+          }
+          const res = await this.deps.bacenPix.createImmediateCharge({
+            tenantId,
+            valor,
+            orderNumber: typeof args.orderNumber === "string" ? args.orderNumber : undefined,
+            txid: typeof args.txid === "string" ? args.txid : undefined,
+            expiracao: typeof args.expiracao === "number" ? args.expiracao : undefined,
+            solicitacaoPagador:
+              typeof args.solicitacaoPagador === "string" ? args.solicitacaoPagador : undefined,
+            devedor:
+              args.devedor && typeof args.devedor === "object"
+                ? (args.devedor as BacenPixDebtorInput)
+                : undefined,
+            autoTaxSplit: args.autoTaxSplit === true,
+          });
+          return textResult(res);
+        }
+
+        case "erp_pix_create_cobv": {
+          const valor = Number(args.valor);
+          const due =
+            typeof args.dataDeVencimento === "string" ? args.dataDeVencimento.trim() : "";
+          const devedor =
+            args.devedor && typeof args.devedor === "object"
+              ? (args.devedor as BacenPixDebtorInput)
+              : null;
+          if (!Number.isFinite(valor) || valor <= 0 || !due || !devedor) {
+            return errorResult("Provide 'valor' (>0), 'dataDeVencimento' (YYYY-MM-DD), and 'devedor'.");
+          }
+          const res = await this.deps.bacenPix.createDueDateCharge({
+            tenantId,
+            valor,
+            dataDeVencimento: due,
+            validadeAposVencimento:
+              typeof args.validadeAposVencimento === "number"
+                ? args.validadeAposVencimento
+                : undefined,
+            orderNumber: typeof args.orderNumber === "string" ? args.orderNumber : undefined,
+            devedor,
+            autoTaxSplit: args.autoTaxSplit === true,
+          });
+          return textResult(res);
+        }
+
+        case "erp_pix_refund": {
+          const e2eid = typeof args.e2eid === "string" ? args.e2eid.trim() : "";
+          const valor = Number(args.valor);
+          if (!e2eid || !Number.isFinite(valor) || valor <= 0) {
+            return errorResult("Provide valid 'e2eid' and positive 'valor'.");
+          }
+          const res = await this.deps.bacenPix.refundPix({
+            tenantId,
+            e2eid,
+            valor,
+            descricao: typeof args.descricao === "string" ? args.descricao : undefined,
           });
           return textResult(res);
         }

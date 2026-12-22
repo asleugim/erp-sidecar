@@ -4,6 +4,7 @@ import type {
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
+  PixChargeRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -337,6 +338,33 @@ export class PostgresStore implements StorageAdapter {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries (tenant_id, updated_at DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries (tenant_id, event_type, updated_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS pix_charges (
+        tenant_id TEXT NOT NULL,
+        txid TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'cob',
+        psp TEXT NOT NULL DEFAULT 'generic-bacen',
+        status TEXT NOT NULL DEFAULT 'ATIVA',
+        order_number TEXT NOT NULL DEFAULT '',
+        pix_key TEXT NOT NULL DEFAULT '',
+        amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        cbs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        ibs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        estimated_net_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        fiscal_access_key TEXT NOT NULL DEFAULT '',
+        due_date TEXT NOT NULL DEFAULT '',
+        expiration_seconds INTEGER NOT NULL DEFAULT 3600,
+        debtor_document TEXT NOT NULL DEFAULT '',
+        debtor_name TEXT NOT NULL DEFAULT '',
+        location_url TEXT NOT NULL DEFAULT '',
+        pix_copia_e_cola TEXT NOT NULL DEFAULT '',
+        end_to_end_id TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, txid)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges (tenant_id, order_number)`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges (tenant_id, status, updated_at DESC)`,
       `CREATE TABLE IF NOT EXISTS sync_runs (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -1777,6 +1805,141 @@ export class PostgresStore implements StorageAdapter {
 
     return res.rows.map(mapPgOpenBotDelivery);
   }
+
+  // --- Bacen Pix API v2.11.0 Charges ---
+
+  async upsertPixCharge(record: PixChargeRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO pix_charges (
+         tenant_id, txid, kind, psp, status, order_number, pix_key,
+         amount, cbs_amount, ibs_amount, estimated_net_amount, fiscal_access_key,
+         due_date, expiration_seconds, debtor_document, debtor_name,
+         location_url, pix_copia_e_cola, end_to_end_id, raw_json,
+         created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, $22)
+       ON CONFLICT (tenant_id, txid) DO UPDATE SET
+         kind = EXCLUDED.kind,
+         psp = EXCLUDED.psp,
+         status = EXCLUDED.status,
+         order_number = CASE WHEN EXCLUDED.order_number <> '' THEN EXCLUDED.order_number ELSE pix_charges.order_number END,
+         pix_key = EXCLUDED.pix_key,
+         amount = EXCLUDED.amount,
+         cbs_amount = EXCLUDED.cbs_amount,
+         ibs_amount = EXCLUDED.ibs_amount,
+         estimated_net_amount = EXCLUDED.estimated_net_amount,
+         fiscal_access_key = EXCLUDED.fiscal_access_key,
+         due_date = EXCLUDED.due_date,
+         expiration_seconds = EXCLUDED.expiration_seconds,
+         debtor_document = EXCLUDED.debtor_document,
+         debtor_name = EXCLUDED.debtor_name,
+         location_url = EXCLUDED.location_url,
+         pix_copia_e_cola = EXCLUDED.pix_copia_e_cola,
+         end_to_end_id = CASE WHEN EXCLUDED.end_to_end_id <> '' THEN EXCLUDED.end_to_end_id ELSE pix_charges.end_to_end_id END,
+         raw_json = EXCLUDED.raw_json,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        record.tenantId,
+        record.txid,
+        record.kind,
+        record.psp,
+        record.status,
+        record.orderNumber,
+        record.pixKey,
+        record.amount,
+        record.cbsAmount,
+        record.ibsAmount,
+        record.estimatedNetAmount,
+        record.fiscalAccessKey,
+        record.dueDate,
+        record.expirationSeconds,
+        record.debtorDocument,
+        record.debtorName,
+        record.locationUrl,
+        record.pixCopiaECola,
+        record.endToEndId,
+        record.rawJson,
+        new Date(record.createdAt).toISOString(),
+        new Date(record.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getPixCharge(tenantId: string, txid: string): Promise<PixChargeRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_charges WHERE tenant_id = $1 AND txid = $2`,
+      [tenantId, txid.trim()]
+    );
+    const row = res.rows[0];
+    return row ? mapPgPixCharge(row) : null;
+  }
+
+  async listPixCharges(
+    tenantId: string,
+    filters: {
+      kind?: "cob" | "cobv";
+      status?: string;
+      orderNumber?: string;
+      limit?: number;
+    } = {}
+  ): Promise<PixChargeRecord[]> {
+    const clauses: string[] = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.kind) {
+      params.push(filters.kind);
+      clauses.push(`kind = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status.trim().toUpperCase());
+      clauses.push(`status = $${params.length}`);
+    }
+    if (filters.orderNumber) {
+      params.push(filters.orderNumber.trim());
+      clauses.push(`order_number = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_charges
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY updated_at DESC, txid DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map(mapPgPixCharge);
+  }
+}
+
+function mapPgPixCharge(r: Record<string, unknown>): PixChargeRecord {
+  return {
+    tenantId: String(r.tenant_id),
+    txid: String(r.txid),
+    kind: String(r.kind) === "cobv" ? "cobv" : "cob",
+    psp: String(r.psp),
+    status: String(r.status),
+    orderNumber: String(r.order_number),
+    pixKey: String(r.pix_key),
+    amount: Number(r.amount),
+    cbsAmount: Number(r.cbs_amount),
+    ibsAmount: Number(r.ibs_amount),
+    estimatedNetAmount: Number(r.estimated_net_amount),
+    fiscalAccessKey: String(r.fiscal_access_key),
+    dueDate: String(r.due_date),
+    expirationSeconds: Number(r.expiration_seconds),
+    debtorDocument: String(r.debtor_document),
+    debtorName: String(r.debtor_name),
+    locationUrl: String(r.location_url),
+    pixCopiaECola: String(r.pix_copia_e_cola),
+    endToEndId: String(r.end_to_end_id),
+    rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+    createdAt: toEpochMs(r.created_at),
+    updatedAt: toEpochMs(r.updated_at),
+  };
 }
 
 function mapPgOpenBotDelivery(r: Record<string, unknown>): OpenBotDeliveryRecord {

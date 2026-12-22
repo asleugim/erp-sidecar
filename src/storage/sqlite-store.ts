@@ -6,6 +6,7 @@ import type {
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
+  PixChargeRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -30,6 +31,7 @@ export type {
   BiSummaryResult,
   CashflowDailyRow,
   OpenBotDeliveryRecord,
+  PixChargeRecord,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -335,6 +337,35 @@ export class SqliteStore implements StorageAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries(tenant_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries(tenant_id, event_type, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS pix_charges (
+        tenant_id TEXT NOT NULL,
+        txid TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'cob',
+        psp TEXT NOT NULL DEFAULT 'generic-bacen',
+        status TEXT NOT NULL DEFAULT 'ATIVA',
+        order_number TEXT NOT NULL DEFAULT '',
+        pix_key TEXT NOT NULL DEFAULT '',
+        amount REAL NOT NULL DEFAULT 0,
+        cbs_amount REAL NOT NULL DEFAULT 0,
+        ibs_amount REAL NOT NULL DEFAULT 0,
+        estimated_net_amount REAL NOT NULL DEFAULT 0,
+        fiscal_access_key TEXT NOT NULL DEFAULT '',
+        due_date TEXT NOT NULL DEFAULT '',
+        expiration_seconds INTEGER NOT NULL DEFAULT 3600,
+        debtor_document TEXT NOT NULL DEFAULT '',
+        debtor_name TEXT NOT NULL DEFAULT '',
+        location_url TEXT NOT NULL DEFAULT '',
+        pix_copia_e_cola TEXT NOT NULL DEFAULT '',
+        end_to_end_id TEXT NOT NULL DEFAULT '',
+        raw_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, txid)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges(tenant_id, order_number);
+      CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges(tenant_id, status, updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1741,6 +1772,139 @@ export class SqliteStore implements StorageAdapter {
 
     return rows.map(mapSqliteOpenBotDelivery);
   }
+
+  // --- Bacen Pix API v2.11.0 Charges ---
+
+  upsertPixCharge(record: PixChargeRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO pix_charges (
+          tenant_id, txid, kind, psp, status, order_number, pix_key,
+          amount, cbs_amount, ibs_amount, estimated_net_amount, fiscal_access_key,
+          due_date, expiration_seconds, debtor_document, debtor_name,
+          location_url, pix_copia_e_cola, end_to_end_id, raw_json,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, txid) DO UPDATE SET
+          kind = excluded.kind,
+          psp = excluded.psp,
+          status = excluded.status,
+          order_number = CASE WHEN excluded.order_number != '' THEN excluded.order_number ELSE pix_charges.order_number END,
+          pix_key = excluded.pix_key,
+          amount = excluded.amount,
+          cbs_amount = excluded.cbs_amount,
+          ibs_amount = excluded.ibs_amount,
+          estimated_net_amount = excluded.estimated_net_amount,
+          fiscal_access_key = excluded.fiscal_access_key,
+          due_date = excluded.due_date,
+          expiration_seconds = excluded.expiration_seconds,
+          debtor_document = excluded.debtor_document,
+          debtor_name = excluded.debtor_name,
+          location_url = excluded.location_url,
+          pix_copia_e_cola = excluded.pix_copia_e_cola,
+          end_to_end_id = CASE WHEN excluded.end_to_end_id != '' THEN excluded.end_to_end_id ELSE pix_charges.end_to_end_id END,
+          raw_json = excluded.raw_json,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        record.tenantId,
+        record.txid,
+        record.kind,
+        record.psp,
+        record.status,
+        record.orderNumber,
+        record.pixKey,
+        record.amount,
+        record.cbsAmount,
+        record.ibsAmount,
+        record.estimatedNetAmount,
+        record.fiscalAccessKey,
+        record.dueDate,
+        record.expirationSeconds,
+        record.debtorDocument,
+        record.debtorName,
+        record.locationUrl,
+        record.pixCopiaECola,
+        record.endToEndId,
+        record.rawJson,
+        record.createdAt,
+        record.updatedAt
+      );
+  }
+
+  getPixCharge(tenantId: string, txid: string): PixChargeRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM pix_charges WHERE tenant_id = ? AND txid = ?`)
+      .get(tenantId, txid.trim()) as Record<string, unknown> | undefined;
+    return row ? mapSqlitePixCharge(row) : null;
+  }
+
+  listPixCharges(
+    tenantId: string,
+    filters: {
+      kind?: "cob" | "cobv";
+      status?: string;
+      orderNumber?: string;
+      limit?: number;
+    } = {}
+  ): PixChargeRecord[] {
+    const clauses: string[] = ["tenant_id = ?"];
+    const params: Array<string | number> = [tenantId];
+
+    if (filters.kind) {
+      clauses.push("kind = ?");
+      params.push(filters.kind);
+    }
+    if (filters.status) {
+      clauses.push("status = ?");
+      params.push(filters.status.trim().toUpperCase());
+    }
+    if (filters.orderNumber) {
+      clauses.push("order_number = ?");
+      params.push(filters.orderNumber.trim());
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM pix_charges
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY updated_at DESC, txid DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqlitePixCharge);
+  }
+}
+
+function mapSqlitePixCharge(r: Record<string, unknown>): PixChargeRecord {
+  return {
+    tenantId: String(r.tenant_id),
+    txid: String(r.txid),
+    kind: String(r.kind) === "cobv" ? "cobv" : "cob",
+    psp: String(r.psp),
+    status: String(r.status),
+    orderNumber: String(r.order_number),
+    pixKey: String(r.pix_key),
+    amount: Number(r.amount),
+    cbsAmount: Number(r.cbs_amount),
+    ibsAmount: Number(r.ibs_amount),
+    estimatedNetAmount: Number(r.estimated_net_amount),
+    fiscalAccessKey: String(r.fiscal_access_key),
+    dueDate: String(r.due_date),
+    expirationSeconds: Number(r.expiration_seconds),
+    debtorDocument: String(r.debtor_document),
+    debtorName: String(r.debtor_name),
+    locationUrl: String(r.location_url),
+    pixCopiaECola: String(r.pix_copia_e_cola),
+    endToEndId: String(r.end_to_end_id),
+    rawJson: String(r.raw_json),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
 }
 
 function mapSqliteOpenBotDelivery(r: Record<string, unknown>): OpenBotDeliveryRecord {

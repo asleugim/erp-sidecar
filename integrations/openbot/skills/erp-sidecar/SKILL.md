@@ -35,9 +35,10 @@ Use this skill whenever the user asks about Brazilian ERP operations (orders, st
 - Financial overview & pending bank reconciliations (`conciliacoes_pendentes`): call `erp_ca_financial_summary`.
 - NFS-e queries across periods longer than 15 days: call `erp_ca_nfse_list` (automatically chunks into `<= 15`-day windows and valid `tamanho_pagina` enums).
 
-### 4. Brazilian Tax Reform (RTC — LC 214/2025)
+### 4. Brazilian Tax Reform (RTC — LC 214/2025) & Bacen Pix v2.11.0 Split Tributário
 - Audit catalog NCM readiness: call `erp_rtc_audit_catalog`.
 - Simulate IBS + CBS + Imposto Seletivo for a synced order or item list: call `erp_rtc_simulate` (`regime-regular` or `simples-nacional`).
+- Issue a Bacen Pix v2.11.0 charge (`/cob` or `/cobv`) with automatic Split Tributário (`tributo.cbs` / `tributo.ibs` + `valorLiquidoEstimado`): call `erp_pix_create_cob` or `erp_pix_create_cobv` with `autoTaxSplit: true` (supports alphanumeric CNPJs per IN RFB 2229/2024).
 - Always remind the user when running in sandbox estimate mode that results do not replace the official Receita Federal calculator or a licensed accountant.
 
 ### 5. Handling Incoming ERP Sidecar Webhook Routine Events

@@ -295,6 +295,35 @@ CREATE TABLE IF NOT EXISTS openbot_deliveries (
 CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_created ON openbot_deliveries (tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_openbot_deliveries_event ON openbot_deliveries (tenant_id, event_type, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS pix_charges (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  txid TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'cob',
+  psp TEXT NOT NULL DEFAULT 'generic-bacen',
+  status TEXT NOT NULL DEFAULT 'ATIVA',
+  order_number TEXT NOT NULL DEFAULT '',
+  pix_key TEXT NOT NULL DEFAULT '',
+  amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  cbs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  ibs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  estimated_net_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  fiscal_access_key TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL DEFAULT '',
+  expiration_seconds INTEGER NOT NULL DEFAULT 3600,
+  debtor_document TEXT NOT NULL DEFAULT '',
+  debtor_name TEXT NOT NULL DEFAULT '',
+  location_url TEXT NOT NULL DEFAULT '',
+  pix_copia_e_cola TEXT NOT NULL DEFAULT '',
+  end_to_end_id TEXT NOT NULL DEFAULT '',
+  raw_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, txid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges (tenant_id, order_number);
+CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges (tenant_id, status, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -463,4 +492,5 @@ ALTER TABLE sync_ml_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_ml_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE openbot_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pix_charges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

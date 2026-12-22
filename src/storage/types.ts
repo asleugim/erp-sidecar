@@ -219,6 +219,31 @@ export interface OpenBotDeliveryRecord {
   updatedAt: number;
 }
 
+export interface PixChargeRecord {
+  tenantId: string;
+  txid: string;
+  kind: "cob" | "cobv";
+  psp: string;
+  status: string;
+  orderNumber: string;
+  pixKey: string;
+  amount: number;
+  cbsAmount: number;
+  ibsAmount: number;
+  estimatedNetAmount: number;
+  fiscalAccessKey: string;
+  dueDate: string;
+  expirationSeconds: number;
+  debtorDocument: string;
+  debtorName: string;
+  locationUrl: string;
+  pixCopiaECola: string;
+  endToEndId: string;
+  rawJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SyncRunRecord {
   id: number;
   tenantId: string;
@@ -414,4 +439,17 @@ export interface StorageAdapter {
       limit?: number;
     }
   ): MaybePromise<OpenBotDeliveryRecord[]>;
+
+  // Bacen Pix API v2.11.0 Charges Mirror (Cob / CobV + Tax Split)
+  upsertPixCharge(record: PixChargeRecord): MaybePromise<void>;
+  getPixCharge(tenantId: string, txid: string): MaybePromise<PixChargeRecord | null>;
+  listPixCharges(
+    tenantId: string,
+    filters?: {
+      kind?: "cob" | "cobv";
+      status?: string;
+      orderNumber?: string;
+      limit?: number;
+    }
+  ): MaybePromise<PixChargeRecord[]>;
 }

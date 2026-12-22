@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-29%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor-openbot--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-33%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor-openbot--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
@@ -55,6 +55,7 @@
 > - A marca **[Mercado Livre](https://www.mercadolivre.com.br/)** é operada no Brasil pela **Ebazar.com.br Ltda.**, inscrita no **CNPJ sob o nº 03.007.331/0001-41**.
 > - A integração opcional com a **[Evolution API](https://docs.evolutionfoundation.com.br/)** (Apache 2.0) ocorre exclusivamente via HTTP; **WhatsApp** é marca registrada da Meta Platforms, Inc.
 > - A integração opcional da **Reforma Tributária (RTC — LC 214/2025)** consome via HTTP as APIs open source (MIT) oficiais publicadas em **[github.com/ReceitaFederal](https://github.com/ReceitaFederal)** (Portaria Cotec nº 342/2026).
+> - A integração opcional de **Pix Multi-PSP** implementa interoperabilidade com a especificação pública OpenAPI 3.0 **[bacen/pix-api](https://github.com/bacen/pix-api)** (Apache 2.0, `v2.11.0`) do Banco Central do Brasil (**Pix** é marca registrada do BCB; o ERP Sidecar não é instituição de pagamento nem possui vínculo com o BCB).
 > - A integração opcional com o **[OpenBot](https://github.com/openbot-hub/openbot)** usa exclusivamente protocolos abertos (MCP `stdio`/HTTP, Agent Skills `SKILL.md` e Webhooks assinados `X-OpenBot-Signature`), sem código copiado do repositório OpenBot.
 >
 > O autor e os contribuidores deste repositório **não detêm direitos sobre essas marcas** e **não possuem vínculo, afiliação, patrocínio ou endosso** da LWSA S/A, da Olist Serviços Digitais LTDA, da Conta Azul Software Ltda., da Contaazul Instituição de Pagamento Ltda., da Mercado Pago Instituição de Pagamento Ltda., da Ebazar.com.br Ltda., da Receita Federal do Brasil ou dos mantenedores do OpenBot. Leia o aviso completo em [NOTICE.md](./NOTICE.md).
@@ -372,7 +373,7 @@ Integração completa com a nova **[API v2 da Conta Azul](https://developers.con
 
 ## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor, OpenBot & Antigravity)
 
-O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **29 ferramentas** seguras contra rate limit (BI/ERP + fluxo de caixa diário `erp_bi_cashflow`, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas, WhatsApp/Evolution API e ponte OpenBot) e 3 resources.
+O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **33 ferramentas** seguras contra rate limit (BI/ERP + fluxo de caixa diário `erp_bi_cashflow`, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, **API Pix Bacen v2.11.0 Multi-PSP + Split Tributário**, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas, WhatsApp/Evolution API e ponte OpenBot) e 3 resources.
 
 Configuração via `stdio`:
 ```json
@@ -385,6 +386,16 @@ Configuração via `stdio`:
   }
 }
 ```
+
+---
+
+## API Pix Padrão Banco Central (`bacen/pix-api v2.11.0`) — Multi-PSP, mTLS & Split Tributário
+
+Conecte qualquer banco/PSP brasileiro compatível com a **[API Pix do Banco Central](https://github.com/bacen/pix-api)** (presets prontos para **Efí Bank**, **Banco Inter**, **Banco do Brasil**, **Sicoob**, **Itaú** e **Genérico Bacen**, além de **Sandbox local completo** sem certificado):
+
+- **Terminação mTLS + OAuth2 `client_credentials` com Single-Flight Lock:** resolve a dor de chamar APIs Pix mTLS a partir de n8n, serverless ou agentes MCP. Suporta certificados `.pem` ou `.p12`/`.pfx` (arquivo ou base64 em memória), sempre com `rejectUnauthorized: true`, e o `erp-sidecar doctor` inspeciona automaticamente a validade X.509 do certificado (avisa com `<30 dias`).
+- **Conformidade `v2.11.0` + Split Tributário conectado ao módulo RTC:** emite cobranças imediatas (`POST /_sidecar/pix/cob` → `PUT /cob/{txid}`) e com vencimento (`POST /_sidecar/pix/cobv` → `PUT /cobv/{txid}`), gera **BR Code EMVCo com CRC16-CCITT**, aceita **CNPJ alfanumérico** (IN RFB nº 2229/2024), calcula automaticamente `tributo.cbs` + `tributo.ibs` + `valorLiquidoEstimado` via `RtcBridgeService` (`autoTaxSplit: true`) e processa erros **RFC 7807**.
+- **Webhooks & Conciliação Unificada:** recebe `POST /_sidecar/webhooks/pix` (e `/_sidecar/webhooks/pix/pix`), tratando `pix[]`, `WebhookCob` (`cobs[]`) e `WebhookCobV` (`cobsv[]` incluindo `CONCLUIDA_POR_OUTRO_ARRANJO`), deduplicando por `endToEndId`, gravando em `pix_charges` + `sync_payments` (`vw_payment_reconciliation`) e encaminhando eventos para o **OpenBot** + 4 tools MCP (`erp_pix_status`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund`).
 
 ---
 

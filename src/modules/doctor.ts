@@ -3,6 +3,8 @@ import path from "node:path";
 import { ZodError } from "zod";
 import { loadConfig, type ErpProviderId, type SidecarConfig } from "../config.js";
 import { stripTrailingSlashes } from "../core/url-utils.js";
+import { getPixPspPreset } from "../providers/pix-psps.js";
+import { inspectMtlsCertificate } from "./bacen-pix-service.js";
 import { validateOpenBotWebhookUrl } from "./openbot-service.js";
 import { PostgresStore, type PgQueryExecutor } from "../storage/postgres-store.js";
 import { SqliteStore } from "../storage/sqlite-store.js";
@@ -85,6 +87,12 @@ const SECRET_ENV_KEYS = [
   "EVOLUTION_WEBHOOK_TOKEN",
   "OPENBOT_WEBHOOK_SECRET",
   "OPENBOT_WEBHOOK_URL",
+  "PIX_CLIENT_SECRET",
+  "PIX_PFX_PASSPHRASE",
+  "PIX_KEY_PEM_BASE64",
+  "PIX_PFX_BASE64",
+  "PIX_BB_DEV_APP_KEY",
+  "PIX_WEBHOOK_TOKEN",
   "DATABASE_URL",
 ] as const;
 
@@ -192,6 +200,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   checks.push(await checkMercadoPagoIntegration(config, fetchImpl, timeoutMs, secrets));
   checks.push(await checkEvolutionIntegration(config, fetchImpl, timeoutMs, secrets));
   checks.push(checkOpenBotIntegration(config, secrets));
+  checks.push(checkBacenPixIntegration(config, nowMs, secrets));
 
   return buildReport({
     timestamp,
@@ -1388,6 +1397,129 @@ function checkOpenBotIntegration(
   };
 }
 
+function checkBacenPixIntegration(
+  config: SidecarConfig,
+  nowMs: number,
+  secrets: Set<string>
+): DoctorCheckResult {
+  const preset = getPixPspPreset(config.pixPsp);
+  const hasClientId = Boolean(config.pixClientId);
+  const hasClientSecret = Boolean(config.pixClientSecret);
+  const certInfo = inspectMtlsCertificate(config, nowMs);
+  const anyConfigured =
+    hasClientId || hasClientSecret || certInfo.configured || Boolean(config.pixBaseUrl);
+
+  if (!anyConfigured) {
+    return {
+      id: "integration.bacen_pix",
+      name: `Bacen Pix API v${preset.specVersion} (${preset.id})`,
+      category: "integration",
+      status: "pass",
+      message: "Bacen Pix API not configured (running in local sandbox mode with EMVCo BR Code & Split Tributario; skipped).",
+      details: { configured: false, skipped: true, psp: preset.id },
+    };
+  }
+
+  if (certInfo.configured && !certInfo.readable) {
+    return {
+      id: "integration.bacen_pix",
+      name: `Bacen Pix API v${preset.specVersion} (${preset.id})`,
+      category: "integration",
+      status: "fail",
+      message: `mTLS certificate (${certInfo.format}) cannot be read or parsed: ${sanitizeText(certInfo.error ?? "unknown error", secrets)}`,
+      details: {
+        configured: false,
+        psp: preset.id,
+        certFormat: certInfo.format,
+        readable: false,
+      },
+    };
+  }
+
+  if (certInfo.expired) {
+    return {
+      id: "integration.bacen_pix",
+      name: `Bacen Pix API v${preset.specVersion} (${preset.id})`,
+      category: "integration",
+      status: "fail",
+      message: `Bacen Pix mTLS certificate expired on ${certInfo.validTo}. Renew your PSP/ICP-Brasil certificate immediately.`,
+      details: {
+        configured: false,
+        psp: preset.id,
+        certFormat: certInfo.format,
+        validTo: certInfo.validTo,
+        daysRemaining: certInfo.daysRemaining,
+        expired: true,
+      },
+    };
+  }
+
+  const missingParts: string[] = [];
+  if (!hasClientId) missingParts.push("PIX_CLIENT_ID");
+  if (!hasClientSecret) missingParts.push("PIX_CLIENT_SECRET");
+  if (preset.requiresMtls && !certInfo.configured) {
+    missingParts.push("mTLS certificate (PIX_CERT_PATH+PIX_KEY_PATH or PIX_PFX_PATH)");
+  }
+  if (preset.id === "generic-bacen" && !config.pixBaseUrl) {
+    missingParts.push("PIX_BASE_URL");
+  }
+  if (preset.requiresDeveloperAppKey && !config.pixBbDevAppKey) {
+    missingParts.push("PIX_BB_DEV_APP_KEY");
+  }
+
+  if (missingParts.length > 0) {
+    return {
+      id: "integration.bacen_pix",
+      name: `Bacen Pix API v${preset.specVersion} (${preset.id})`,
+      category: "integration",
+      status: "warn",
+      message: `Bacen Pix partially configured for PSP "${preset.id}"; missing: ${missingParts.join(", ")}.`,
+      details: {
+        configured: false,
+        psp: preset.id,
+        missing: missingParts,
+        certFormat: certInfo.format,
+      },
+    };
+  }
+
+  if (certInfo.daysRemaining !== undefined && certInfo.daysRemaining <= 30) {
+    return {
+      id: "integration.bacen_pix",
+      name: `Bacen Pix API v${preset.specVersion} (${preset.id})`,
+      category: "integration",
+      status: "warn",
+      message: `Bacen Pix configured (${preset.displayName}), but mTLS certificate expires soon in ${certInfo.daysRemaining} day(s) (${certInfo.validTo}).`,
+      details: {
+        configured: true,
+        psp: preset.id,
+        certFormat: certInfo.format,
+        validTo: certInfo.validTo,
+        daysRemaining: certInfo.daysRemaining,
+      },
+    };
+  }
+
+  const certSummary =
+    certInfo.daysRemaining !== undefined
+      ? `, cert valid for ${certInfo.daysRemaining}d`
+      : `, mTLS=${certInfo.format}`;
+  return {
+    id: "integration.bacen_pix",
+    name: `Bacen Pix API v${preset.specVersion} (${preset.id})`,
+    category: "integration",
+    status: "pass",
+    message: `Bacen Pix configured (${preset.displayName}${certSummary}, auth=${preset.oauthAuthStyle}).`,
+    details: {
+      configured: true,
+      psp: preset.id,
+      certFormat: certInfo.format,
+      ...(certInfo.validTo ? { validTo: certInfo.validTo } : {}),
+      ...(certInfo.daysRemaining !== undefined ? { daysRemaining: certInfo.daysRemaining } : {}),
+    },
+  };
+}
+
 async function fetchWithTimeout(
   fetchImpl: DoctorFetcher,
   url: string,
@@ -1440,6 +1572,12 @@ function addConfigSecrets(config: SidecarConfig, secrets: Set<string>): void {
     config.evolutionWebhookToken,
     config.openbotWebhookSecret,
     config.openbotWebhookUrl,
+    config.pixClientSecret,
+    config.pixPfxPassphrase,
+    config.pixKeyPemBase64,
+    config.pixPfxBase64,
+    config.pixBbDevAppKey,
+    config.pixWebhookToken,
     ...Object.values(config.tenantApiKeys),
   ];
 

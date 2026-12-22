@@ -116,6 +116,7 @@ function printBanner(config: SidecarConfig): void {
   console.log(`  MercadoLivre: ${config.mlClientId && config.mlClientSecret ? "LIVE OAUTH2+PKCE" : "SANDBOX MODE"}`);
   console.log(`  EvolutionAPI: ${config.evolutionBaseUrl && config.evolutionApiKey ? `LIVE (${config.evolutionInstance})` : "SANDBOX MODE"}`);
   console.log(`  OpenBot:      ${config.openbotWebhookUrl && config.openbotWebhookSecret ? `LIVE WEBHOOK (${config.openbotAuthMode})` : "SANDBOX / MCP READY"}`);
+  console.log(`  Bacen Pix:    ${config.pixClientId && config.pixClientSecret ? `LIVE (${config.pixPsp}, v2.11.0)` : `SANDBOX (${config.pixPsp}, v2.11.0 + Split RTC)`}`);
   console.log(`  RTC Bridge:   ${config.rtcRegularUrl || config.rtcSimplesUrl ? "OFFICIAL RFB CONNECTED" : "SANDBOX ESTIMATE"}`);
   console.log(`  Rate Limit:   ${config.rateLimitRps} req/s | ${config.rateLimitDaily} req/day`);
   console.log(`  GET Cache:    ${config.cacheGetTtlSeconds}s TTL`);

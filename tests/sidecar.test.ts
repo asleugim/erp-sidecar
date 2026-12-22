@@ -4,23 +4,34 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  bbPixPreset,
   blingV3Preset,
   buildMercadoPagoManifest,
+  buildPixBrCode,
+  computeCrc16Ccitt,
   computeContaAzulInstallmentStatus,
   contaAzulV2Preset,
   createSidecarApp,
   decryptSecret,
+  efiPixPreset,
   encryptSecret,
   extractEvolutionMessageText,
   formatDoctorReport,
+  generatePixTxId,
   generatePkcePair,
+  getPixPspPreset,
   getProviderPreset,
+  isValidAlphanumericCnpj,
+  isValidFiscalAccessKey,
+  isValidPixTxId,
+  listPixPspPresets,
   listProviderPresets,
   loadConfig,
   normalizeBrazilPhone,
   normalizeContaAzulPageSize,
   PostgresStore,
   redactOpenBotWebhookTarget,
+  registerPixPspPreset,
   registerProviderPreset,
   resolveEvolutionRemoteJid,
   runDoctor,
@@ -37,6 +48,8 @@ import {
   verifyContaAzulWebhookSignature,
   verifyMercadoPagoWebhookSignature,
   verifyOpenBotWebhookSignature,
+  verifyPixBrCodeCrc,
+  type BacenPixFetcher,
   type DoctorFetcher,
   type OpenBotFetcher,
   type PgQueryExecutor,
@@ -416,7 +429,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(29);
+    expect(infoJson.toolsCount).toBe(33);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -3826,6 +3839,493 @@ describe("OpenBot integration (Webhook Routines, HMAC/Standard Webhooks, Digest,
     expect(pluginTemplate.slug).toBe("erp-sidecar");
     expect(pluginTemplate.apps[0]?.server.transport).toBe("stdio");
     expect(pluginTemplate.apps[0]?.server.command).toBe("npx");
+  });
+});
+
+describe("Bacen Pix API v2.11.0 integration (Multi-PSP, EMVCo BR Code, RTC Tax Split, Webhooks, MCP & Doctor)", () => {
+  it("validates v2.11.0 txid, alphanumeric CNPJ (IN RFB 2229/2024), fiscal keys, CRC16-CCITT, EMVCo BR Code & PSP registry", () => {
+    // Standard CRC16-CCITT check value for "123456789" is 0x29B1
+    expect(computeCrc16Ccitt("123456789")).toBe("29B1");
+
+    const dynamicBrCode = buildPixBrCode({
+      locationUrl: "https://pix.example.com/qr/v2/2353c790eefb11eaadc10242ac120002",
+      merchantName: "Café & Cia Ltda",
+      merchantCity: "São Paulo",
+      amount: 149.9,
+    });
+    expect(dynamicBrCode).toContain("000201");
+    expect(dynamicBrCode).toContain("010212");
+    expect(dynamicBrCode).toContain("br.gov.bcb.pix");
+    expect(dynamicBrCode).toContain("5303986");
+    expect(dynamicBrCode).toContain("5406149.90");
+    expect(verifyPixBrCodeCrc(dynamicBrCode)).toBe(true);
+    expect(verifyPixBrCodeCrc(`${dynamicBrCode.slice(0, -1)}0`)).toBe(false);
+
+    const staticBrCode = buildPixBrCode({
+      pixKey: "5f84a4c5-c5cb-4599-9f13-7eb4d419dacc",
+      merchantName: "Loja Exemplo",
+      merchantCity: "Curitiba",
+      txid: "PED10042",
+    });
+    expect(staticBrCode).toContain("010211");
+    expect(verifyPixBrCodeCrc(staticBrCode)).toBe(true);
+
+    const txid = generatePixTxId("10042");
+    expect(isValidPixTxId(txid)).toBe(true);
+    expect(isValidPixTxId("short")).toBe(false);
+    expect(isValidPixTxId("invalid-dash-txid-12345678901234")).toBe(false);
+
+    // Traditional numeric & IN RFB 2229/2024 alphanumeric CNPJ
+    expect(isValidAlphanumericCnpj("12.345.678/0001-95")).toBe(true);
+    expect(isValidAlphanumericCnpj("12ABC345000199")).toBe(true);
+    expect(isValidAlphanumericCnpj("12ABC345")).toBe(false);
+    expect(isValidFiscalAccessKey("35261212345678000195550010000008421000008421")).toBe(true);
+    expect(isValidFiscalAccessKey("short-key")).toBe(false);
+
+    // PSP registry extensibility
+    expect(listPixPspPresets().length).toBeGreaterThanOrEqual(6);
+    expect(getPixPspPreset("efi").oauthAuthStyle).toBe(efiPixPreset.oauthAuthStyle);
+    expect(getPixPspPreset("bb").requiresDeveloperAppKey).toBe(bbPixPreset.requiresDeveloperAppKey);
+    registerPixPspPreset({
+      ...efiPixPreset,
+      id: "custom-psp",
+      displayName: "Custom PSP",
+    });
+    expect(getPixPspPreset("custom-psp").displayName).toBe("Custom PSP");
+  });
+
+  it("issues /cob and /cobv with RTC Split Tributario (v2.11.0), settles sandbox Pix into vw_payment_reconciliation, handles refunds & MCP tools", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+    await rt.syncEngine.syncAll("default", "all");
+
+    // 1. Create /cob linked to synced order #10042 with alphanumeric CNPJ + autoTaxSplit (RTC -> v2.11.0 tributo)
+    const cobRes = await rt.app.request("/_sidecar/pix/cob", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        orderNumber: "10042",
+        valor: 839.4,
+        devedor: { nome: "Cliente Alfanumerico SA", cnpj: "12ABC345000199" },
+        autoTaxSplit: true,
+      }),
+    });
+    expect(cobRes.status).toBe(201);
+    const cobJson = (await cobRes.json()) as {
+      txid: string;
+      status: string;
+      valorOriginal: string;
+      valorLiquidoEstimado: string;
+      pixCopiaECola: string;
+      tributo?: {
+        documentoFiscal?: { chaveDeAcesso: string; origem: string };
+        cbs?: { informado: { valor: string } };
+        ibs?: { informado: { valor: string } };
+      };
+      charge: { cbsAmount: number; ibsAmount: number; estimatedNetAmount: number };
+    };
+    expect(isValidPixTxId(cobJson.txid)).toBe(true);
+    expect(cobJson.status).toBe("ATIVA");
+    expect(verifyPixBrCodeCrc(cobJson.pixCopiaECola)).toBe(true);
+    expect(Number(cobJson.tributo?.cbs?.informado.valor ?? 0)).toBeGreaterThan(0);
+    expect(Number(cobJson.tributo?.ibs?.informado.valor ?? 0)).toBeGreaterThan(0);
+    expect(cobJson.charge.estimatedNetAmount).toBeLessThan(839.4);
+    expect(cobJson.tributo?.documentoFiscal?.origem).toBe("API_PIX");
+
+    // 2. Create /cobv with fine, interest, and alphanumeric CNPJ
+    const cobvRes = await rt.app.request("/_sidecar/pix/cobv", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        valor: 500,
+        dataDeVencimento: "2027-01-15",
+        devedor: { nome: "Empresa CobV Ltda", cnpj: "98XYZ765000110" },
+        multa: { modalidade: 2, valorPerc: 2 },
+        juros: { modalidade: 2, valorPerc: 1 },
+        autoTaxSplit: true,
+      }),
+    });
+    expect(cobvRes.status).toBe(201);
+    const cobvJson = (await cobvRes.json()) as { txid: string; pixCopiaECola: string; dataDeVencimento: string };
+    expect(cobvJson.dataDeVencimento).toBe("2027-01-15");
+    expect(verifyPixBrCodeCrc(cobvJson.pixCopiaECola)).toBe(true);
+
+    // 3. Simulate payment settlement -> updates pix_charges & reconciles order #10042 in vw_payment_reconciliation
+    const payRes = await rt.app.request("/_sidecar/pix/sandbox/simulate-payment", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ txid: cobJson.txid, pagadorNome: "Maria Souza" }),
+    });
+    expect(payRes.status).toBe(200);
+    const payJson = (await payRes.json()) as {
+      endToEndId: string;
+      valorLiquido: string;
+      webhookResult: { processedPix: number };
+    };
+    expect(payJson.endToEndId).toMatch(/^E00000000\d{12}[a-zA-Z0-9]{11}$/);
+    expect(payJson.webhookResult.processedPix).toBe(1);
+    expect(Number(payJson.valorLiquido)).toBe(cobJson.charge.estimatedNetAmount);
+
+    const settledCharge = await rt.store.getPixCharge("default", cobJson.txid);
+    expect(settledCharge?.status).toBe("CONCLUIDA");
+    expect(settledCharge?.endToEndId).toBe(payJson.endToEndId);
+
+    // Order #10042 is now MATCHED_PAID via provider="bacen-pix" in vw_payment_reconciliation!
+    const reconRows = await rt.store.getPaymentReconciliation("default");
+    const matchedOrder = reconRows.find((r) => String(r.order_number) === "10042");
+    expect(matchedOrder?.payment_provider).toBe("bacen-pix");
+    expect(matchedOrder?.reconciliation_status).toBe("MATCHED_PAID");
+
+    // 4. Refund guard (> original amount rejected) + valid refund updates sync_payments
+    const overRefund = await rt.app.request(`/_sidecar/pix/received/${payJson.endToEndId}/refund`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ valor: 9999.99 }),
+    });
+    expect(overRefund.status).toBe(400);
+
+    const okRefund = await rt.app.request(`/_sidecar/pix/received/${payJson.endToEndId}/refund`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ valor: 100.0, descricao: "Devolucao parcial" }),
+    });
+    expect(okRefund.status).toBe(200);
+    const refundedPayment = await rt.store.getPaymentById("default", payJson.endToEndId);
+    expect(refundedPayment?.status).toBe("refunded");
+
+    // 5. MCP tools (erp_pix_status, erp_pix_create_cob, erp_pix_create_cobv) + Dashboard UI tab
+    const mcpCob = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: { name: "erp_pix_create_cob", arguments: { valor: 250, autoTaxSplit: true } },
+      }),
+    });
+    expect(mcpCob.status).toBe(200);
+    const mcpCobJson = (await mcpCob.json()) as { result: { content: Array<{ text: string }> } };
+    const parsedMcpCob = JSON.parse(mcpCobJson.result.content[0]?.text ?? "{}") as {
+      pixCopiaECola: string;
+      charge: { cbsAmount: number };
+    };
+    expect(verifyPixBrCodeCrc(parsedMcpCob.pixCopiaECola)).toBe(true);
+    expect(parsedMcpCob.charge.cbsAmount).toBeGreaterThan(0);
+
+    const uiHtml = await (await rt.app.request("/_sidecar/ui")).text();
+    expect(uiHtml).toContain('id="tab-pix"');
+    expect(uiHtml).toContain("Pix Bacen · v2.11");
+  });
+
+  it("handles WebhookPix, WebhookCob, WebhookCobV (CONCLUIDA_POR_OUTRO_ARRANJO), PSP handshakes, live OAuth2+401/429 retry, RFC 7807 errors & OpenBot forwarding", async () => {
+    const webhookSecret = "pix-wh-header-secret-99";
+    const openbotCaptured: Array<{ deliveryId: string; body: string }> = [];
+    let apiCallCount = 0;
+    let oauthCount = 0;
+
+    const mockPixFetcher: BacenPixFetcher = async (url, init) => {
+      if (url.includes("/oauth/token")) {
+        oauthCount++;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              access_token: `live-pix-token-${oauthCount}`,
+              token_type: "Bearer",
+              expires_in: 3600,
+            }),
+        };
+      }
+      apiCallCount++;
+      // First /cob call returns 401 -> triggers automatic OAuth2 refresh; second returns 429 -> retries; third succeeds
+      if (apiCallCount === 1) {
+        return { ok: false, status: 401, text: async () => '{"title":"Unauthorized"}' };
+      }
+      if (apiCallCount === 2) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: (k) => (k.toLowerCase() === "retry-after" ? "0" : null) },
+          text: async () => '{"title":"Too Many Requests"}',
+        };
+      }
+      if (url.includes("/cob/INVALID")) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () =>
+            JSON.stringify({
+              type: "https://pix.bcb.gov.br/api/v2/error/CobOperacaoInvalida",
+              title: "Cobrança inválida",
+              status: 400,
+              detail: "Split tributário excede valor original.",
+              violacoes: [{ razao: "Valor inválido", propriedade: "tributo.cbs" }],
+            }),
+        };
+      }
+      const parsedBody = init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      return {
+        ok: true,
+        status: 201,
+        text: async () =>
+          JSON.stringify({
+            status: "ATIVA",
+            location: "pix.efipay.com.br/qr/v2/live-loc-001",
+            valor: parsedBody.valor ?? { original: "120.00" },
+            valorLiquidoEstimado: "110.00",
+          }),
+      };
+    };
+
+    const rt = createTestRuntime(
+      {
+        pixPsp: "efi",
+        pixClientId: "efi-client-id",
+        pixClientSecret: "efi-client-secret",
+        pixWebhookToken: webhookSecret,
+        openbotWebhookUrl: "https://hooks.openbot.run/v1/webhooks/rt-pix-01",
+        openbotWebhookSecret: "whsec_cGl4X29wZW5ib3RfZm9yd2FyZF9zZWNyZXQ=",
+        openbotAutoForward: true,
+        openbotRetryBaseDelayMs: 0,
+      },
+      {
+        bacenPixFetcher: mockPixFetcher,
+        openbotFetcher: async (_url, init) => {
+          openbotCaptured.push({
+            deliveryId: init?.headers?.["X-OpenBot-Delivery-Id"] ?? "",
+            body: init?.body ?? "",
+          });
+          return { ok: true, status: 202, text: async () => '{"accepted":true}' };
+        },
+      }
+    );
+    await rt.init();
+
+    // 1. Live /cob recovers from 401 + 429 automatically
+    const liveCob = await rt.bacenPix.createImmediateCharge({
+      valor: 120,
+      txid: "LIVEPIXTXID00000000000000001",
+      orderNumber: "10099",
+    });
+    expect(liveCob.mode).toBe("live");
+    expect(oauthCount).toBe(2);
+    expect(apiCallCount).toBe(3);
+    expect(verifyPixBrCodeCrc(liveCob.pixCopiaECola)).toBe(true);
+
+    // 2. RFC 7807 error surfaces violacoes cleanly on HTTP route
+    const rfcErrRes = await rt.app.request("/_sidecar/pix/cob", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ valor: 100, txid: "INVALID0000000000000000000001" }),
+    });
+    expect(rfcErrRes.status).toBe(400);
+    const rfcErrJson = (await rfcErrRes.json()) as {
+      title: string;
+      violacoes: Array<{ propriedade: string }>;
+    };
+    expect(rfcErrJson.title).toBe("Cobrança inválida");
+    expect(rfcErrJson.violacoes[0]?.propriedade).toBe("tributo.cbs");
+
+    // 3. Webhook rejects ?token= in URL query string and requires header
+    const queryTok = await rt.app.request("/_sidecar/webhooks/pix?token=leak", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(queryTok.status).toBe(400);
+
+    const noAuth = await rt.app.request("/_sidecar/webhooks/pix/pix", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(noAuth.status).toBe(401);
+
+    // Handshake ping succeeds with header on /pix suffix alias
+    const handshake = await rt.app.request("/_sidecar/webhooks/pix/pix", {
+      method: "POST",
+      headers: { "x-pix-webhook-token": webhookSecret },
+      body: JSON.stringify({ evento: "teste_webhook" }),
+    });
+    expect(handshake.status).toBe(200);
+    expect(((await handshake.json()) as { handshake: boolean }).handshake).toBe(true);
+
+    // 4. WebhookPix deduplicates endToEndId and forwards erp.pix.received to OpenBot
+    const e2e = "E00000000202612212000abc12345678";
+    const pixWhBody = JSON.stringify({
+      pix: [
+        {
+          endToEndId: e2e,
+          txid: "LIVEPIXTXID00000000000000001",
+          valor: "120.00",
+          valorLiquido: "110.00",
+          horario: "2026-12-21T20:00:00Z",
+        },
+      ],
+    });
+    const wh1 = await rt.app.request("/_sidecar/webhooks/pix", {
+      method: "POST",
+      headers: { "x-pix-webhook-token": webhookSecret },
+      body: pixWhBody,
+    });
+    expect(wh1.status).toBe(200);
+    expect(((await wh1.json()) as { processedPix: number }).processedPix).toBe(1);
+
+    const wh2 = await rt.app.request("/_sidecar/webhooks/pix", {
+      method: "POST",
+      headers: { "x-pix-webhook-token": webhookSecret },
+      body: pixWhBody,
+    });
+    expect(((await wh2.json()) as { duplicatesSkipped: number }).duplicatesSkipped).toBe(1);
+
+    await rt.openbot.flushPendingForwards();
+    expect(openbotCaptured.length).toBe(1);
+    const obPayload = JSON.parse(openbotCaptured[0]!.body) as {
+      type: string;
+      data: { payload: { endToEndId: string; orderNumber: string } };
+    };
+    expect(obPayload.type).toBe("erp.pix.received");
+    expect(obPayload.data.payload.endToEndId).toBe(e2e);
+    expect(obPayload.data.payload.orderNumber).toBe("10099");
+
+    // 5. WebhookCobV updates status to v2.11.0 CONCLUIDA_POR_OUTRO_ARRANJO
+    const cobvWh = await rt.app.request("/_sidecar/webhooks/pix", {
+      method: "POST",
+      headers: { "x-pix-webhook-token": webhookSecret },
+      body: JSON.stringify({
+        cobsv: [
+          {
+            txid: "COBVBOLETOHYBRID000000000001",
+            status: "CONCLUIDA_POR_OUTRO_ARRANJO",
+            valor: { original: "400.00" },
+            valorLiquidoEstimado: "365.00",
+            tributo: {
+              cbs: { informado: { valor: "12.00" } },
+              ibs: { informado: { valor: "23.00" } },
+            },
+          },
+        ],
+      }),
+    });
+    expect(cobvWh.status).toBe(200);
+    const updatedCobV = await rt.store.getPixCharge("default", "COBVBOLETOHYBRID000000000001");
+    expect(updatedCobV?.status).toBe("CONCLUIDA_POR_OUTRO_ARRANJO");
+    expect(updatedCobV?.cbsAmount).toBe(12);
+    expect(updatedCobV?.ibsAmount).toBe(23);
+  });
+
+  it("validates Bacen Pix config & mTLS materials in doctor without leaking secrets, and maintains Postgres/Supabase RLS parity", async () => {
+    const fixedNow = Date.UTC(2026, 11, 21, 20, 0, 0);
+    const pixSecret = "efi-super-secret-client-key-999";
+    const pixPass = "pfx-super-secret-passphrase-888";
+
+    // 1. Partial config (missing mTLS) -> warn, zero secret leak
+    const warnReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        PIX_PSP: "efi",
+        PIX_CLIENT_ID: "efi-id",
+        PIX_CLIENT_SECRET: pixSecret,
+      },
+      now: () => fixedNow,
+    });
+    expect(warnReport.ok).toBe(true);
+    const warnCheck = warnReport.checks.find((c) => c.id === "integration.bacen_pix");
+    expect(warnCheck?.status).toBe("warn");
+    expect(warnCheck?.message).toContain("mTLS");
+    expect(JSON.stringify(warnReport)).not.toContain(pixSecret);
+
+    // 2. Unreadable mTLS cert path -> fail, zero secret leak
+    const failReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        PIX_PSP: "efi",
+        PIX_CLIENT_ID: "efi-id",
+        PIX_CLIENT_SECRET: pixSecret,
+        PIX_PFX_PATH: "/nonexistent/path/cert.p12",
+        PIX_PFX_PASSPHRASE: pixPass,
+      },
+      now: () => fixedNow,
+    });
+    expect(failReport.ok).toBe(false);
+    expect(failReport.checks.find((c) => c.id === "integration.bacen_pix")?.status).toBe("fail");
+    expect(JSON.stringify(failReport)).not.toContain(pixSecret);
+    expect(JSON.stringify(failReport)).not.toContain(pixPass);
+
+    // 3. Valid PFX base64 + credentials -> pass
+    const passReport = await runDoctor({
+      env: {
+        GATEWAY_MODE: "sandbox",
+        DATABASE_PATH: ":memory:",
+        PIX_PSP: "efi",
+        PIX_CLIENT_ID: "efi-id",
+        PIX_CLIENT_SECRET: pixSecret,
+        PIX_PFX_BASE64: Buffer.from("mock-pfx-bytes").toString("base64"),
+        PIX_PFX_PASSPHRASE: pixPass,
+      },
+      now: () => fixedNow,
+    });
+    expect(passReport.ok).toBe(true);
+    expect(passReport.checks.find((c) => c.id === "integration.bacen_pix")?.status).toBe("pass");
+    expect(JSON.stringify(passReport)).not.toContain(pixSecret);
+    expect(JSON.stringify(passReport)).not.toContain(pixPass);
+
+    // 4. PostgreSQL / Supabase parity (table + indexes + RLS + PostgresStore methods)
+    const schemaSql = readFileSync("integrations/sql/postgres-supabase-schema.sql", "utf8");
+    expect(schemaSql).toContain("CREATE TABLE IF NOT EXISTS pix_charges");
+    expect(schemaSql).toContain("idx_pix_charges_order");
+    expect(schemaSql).toContain("ALTER TABLE pix_charges ENABLE ROW LEVEL SECURITY;");
+
+    const executed: Array<{ sql: string }> = [];
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://postgres:test@localhost:5432/erp",
+      executor: {
+        async query(sql) {
+          executed.push({ sql });
+          if (sql.includes("FROM pix_charges")) {
+            return {
+              rows: [
+                {
+                  tenant_id: "default",
+                  txid: "PGPIXTXID0000000000000000001",
+                  kind: "cob",
+                  psp: "efi",
+                  status: "ATIVA",
+                  order_number: "10042",
+                  pix_key: "chave-pix",
+                  amount: 100,
+                  cbs_amount: 3,
+                  ibs_amount: 6,
+                  estimated_net_amount: 91,
+                  fiscal_access_key: "",
+                  due_date: "",
+                  expiration_seconds: 3600,
+                  debtor_document: "12ABC345000199",
+                  debtor_name: "Cliente PG",
+                  location_url: "pix.local/qr/1",
+                  pix_copia_e_cola: "000201...",
+                  end_to_end_id: "",
+                  raw_json_text: "{}",
+                  created_at: new Date(fixedNow).toISOString(),
+                  updated_at: new Date(fixedNow).toISOString(),
+                },
+              ],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        async end() {},
+      },
+    });
+    await pgStore.init();
+    expect(executed.map((e) => e.sql).join("\n")).toContain("CREATE TABLE IF NOT EXISTS pix_charges");
+    const pgList = await pgStore.listPixCharges("default", { limit: 10 });
+    expect(pgList).toHaveLength(1);
+    expect(pgList[0]?.txid).toBe("PGPIXTXID0000000000000000001");
+    await pgStore.close();
   });
 });
 

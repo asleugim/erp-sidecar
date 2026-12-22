@@ -25,6 +25,14 @@ import {
   WebhookSignatureError,
 } from "./core/webhook-hub.js";
 import { AssistService } from "./modules/assist-service.js";
+import {
+  BacenPixApiError,
+  BacenPixService,
+  BacenPixWebhookAuthError,
+  type BacenPixFetcher,
+  type CreateCobInput,
+  type CreateCobVInput,
+} from "./modules/bacen-pix-service.js";
 import { ContaAzulSandboxServer } from "./modules/conta-azul-sandbox-server.js";
 import { ContaAzulService } from "./modules/conta-azul-service.js";
 import { renderDashboardHtml } from "./modules/dashboard-ui.js";
@@ -70,6 +78,7 @@ import {
   type SyncResource,
 } from "./modules/sync-engine.js";
 import { timingSafeStringEqual } from "./storage/crypto.js";
+import { listPixPspPresets } from "./providers/pix-psps.js";
 import { PostgresStore } from "./storage/postgres-store.js";
 import { SqliteStore } from "./storage/sqlite-store.js";
 import type { StorageAdapter } from "./storage/types.js";
@@ -92,6 +101,7 @@ export interface SidecarRuntime {
   evolution: EvolutionApiService;
   contaAzul: ContaAzulService;
   openbot: OpenBotService;
+  bacenPix: BacenPixService;
   mcp: SidecarMcpServer;
   sandbox: BlingSandboxServer | null;
   olistSandbox: OlistSandboxServer | null;
@@ -109,6 +119,7 @@ export interface CreateSidecarOptions {
   mercadoLivreFetcher?: MlFetcher;
   evolutionFetcher?: EvolutionFetcher;
   openbotFetcher?: OpenBotFetcher;
+  bacenPixFetcher?: BacenPixFetcher;
 }
 
 const PUBLIC_SIDECAR_PATHS = new Set([
@@ -122,6 +133,8 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/webhooks/mercadopago",
   "/_sidecar/webhooks/mercadolivre",
   "/_sidecar/webhooks/evolution",
+  "/_sidecar/webhooks/pix",
+  "/_sidecar/webhooks/pix/pix",
 ]);
 
 function createDefaultStore(config: SidecarConfig): StorageAdapter {
@@ -244,6 +257,7 @@ export function createSidecarApp(
   );
   const contaAzul = new ContaAzulService(config, proxy, oauth);
   const openbot = new OpenBotService(config, store, options.openbotFetcher);
+  const bacenPix = new BacenPixService(config, store, rtc, options.bacenPixFetcher);
   const mcp = new SidecarMcpServer({
     config,
     store,
@@ -259,6 +273,19 @@ export function createSidecarApp(
     evolution,
     contaAzul,
     openbot,
+    bacenPix,
+  });
+
+  // Forward settled Bacen Pix payments to OpenBot routine when auto-forward is live
+  bacenPix.onPaymentReceived((tenantId, evt) => {
+    openbot.scheduleErpWebhookForward(tenantId, {
+      eventId: evt.endToEndId,
+      event: "pix.received",
+      date: evt.horario,
+      version: "2.11.0",
+      companyId: config.pixPsp,
+      data: evt,
+    });
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror and optional OpenBot routine bridge!
@@ -407,7 +434,7 @@ export function createSidecarApp(
       mode: config.gatewayMode,
       storageDriver: store.driver,
       notice:
-        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0), Receita Federal RTC calculators (MIT), and OpenBot (github.com/openbot-hub/openbot) over open MCP and signed webhook protocols. No affiliation or trademark ownership is claimed.",
+        "Unofficial open-source community project (MIT). Bling (https://www.bling.com.br/) is a trademark of LWSA S/A (CNPJ 02.351.877/0011-24). Olist ERP / Tiny (https://erp.olist.com/) is a trademark of Olist Servicos Digitais LTDA (CNPJ 18.552.346/0001-68). Conta Azul (https://contaazul.com/) is a trademark of Conta Azul Software Ltda. (CNPJ 05.206.246/0001-38) and Contaazul Instituicao de Pagamento Ltda. (CNPJ 47.381.104/0001-57). Mercado Pago (https://www.mercadopago.com.br/) is a trademark of Mercado Pago Instituicao de Pagamento Ltda. (CNPJ 10.573.521/0001-91). Mercado Livre (https://www.mercadolivre.com.br/) is operated in Brazil by Ebazar.com.br Ltda. (CNPJ 03.007.331/0001-41). Optional HTTP integrations with Evolution API (Apache 2.0), Receita Federal RTC calculators (MIT), Banco Central do Brasil Pix API OpenAPI spec (github.com/bacen/pix-api, Apache 2.0), and OpenBot (github.com/openbot-hub/openbot) over open MCP and signed webhook protocols. No affiliation, payment-institution status, or trademark ownership is claimed.",
       endpoints: {
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (Bling/Olist), /v1/* (Conta Azul), /Api/v3/* and /public-api/v3/*",
@@ -445,6 +472,12 @@ export function createSidecarApp(
         openbotSend: "/_sidecar/openbot/send",
         openbotDigest: "/_sidecar/openbot/dispatch-digest",
         openbotEvents: "/_sidecar/openbot/events",
+        webhooksPix: "/_sidecar/webhooks/pix",
+        pixStatus: "/_sidecar/pix/status",
+        pixCob: "/_sidecar/pix/cob",
+        pixCobV: "/_sidecar/pix/cobv",
+        pixCharges: "/_sidecar/pix/charges",
+        pixReceived: "/_sidecar/pix/received",
       },
     })
   );
@@ -1847,6 +1880,254 @@ export function createSidecarApp(
     }
   });
 
+  // --- Bacen Pix API v2.11.0 (Multi-PSP mTLS + OAuth2, Cob/CobV, Split Tributário RTC & Webhooks) ---
+  const handleBacenPixWebhook = async (c: Context) => {
+    if (c.req.query("token") !== undefined) {
+      return c.json(
+        {
+          error: "query_token_disallowed",
+          message:
+            "Bacen Pix webhook tokens must be sent in X-Pix-Webhook-Token or Authorization Bearer header, never in URL query strings.",
+        },
+        400
+      );
+    }
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    const authHeader = c.req.header("authorization") ?? "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
+    const tokenHeader = c.req.header("x-pix-webhook-token") ?? bearer;
+
+    try {
+      const result = await bacenPix.ingestWebhook({ tenantId, tokenHeader, rawBody });
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof BacenPixWebhookAuthError) {
+        return c.json({ error: "invalid_webhook_token", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_pix_webhook", message: errorMessage(err) }, 400);
+    }
+  };
+
+  app.post("/_sidecar/webhooks/pix", handleBacenPixWebhook);
+  app.post("/_sidecar/webhooks/pix/pix", handleBacenPixWebhook);
+
+  app.get("/_sidecar/pix/status", (c) => c.json(bacenPix.getStatus()));
+
+  app.get("/_sidecar/pix/psps", (c) => c.json({ psps: listPixPspPresets() }));
+
+  app.get("/_sidecar/pix/charges", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const rawKind = c.req.query("kind");
+    const kind = rawKind === "cob" || rawKind === "cobv" ? rawKind : undefined;
+    const charges = await store.listPixCharges(tenantId, {
+      kind,
+      status: c.req.query("status"),
+      orderNumber: c.req.query("order_number"),
+      limit: Number(c.req.query("limit") ?? 50),
+    });
+    return c.json({ count: charges.length, charges }, 200);
+  });
+
+  app.post("/_sidecar/pix/cob", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreateCobInput>;
+    if (typeof body.valor !== "number" || body.valor <= 0) {
+      return c.json({ error: "Required positive numeric field 'valor'." }, 400);
+    }
+    try {
+      const res = await bacenPix.createImmediateCharge({
+        ...body,
+        tenantId,
+        valor: body.valor,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      if (err instanceof BacenPixApiError) {
+        return c.json(
+          {
+            error: "bacen_pix_api_error",
+            type: err.type,
+            title: err.title,
+            detail: err.detail,
+            violacoes: err.violacoes,
+          },
+          (err.status >= 400 && err.status < 600 ? err.status : 502) as ContentfulStatusCode
+        );
+      }
+      return c.json({ error: "pix_cob_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/pix/cob/:txid", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.getImmediateCharge(tenantId, c.req.param("txid"));
+      return c.json(res, 200);
+    } catch (err) {
+      if (err instanceof BacenPixApiError) {
+        return c.json(
+          {
+            error: "bacen_pix_api_error",
+            title: err.title,
+            detail: err.detail,
+            violacoes: err.violacoes,
+          },
+          (err.status >= 400 && err.status < 600 ? err.status : 502) as ContentfulStatusCode
+        );
+      }
+      return c.json({ error: "pix_cob_get_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/pix/cobv", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreateCobVInput>;
+    if (typeof body.valor !== "number" || body.valor <= 0 || !body.dataDeVencimento || !body.devedor) {
+      return c.json(
+        { error: "Required fields for /cobv: 'valor' (>0), 'dataDeVencimento' (YYYY-MM-DD), and 'devedor'." },
+        400
+      );
+    }
+    try {
+      const res = await bacenPix.createDueDateCharge({
+        ...body,
+        tenantId,
+        valor: body.valor,
+        dataDeVencimento: body.dataDeVencimento,
+        devedor: body.devedor,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      if (err instanceof BacenPixApiError) {
+        return c.json(
+          {
+            error: "bacen_pix_api_error",
+            type: err.type,
+            title: err.title,
+            detail: err.detail,
+            violacoes: err.violacoes,
+          },
+          (err.status >= 400 && err.status < 600 ? err.status : 502) as ContentfulStatusCode
+        );
+      }
+      return c.json({ error: "pix_cobv_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/pix/received", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const nowIso = new Date().toISOString();
+    const defaultStart = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    try {
+      const res = await bacenPix.listReceivedPix({
+        tenantId,
+        inicio: c.req.query("inicio") ?? defaultStart,
+        fim: c.req.query("fim") ?? nowIso,
+        txid: c.req.query("txid"),
+        devolucaoPresente:
+          c.req.query("devolucaoPresente") !== undefined
+            ? c.req.query("devolucaoPresente") === "true"
+            : undefined,
+        finalidadeMED:
+          c.req.query("finalidadeMED") !== undefined
+            ? c.req.query("finalidadeMED") === "true"
+            : undefined,
+        itensPorPagina: Number(c.req.query("limit") ?? 50),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      if (err instanceof BacenPixApiError) {
+        return c.json(
+          { error: "bacen_pix_api_error", title: err.title, detail: err.detail },
+          (err.status >= 400 && err.status < 600 ? err.status : 502) as ContentfulStatusCode
+        );
+      }
+      return c.json({ error: "pix_received_failed", message: errorMessage(err) }, 502);
+    }
+  });
+
+  app.post("/_sidecar/pix/received/:e2eid/refund", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const e2eid = c.req.param("e2eid");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      valor?: number;
+      refundId?: string;
+      natureza?: "ORIGINAL" | "RETIRADA";
+      descricao?: string;
+    };
+    if (typeof body.valor !== "number" || body.valor <= 0) {
+      return c.json({ error: "Required positive numeric field 'valor'." }, 400);
+    }
+    try {
+      const res = await bacenPix.refundPix({
+        tenantId,
+        e2eid,
+        valor: body.valor,
+        refundId: body.refundId,
+        natureza: body.natureza,
+        descricao: body.descricao,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      if (err instanceof BacenPixApiError) {
+        return c.json(
+          { error: "bacen_pix_api_error", title: err.title, detail: err.detail, violacoes: err.violacoes },
+          (err.status >= 400 && err.status < 600 ? err.status : 502) as ContentfulStatusCode
+        );
+      }
+      return c.json({ error: "pix_refund_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/pix/webhook/configure", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      chave?: string;
+      webhookUrl?: string;
+      skipMtlsChecking?: boolean;
+    };
+    if (!body.webhookUrl) {
+      return c.json({ error: "Required 'webhookUrl' field." }, 400);
+    }
+    try {
+      const res = await bacenPix.configureWebhook({
+        tenantId,
+        chave: body.chave,
+        webhookUrl: body.webhookUrl,
+        skipMtlsChecking: body.skipMtlsChecking,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "pix_webhook_config_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/pix/sandbox/simulate-payment", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      txid?: string;
+      valor?: number;
+      endToEndId?: string;
+      pagadorNome?: string;
+    };
+    if (!body.txid) {
+      return c.json({ error: "Required 'txid' field." }, 400);
+    }
+    try {
+      const res = await bacenPix.simulateSandboxPayment({
+        tenantId,
+        txid: body.txid,
+        valor: body.valor,
+        endToEndId: body.endToEndId,
+        pagadorNome: body.pagadorNome,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "pix_sandbox_payment_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -2024,6 +2305,7 @@ export function createSidecarApp(
     evolution,
     contaAzul,
     openbot,
+    bacenPix,
     mcp,
     sandbox,
     olistSandbox,

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Bacen Pix API v2.11.0 Multi-PSP Gateway (`github.com/bacen/pix-api`)** (`src/providers/pix-psps.ts`, `src/modules/bacen-pix-service.ts`, `src/server.ts`, `src/modules/mcp-server.ts`, `src/modules/doctor.ts`, `src/modules/dashboard-ui.ts`):
+  - Declarative multi-PSP preset registry (`generic-bacen`, `efi`, `inter`, `bb`, `sicoob`, `itau`) with zero-dependency native `node:https` mTLS transport (`rejectUnauthorized: true`, PEM & PFX/P12 via file or base64 env) and Single-Flight OAuth 2.0 `client_credentials` lock + automatic `401` refresh & `429 Retry-After` retries + RFC 7807 error parser (`violacoes[]`).
+  - Official `v2.11.0` immediate (`PUT /cob/{txid}`) and due-date (`PUT /cobv/{txid}`) charges, EMVCo BR Code (Pix Copia e Cola) generator with CRC16-CCITT checksum, **alphanumeric CNPJ** support (IN RFB 2229/2024, `^[0-9A-Z]{14}$`), and **Split Tributário (`cob.tributo` / `valorLiquidoEstimado`)** integrated directly with `RtcBridgeService` (`autoTaxSplit: true`).
+  - Official Bacen webhooks (`POST /_sidecar/webhooks/pix` & `/_sidecar/webhooks/pix/pix`) supporting `WebhookPix` (`pix[]`), `WebhookCob` (`cobs[]`), `WebhookCobV` (`cobsv[]` including `CONCLUIDA_POR_OUTRO_ARRANJO`), PSP registration handshakes, `endToEndId` deduplication, unified ERP reconciliation in `sync_payments` (`provider="bacen-pix"` → `vw_payment_reconciliation`), and OpenBot `erp.pix.received` forwarding.
+  - Full `pix_charges` persistence in SQLite and PostgreSQL/Supabase (with RLS), 4 new MCP tools (`erp_pix_status`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund` — **33 total MCP tools**), X.509 mTLS certificate expiration inspection in `erp-sidecar doctor`, and a dedicated **Pix Bacen · v2.11** tab in `/_sidecar/ui`.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

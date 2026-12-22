@@ -1283,6 +1283,11 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2 6.5h12M5 9.5h3"/></svg>
             <span>Mercado Pago</span>
           </button>
+          <button class="tab-btn" data-tab="pix" data-title="Pix Bacen v2.11.0 — Multi-PSP, mTLS &amp; Split Tributário">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l5.5 6L8 14 2.5 8 8 2z"/><path d="M5.5 8h5"/></svg>
+            <span>Pix Bacen · v2.11</span>
+            <span class="nav-count accent empty-zero" id="navPixCount">0</span>
+          </button>
           <button class="tab-btn" data-tab="evo" data-title="WhatsApp (Evolution API v2)">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 12.5l.8-2.6A5.2 5.2 0 118 13.2a5.2 5.2 0 01-2.5-.6L3 12.5z"/></svg>
             <span>WhatsApp · Evolution</span>
@@ -1306,7 +1311,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <button class="tab-btn" data-tab="mcp" data-title="MCP Nativo &amp; Métricas Prometheus">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 5L2 8l3 3M11 5l3 3-3 3M9 3.5l-2 9"/></svg>
             <span>MCP &amp; Integrações</span>
-            <span class="nav-count" id="navMcpCount">29</span>
+            <span class="nav-count" id="navMcpCount">33</span>
           </button>
           <button class="tab-btn" data-tab="openbot" data-title="OpenBot — Webhook Routines, MCP &amp; Skill">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="11" height="9" rx="2"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><path d="M8 1.5v2"/></svg>
@@ -1590,6 +1595,56 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           </div>
         </section>
 
+        <!-- TAB: PIX BACEN v2.11.0 -->
+        <section id="tab-pix" class="panel">
+          <div class="split-wide">
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Cobranças Pix Padrão Bacen <span class="box-subtitle">bacen/pix-api v2.11.0 · pix_charges</span></div>
+                <div class="cmd-strip">
+                  <button id="btnPixRefresh" class="ghost small" type="button">Atualizar</button>
+                </div>
+              </div>
+              <div class="box-body flush">
+                <div id="pixStatusStrip"></div>
+                <div id="pixChargesWrap" class="empty">Nenhuma cobrança Pix Bacen gerada ainda. Crie uma cobrança <code>/cob</code> ou <code>/cobv</code> ao lado para testar EMVCo BR Code e Split Tributário (CBS/IBS).</div>
+              </div>
+            </div>
+
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Emitir Cobrança Pix <span class="box-subtitle">mTLS + Split Tributário RTC</span></div>
+              </div>
+              <div class="box-body">
+                <div class="form-row">
+                  <select id="pixKind" style="width:120px;">
+                    <option value="cob">/cob (Imediata)</option>
+                    <option value="cobv">/cobv (Venc.)</option>
+                  </select>
+                  <input id="pixOrderNum" value="${defaultOrderSample}" placeholder="Nº Pedido ERP" class="mono" style="flex:1;" />
+                  <input id="pixValor" type="number" step="0.01" value="500.00" placeholder="Valor R$" class="mono" style="width:110px;" />
+                </div>
+                <div class="form-row">
+                  <input id="pixDebtorName" value="Empresa Exemplo Ltda" placeholder="Nome do devedor" style="flex:1;" />
+                  <input id="pixDebtorDoc" value="12ABC345000199" placeholder="CPF ou CNPJ (alfanumérico)" class="mono" style="width:170px;" />
+                </div>
+                <div class="form-row">
+                  <label class="toggle-check" style="font-size:12px;">
+                    <input id="pixAutoTaxSplit" type="checkbox" checked />
+                    <span>Split Tributário v2.11 (CBS + IBS via RTC)</span>
+                  </label>
+                  <button id="btnPixCreate" class="primary small" type="button" style="margin-left:auto;">Gerar Cobrança Pix</button>
+                </div>
+                <div id="pixCreateSummary"></div>
+                <details class="raw-json" id="pixJsonDetails">
+                  <summary>Resposta JSON (OpenAPI Bacen v2.11.0)</summary>
+                  <pre id="pixOut">Gere uma cobrança Pix imediata (/cob) ou com vencimento (/cobv) para visualizar o EMVCo BR Code (CRC16-CCITT), tributo.cbs/ibs e valorLiquidoEstimado.</pre>
+                </details>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- TAB: EVOLUTION API -->
         <section id="tab-evo" class="panel">
           <div class="split">
@@ -1854,7 +1909,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         <a href="https://contaazul.com/" target="_blank" rel="noreferrer">Conta Azul</a> à <strong>Conta Azul Software Ltda.</strong> (CNPJ <code>05.206.246/0001-38</code>) e <strong>Contaazul Instituição de Pagamento Ltda.</strong> (CNPJ <code>47.381.104/0001-57</code>);
         <a href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">Mercado Pago</a> à <strong>Mercado Pago Instituição de Pagamento Ltda.</strong> (CNPJ <code>10.573.521/0001-91</code>);
         <a href="https://www.mercadolivre.com.br/" target="_blank" rel="noreferrer">Mercado Livre</a> é operado no Brasil pela <strong>Ebazar.com.br Ltda.</strong> (CNPJ <code>03.007.331/0001-41</code>).
-        Integrações opcionais via HTTP/protocolos abertos com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0), APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a> e <a href="https://github.com/openbot-hub/openbot" target="_blank" rel="noreferrer">OpenBot</a> (MCP &amp; Webhooks). Sem vínculo oficial ou direitos sobre marcas de terceiros.
+        Integrações opcionais via HTTP/protocolos abertos com <a href="https://docs.evolutionfoundation.com.br/" target="_blank" rel="noreferrer">Evolution API</a> (Apache 2.0), APIs MIT da <a href="https://github.com/ReceitaFederal" target="_blank" rel="noreferrer">Receita Federal do Brasil</a>, especificação pública <a href="https://github.com/bacen/pix-api" target="_blank" rel="noreferrer">API Pix do Banco Central do Brasil</a> (Apache 2.0) e <a href="https://github.com/openbot-hub/openbot" target="_blank" rel="noreferrer">OpenBot</a> (MCP &amp; Webhooks). Sem vínculo oficial, atuação como instituição de pagamento ou direitos sobre marcas de terceiros.
       </footer>
     </div>
   </div>
@@ -2370,6 +2425,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       if (tabName === "ca" && ACTIVE_PROVIDER === "conta-azul-v2") loadContaAzulFinancial();
       if (tabName === "ml") loadMlPanel();
       if (tabName === "mp") loadMpReconciliation();
+      if (tabName === "pix") loadPixPanel();
       if (tabName === "evo") loadEvoMessages();
       if (tabName === "mcp" && !window.__mcpToolsLoaded) loadMcpTools();
       if (tabName === "openbot") loadOpenBotPanel();
@@ -2391,6 +2447,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
       { label: "Conta Azul API v2 — Financeiro & NFS-e", group: "Painel · 3", run: () => activateTab("ca") },
       { label: "Mercado Livre — Stock Drift & Q&A", group: "Painel · 4", run: () => activateTab("ml") },
       { label: "Mercado Pago — Conciliação & PIX", group: "Painel · 5", run: () => activateTab("mp") },
+      { label: "Pix Bacen v2.11.0 — Multi-PSP, mTLS & Split Tributário", group: "Painel", run: () => activateTab("pix") },
       { label: "WhatsApp · Evolution API v2", group: "Painel · 6", run: () => activateTab("evo") },
       { label: "Reforma Tributária — Auditoria NCM & IBS/CBS", group: "Painel · 7", run: () => activateTab("rtc") },
       { label: "Pós-Venda / Lookup Zero-Quota", group: "Painel · 8", run: () => activateTab("assist") },
@@ -2887,6 +2944,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
 
     function classifyMcpTool(name) {
       if (name.startsWith("erp_openbot_")) return "OpenBot";
+      if (name.startsWith("erp_pix_")) return "Pix Bacen";
       if (name.startsWith("erp_ca_")) return "Conta Azul";
       if (name.startsWith("erp_ml_")) return "ML";
       if (name.startsWith("erp_mp_")) return "MP";
@@ -3067,6 +3125,104 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         $("obDispatchSummary").innerHTML = "";
         $("obOut").textContent = "Erro: " + err.message;
         $("obJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
+    async function loadPixPanel() {
+      try {
+        const [st, listRes] = await Promise.all([
+          apiFetch("/_sidecar/pix/status"),
+          apiFetch("/_sidecar/pix/charges?limit=25"),
+        ]);
+        const charges = listRes.charges || [];
+        setNavCount("navPixCount", charges.length);
+        $("pixStatusStrip").innerHTML =
+          "<div class='summary-strip'>" +
+          "<span>Spec: <strong>v" + esc(st.specVersion || "2.11.0") + "</strong></span>" +
+          "<span>PSP: <strong>" + esc(st.psp || "generic-bacen") + "</strong></span>" +
+          "<span>Modo: <strong>" + esc(st.mode || "sandbox") + "</strong></span>" +
+          "<span>mTLS: <strong>" + (st.hasMtlsCertificate ? "ATIVO" : "sandbox") + "</strong></span>" +
+          "<span>Split Tributário: <strong style='color:var(--ok);'>ON</strong></span>" +
+          "</div>";
+
+        if (!charges.length) {
+          $("pixChargesWrap").innerHTML = '<div class="empty">Nenhuma cobrança Pix Bacen gerada ainda.</div>';
+          return;
+        }
+
+        $("pixChargesWrap").innerHTML =
+          "<div class='table-wrap'><table><thead><tr><th class='mono'>TXID</th><th>Tipo</th><th class='num'>Bruto</th><th class='num'>Split (CBS+IBS)</th><th class='num'>Líquido</th><th>Status</th><th>Ação</th></tr></thead><tbody>" +
+          charges.map((ch) => {
+            const split = Number(ch.cbsAmount || 0) + Number(ch.ibsAmount || 0);
+            const cls = ch.status === "CONCLUIDA" || ch.status === "CONCLUIDA_POR_OUTRO_ARRANJO" ? "ok" : (ch.status === "ATIVA" ? "accent" : "warn");
+            const safeTx = esc(ch.txid);
+            const payBtn = st.mode === "sandbox" && ch.status === "ATIVA"
+              ? "<button class='small primary' type='button' data-txid='" + safeTx + "' onclick='simulateSandboxPixPayment(this.dataset.txid)'>Simular Pago</button>"
+              : "<span class='mono' style='color:var(--text-muted);'>" + esc(ch.endToEndId ? ch.endToEndId.slice(0, 12) + "…" : "-") + "</span>";
+            return "<tr><td class='mono'>" + esc(ch.txid.slice(0, 16)) + "…</td><td class='mono'>" + esc(ch.kind) +
+              "</td><td class='num'>" + esc(fmtMoney(ch.amount)) + "</td><td class='num'>" + esc(fmtMoney(split)) +
+              "</td><td class='num'>" + esc(fmtMoney(ch.estimatedNetAmount)) +
+              "</td><td><span class='tag " + cls + "'>" + esc(ch.status) + "</span></td><td>" + payBtn + "</td></tr>";
+          }).join("") + "</tbody></table></div>";
+      } catch (err) { showToast(err.message, true); }
+    }
+
+    window.simulateSandboxPixPayment = async function(txid) {
+      try {
+        showToast("Liquidando Pix " + txid.slice(0, 12) + "… no sandbox Bacen...");
+        const res = await apiFetch("/_sidecar/pix/sandbox/simulate-payment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ txid }),
+        });
+        $("pixOut").textContent = JSON.stringify(res, null, 2);
+        showToast("Pix liquidado! e2eId=" + res.endToEndId.slice(0, 16) + "… · Líquido R$ " + res.valorLiquido);
+        await loadPixPanel();
+      } catch (err) { showToast(err.message, true); }
+    };
+
+    $("btnPixRefresh").addEventListener("click", loadPixPanel);
+
+    $("btnPixCreate").addEventListener("click", async () => {
+      try {
+        const kind = $("pixKind").value;
+        const valor = Number($("pixValor").value || 100);
+        const orderNumber = $("pixOrderNum").value.trim() || undefined;
+        const nome = $("pixDebtorName").value.trim() || "Cliente Exemplo";
+        const docRaw = $("pixDebtorDoc").value.trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+        const autoTaxSplit = $("pixAutoTaxSplit").checked;
+        const devedor = docRaw.length === 11 ? { nome, cpf: docRaw } : { nome, cnpj: docRaw || "12ABC345000199" };
+
+        const endpoint = kind === "cobv" ? "/_sidecar/pix/cobv" : "/_sidecar/pix/cob";
+        const dueDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+        const payload = kind === "cobv"
+          ? { valor, orderNumber, dataDeVencimento: dueDate, devedor, autoTaxSplit }
+          : { valor, orderNumber, devedor, autoTaxSplit };
+
+        showToast("Emitindo cobrança Pix Bacen (" + kind + ")...");
+        const res = await apiFetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const brCode = res.pixCopiaECola || "";
+        const ch = res.charge || {};
+        $("pixCreateSummary").innerHTML =
+          "<div class='kv-grid cols-3'>" +
+          "<div class='kv-item'><div class='kv-label'>Valor Bruto</div><div class='kv-val'>" + esc(fmtMoney(ch.amount || valor)) + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Split (CBS + IBS)</div><div class='kv-val'>" + esc(fmtMoney(Number(ch.cbsAmount || 0) + Number(ch.ibsAmount || 0))) + "</div></div>" +
+          "<div class='kv-item'><div class='kv-label'>Líquido Estimado</div><div class='kv-val'>" + esc(fmtMoney(ch.estimatedNetAmount || valor)) + "</div></div>" +
+          "</div>" +
+          (brCode ? "<div class='reply-box' style='display:flex;align-items:center;justify-content:space-between;gap:8px;'><span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'>" + esc(brCode) + "</span><button class='small copy-mini' type='button' onclick='copyText(" + JSON.stringify(brCode) + ", this)'>Copiar BR Code</button></div>" : "");
+        $("pixOut").textContent = JSON.stringify(res, null, 2);
+        $("pixJsonDetails").open = false;
+        showToast("Cobrança Pix emitida (txid " + res.txid.slice(0, 14) + "…).");
+        await loadPixPanel();
+      } catch (err) {
+        $("pixCreateSummary").innerHTML = "";
+        $("pixOut").textContent = "Erro: " + err.message;
+        $("pixJsonDetails").open = true;
         showToast(err.message, true);
       }
     });

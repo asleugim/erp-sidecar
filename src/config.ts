@@ -108,6 +108,27 @@ const configSchema = z.object({
   openbotTimeoutMs: numberFromEnv(5000).pipe(z.number().int().min(500).max(30000)),
   openbotRetryBaseDelayMs: numberFromEnv(400).pipe(z.number().int().min(0).max(30000)),
 
+  // Optional Bacen Pix API v2.11.0 (multi-PSP mTLS + OAuth2 client_credentials + Tax Split)
+  pixPsp: z.string().min(1).default("generic-bacen"),
+  pixBaseUrl: z.string().url().optional(),
+  pixOauthTokenUrl: z.string().url().optional(),
+  pixClientId: z.string().optional(),
+  pixClientSecret: z.string().optional(),
+  pixDefaultKey: z.string().optional(),
+  pixMerchantName: z.string().min(1).default("ERP SIDECAR"),
+  pixMerchantCity: z.string().min(1).default("SAO PAULO"),
+  pixCertPath: z.string().optional(),
+  pixKeyPath: z.string().optional(),
+  pixPfxPath: z.string().optional(),
+  pixPfxPassphrase: z.string().optional(),
+  pixCaPath: z.string().optional(),
+  pixCertPemBase64: z.string().optional(),
+  pixKeyPemBase64: z.string().optional(),
+  pixPfxBase64: z.string().optional(),
+  pixBbDevAppKey: z.string().optional(),
+  pixWebhookToken: z.string().optional(),
+  pixTimeoutMs: numberFromEnv(10000).pipe(z.number().int().min(500).max(60000)),
+
   adminKey: z.string().min(1).optional(),
   tenantApiKeys: z.record(z.string().min(1), z.string().min(1)).default({}),
   allowedTenants: z.array(z.string().min(1)).default([]),
@@ -392,6 +413,59 @@ export function loadConfig(
     openbotTimeoutMs: overrides.openbotTimeoutMs ?? env.OPENBOT_TIMEOUT_MS,
     openbotRetryBaseDelayMs:
       overrides.openbotRetryBaseDelayMs ?? env.OPENBOT_RETRY_BASE_DELAY_MS,
+
+    pixPsp: overrides.pixPsp ?? env.PIX_PSP ?? "generic-bacen",
+    pixBaseUrl:
+      overrides.pixBaseUrl !== undefined ? overrides.pixBaseUrl : env.PIX_BASE_URL || undefined,
+    pixOauthTokenUrl:
+      overrides.pixOauthTokenUrl !== undefined
+        ? overrides.pixOauthTokenUrl
+        : env.PIX_OAUTH_TOKEN_URL || undefined,
+    pixClientId:
+      overrides.pixClientId !== undefined ? overrides.pixClientId : env.PIX_CLIENT_ID || undefined,
+    pixClientSecret:
+      overrides.pixClientSecret !== undefined
+        ? overrides.pixClientSecret
+        : env.PIX_CLIENT_SECRET || undefined,
+    pixDefaultKey:
+      overrides.pixDefaultKey !== undefined
+        ? overrides.pixDefaultKey
+        : env.PIX_DEFAULT_KEY || undefined,
+    pixMerchantName: overrides.pixMerchantName ?? env.PIX_MERCHANT_NAME ?? "ERP SIDECAR",
+    pixMerchantCity: overrides.pixMerchantCity ?? env.PIX_MERCHANT_CITY ?? "SAO PAULO",
+    pixCertPath:
+      overrides.pixCertPath !== undefined ? overrides.pixCertPath : env.PIX_CERT_PATH || undefined,
+    pixKeyPath:
+      overrides.pixKeyPath !== undefined ? overrides.pixKeyPath : env.PIX_KEY_PATH || undefined,
+    pixPfxPath:
+      overrides.pixPfxPath !== undefined ? overrides.pixPfxPath : env.PIX_PFX_PATH || undefined,
+    pixPfxPassphrase:
+      overrides.pixPfxPassphrase !== undefined
+        ? overrides.pixPfxPassphrase
+        : env.PIX_PFX_PASSPHRASE || undefined,
+    pixCaPath:
+      overrides.pixCaPath !== undefined ? overrides.pixCaPath : env.PIX_CA_PATH || undefined,
+    pixCertPemBase64:
+      overrides.pixCertPemBase64 !== undefined
+        ? overrides.pixCertPemBase64
+        : env.PIX_CERT_PEM_BASE64 || undefined,
+    pixKeyPemBase64:
+      overrides.pixKeyPemBase64 !== undefined
+        ? overrides.pixKeyPemBase64
+        : env.PIX_KEY_PEM_BASE64 || undefined,
+    pixPfxBase64:
+      overrides.pixPfxBase64 !== undefined
+        ? overrides.pixPfxBase64
+        : env.PIX_PFX_BASE64 || undefined,
+    pixBbDevAppKey:
+      overrides.pixBbDevAppKey !== undefined
+        ? overrides.pixBbDevAppKey
+        : env.PIX_BB_DEV_APP_KEY || undefined,
+    pixWebhookToken:
+      overrides.pixWebhookToken !== undefined
+        ? overrides.pixWebhookToken
+        : env.PIX_WEBHOOK_TOKEN || undefined,
+    pixTimeoutMs: overrides.pixTimeoutMs ?? env.PIX_TIMEOUT_MS,
 
     adminKey:
       overrides.adminKey !== undefined
