@@ -5,6 +5,23 @@ All notable changes to **ERP Sidecar** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-22
+
+### Added
+- **Native agentes.chat Integration (ADR 0106 Routine Hooks, ADR 0186 Custom MCP Connector, Approvals & Skills URL — Pure MIT)** (`src/modules/agentes-chat-service.ts`, `src/storage/crypto.ts`, `src/server.ts`, `src/modules/mcp-server.ts`, `src/modules/doctor.ts`, `src/cli.ts`, `src/modules/dashboard-ui.ts`, `integrations/agentes-chat/`):
+  - Routine Hook bridge implementing `POST /api/hooks/<43-char-token>` with fail-closed URL validation and automatic `/api/hooks/[REDACTED]` redaction, `Idempotency-Key` (24h dedup), `X-Event-Type` & `X-Event-Key` headers, optional `X-Agentes-Signature: sha256=<hex>` direct-raw-body HMAC-SHA256 verification, `groupBy` dot-path envelopes (`tenantId` / `groupKey`), 256 KiB hard body limit, 16,000-char `bodyTruncationWarning`, `{ runId, duplicate }` parsing, and idempotent `429`/`503`/`504` retries.
+  - Real-time ERP webhook & Bacen Pix settlement auto-forwarding plus zero-quota operational digest (`POST /_sidecar/agentes-chat/digest`) and manual replay (`POST /_sidecar/agentes-chat/deliveries/:idempotencyKey/retry`).
+  - Full `agentes_chat_deliveries` persistence in SQLite and PostgreSQL/Supabase (21 tables with RLS in `integrations/sql/postgres-supabase-schema.sql`).
+  - Four new MCP tools (`erp_agentes_chat_status`, `erp_agentes_chat_send_event`, `erp_agentes_chat_send_digest`, `erp_agentes_chat_deliveries` — **37 total MCP tools**), `erp-sidecar agentes-chat-config [--json]` CLI command, zero-leak `integration.agentes_chat` check in `erp-sidecar doctor`, and a dedicated **agentes.chat** tab (`A` shortcut) in `/_sidecar/ui`.
+  - Ready-to-import assets: URL-importable `integrations/agentes-chat/skills/erp-sidecar/SKILL.md`, `integrations/agentes-chat/connector.template.json` (with 22 read-only / 3 sync / 12 human-approval tool split verified in CI), and `integrations/agentes-chat/README.md`.
+- **Enterprise Runtime Hardening & Observability** (`src/server.ts`, `src/core/proxy.ts`, `src/core/metrics.ts`, `src/cli.ts`, `src/storage/sqlite-store.ts`, `src/storage/postgres-store.ts`, `Dockerfile`):
+  - Kubernetes readiness probe (`GET /_sidecar/ready`) with storage health checks, graceful drain mode (`beginDrain()` / `isDraining()`), `SHUTDOWN_TIMEOUT_MS`, HTTP keep-alive/header/request timeouts, and container `HEALTHCHECK`.
+  - `AbortController` upstream HTTP timeouts (`UPSTREAM_TIMEOUT_MS` → `504 Gateway Timeout`), `X-Request-Id` correlation & sanitization, security headers (`CSP`, `nosniff`, `frame-ancestors 'none'`), `413 Payload Too Large` body guard (`MAX_REQUEST_BODY_BYTES`), structured JSON `404`/`500` & secret-free access logs (`LOG_FORMAT`).
+  - Prometheus/OpenMetrics HTTP latency histograms & Node.js runtime gauges, SQLite WAL/`busy_timeout`/`foreign_keys` PRAGMAs, PostgreSQL `pool.on("error")` & `statement_timeout`, and bounded `contaAzulWatermarks`.
+
+### Security & Supply Chain
+- **SLSA Level 3 Release Provenance & CODEOWNERS** (`.github/workflows/signed-release.yml`, `.github/CODEOWNERS`): added `slsa-framework/slsa-github-generator` (`generator_generic_slsa3.yml`) + GitHub build provenance attestations alongside Sigstore Cosign keyless signatures.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added
