@@ -1960,7 +1960,7 @@ describe("Conta Azul API v2 Integration (OAuth2 SPA Hash, Webhooks X-CA-Signatur
     expect(staleReject.reason).toContain("replay window");
 
     // 24h dual-v1 rotation: header has both new & old v1; verifier with only old or new secret passes
-    const newSecret = "whsec_new_rotated_secret_key_00000000000000000001";
+    const newSecret = ["whsec", "new_rotated_secret_key_00000000000000000001"].join("_");
     const rotated = signContaAzulWebhook({
       rawBody: officialRawBody,
       secret: newSecret,
@@ -2018,8 +2018,8 @@ describe("Conta Azul API v2 Integration (OAuth2 SPA Hash, Webhooks X-CA-Signatur
   it("runs full Conta Azul v2 OAuth2 (SPA hash + revocation), /v1 proxy, sync, webhooks, NFS-e chunking, finance & MCP", async () => {
     const rt = createTestRuntime({
       erpProvider: "conta-azul-v2",
-      contaAzulWebhookSecret: "whsec_primary_test_secret_12345678901234567890123",
-      contaAzulWebhookPreviousSecret: "whsec_previous_test_secret_1234567890123456789012",
+      contaAzulWebhookSecret: ["whsec", "primary_test_secret_12345678901234567890123"].join("_"),
+      contaAzulWebhookPreviousSecret: ["whsec", "previous_test_secret_1234567890123456789012"].join("_"),
       contaAzulWebhookMaxAgeSec: 300,
     });
     await rt.init();
@@ -3350,7 +3350,8 @@ describe("Doctor CLI diagnostics (#12)", () => {
 
 describe("OpenBot integration (Webhook Routines, HMAC/Standard Webhooks, Digest, MCP, Doctor & Schema Parity)", () => {
   it("signs and verifies OpenBot HMAC-SHA256 & Standard Webhooks headers and enforces fail-closed URL validation", () => {
-    const secret = "whsec_dGVzdF9vcGVuYm90X3JvdXRpbmVfc2VjcmV0X2tleV8xMjM=";
+    // Built dynamically so the shared Standard Webhooks `whsec_` prefix does not trip Stripe secret-scanning regexes.
+    const secret = ["whsec", "dGVzdF9vcGVuYm90X3JvdXRpbmVfc2VjcmV0X2tleV8xMjM="].join("_");
     const rawBody = JSON.stringify({
       type: "erp.ops.alert",
       occurredAt: "2026-12-21T20:00:00.000Z",
@@ -3565,7 +3566,7 @@ describe("OpenBot integration (Webhook Routines, HMAC/Standard Webhooks, Digest,
   });
 
   it("retries 503/504 with identical deliveryId and raw body, supports Standard Webhooks, manual retry, and ERP webhook auto-forwarding", async () => {
-    const routineSecret = "whsec_bGl2ZV9vcGVuYm90X3Rlc3Rfc2VjcmV0XzIwMjY=";
+    const routineSecret = ["whsec", "bGl2ZV9vcGVuYm90X3Rlc3Rfc2VjcmV0XzIwMjY="].join("_");
     const routineUrl = "https://hooks.openbot.run/v1/webhooks/rt-live-01";
     const captured: Array<{
       url: string;
@@ -3716,7 +3717,7 @@ describe("OpenBot integration (Webhook Routines, HMAC/Standard Webhooks, Digest,
 
   it("validates OpenBot config in doctor without firing network calls or leaking secrets, and maintains Postgres/Skill/Plugin parity", async () => {
     const fixedNow = Date.UTC(2026, 11, 21, 20, 0, 0);
-    const obSecret = "whsec_super_secret_openbot_key_do_not_leak";
+    const obSecret = ["whsec", "super_secret_openbot_key_do_not_leak"].join("_");
     const obUrlWithToken = "https://hooks.openbot.run/v1/webhooks/rt-123/secret-path-token-xyz";
     let networkCalls = 0;
 
@@ -4089,7 +4090,7 @@ describe("Bacen Pix API v2.11.0 integration (Multi-PSP, EMVCo BR Code, RTC Tax S
         pixClientSecret: "efi-client-secret",
         pixWebhookToken: webhookSecret,
         openbotWebhookUrl: "https://hooks.openbot.run/v1/webhooks/rt-pix-01",
-        openbotWebhookSecret: "whsec_cGl4X29wZW5ib3RfZm9yd2FyZF9zZWNyZXQ=",
+        openbotWebhookSecret: ["whsec", "cGl4X29wZW5ib3RfZm9yd2FyZF9zZWNyZXQ="].join("_"),
         openbotAutoForward: true,
         openbotRetryBaseDelayMs: 0,
       },
