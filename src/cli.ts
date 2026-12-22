@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, type SidecarConfig } from "./config.js";
+import { buildCodexIntegrationBundle } from "./modules/codex-config.js";
 import { formatDoctorReport, runDoctor } from "./modules/doctor.js";
 import { runHomologationFlow } from "./modules/homologation-runner.js";
 import { OpenBotService } from "./modules/openbot-service.js";
@@ -133,12 +134,13 @@ async function main(): Promise<void> {
     console.log(`Usage: erp-sidecar <command> [options]
 
 Commands:
-  start        Start the HTTP gateway, Web Dashboard (/_sidecar/ui), MCP HTTP & Sandbox
-  mcp          Run native MCP server over stdio (Claude Desktop / Claude Code / Cursor)
-  homologate   Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
+  start          Start the HTTP gateway, Web Dashboard (/_sidecar/ui), MCP HTTP & Sandbox
+  mcp            Run native MCP server over stdio (Claude Desktop / Claude Code / Codex / Grok Build / OpenBot / Antigravity)
+  homologate     Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
   sync           Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
   doctor         Run non-destructive health & security diagnostics (env, storage, OAuth2, integrations)
   openbot-config Print ready-to-use OpenBot MCP, Agent Skill & Webhook Routine configuration
+  codex-config   Print ready-to-use Codex CLI (~/.codex/config.toml) & codex mcp add snippets
 
 Options:
   --provider <bling-v3|olist-v3|conta-azul-v2> Override ERP_PROVIDER (default "bling-v3")
@@ -192,6 +194,30 @@ Options:
       for (const line of (bundle.webhookRoutines as { envVars: string[] }).envVars) {
         console.log(`   ${line}`);
       }
+      console.log("=======================================================================");
+    }
+    return;
+  }
+
+  if (command === "codex-config") {
+    const config = loadConfig(process.env, overrides);
+    const bundle = buildCodexIntegrationBundle(config, { tenantId });
+    if (json) {
+      console.log(JSON.stringify(bundle, null, 2));
+    } else {
+      console.log("ERP Sidecar — Codex CLI Integration (~/.codex/config.toml)");
+      console.log("=======================================================================");
+      console.log("1) Quick CLI Add (stdio):");
+      console.log(`   ${bundle.cliAddStdio}`);
+      console.log("");
+      console.log("2) ~/.codex/config.toml (stdio):");
+      console.log(bundle.stdioToml);
+      console.log("");
+      console.log("3) ~/.codex/config.toml (Streamable HTTP):");
+      console.log(bundle.httpToml);
+      console.log("");
+      console.log("4) Shared Agent Skill (Codex + OpenBot):");
+      console.log("   cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar/SKILL.md");
       console.log("=======================================================================");
     }
     return;

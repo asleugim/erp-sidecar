@@ -1,0 +1,19 @@
+# ERP Sidecar — Codex CLI MCP configuration
+# Copy into ~/.codex/config.toml (global) or .codex/config.toml (project-scoped).
+
+# Option 1 — Local stdio MCP server (zero-config sandbox)
+[mcp_servers.erp-sidecar]
+command = "npx"
+args = ["-y", "erp-sidecar", "mcp", "--provider", "bling-v3", "--mode", "sandbox", "--tenant", "default"]
+
+[mcp_servers.erp-sidecar.env]
+ERP_PROVIDER = "bling-v3"
+GATEWAY_MODE = "sandbox"
+
+# Option 2 — Remote / Docker Streamable HTTP MCP server (uncomment to use instead of Option 1)
+# [mcp_servers.erp-sidecar]
+# url = "http://127.0.0.1:8080/_sidecar/mcp"
+# bearer_token_env_var = "SIDECAR_ADMIN_KEY"
+#
+# [mcp_servers.erp-sidecar.http_headers]
+# "X-Tenant-Id" = "default"

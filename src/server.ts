@@ -33,6 +33,7 @@ import {
   type CreateCobInput,
   type CreateCobVInput,
 } from "./modules/bacen-pix-service.js";
+import { buildCodexIntegrationBundle } from "./modules/codex-config.js";
 import { ContaAzulSandboxServer } from "./modules/conta-azul-sandbox-server.js";
 import { ContaAzulService } from "./modules/conta-azul-service.js";
 import { renderDashboardHtml } from "./modules/dashboard-ui.js";
@@ -472,6 +473,7 @@ export function createSidecarApp(
         openbotSend: "/_sidecar/openbot/send",
         openbotDigest: "/_sidecar/openbot/dispatch-digest",
         openbotEvents: "/_sidecar/openbot/events",
+        codexConfig: "/_sidecar/codex/config",
         webhooksPix: "/_sidecar/webhooks/pix",
         pixStatus: "/_sidecar/pix/status",
         pixCob: "/_sidecar/pix/cob",
@@ -1783,6 +1785,13 @@ export function createSidecarApp(
     const reqUrl = new URL(c.req.url);
     const baseUrl = c.req.query("base_url")?.trim() || reqUrl.origin;
     return c.json(openbot.buildIntegrationBundle({ baseUrl, tenantId }), 200);
+  });
+
+  app.get("/_sidecar/codex/config", (c) => {
+    const tenantId = resolveTenantId(c);
+    const reqUrl = new URL(c.req.url);
+    const baseUrl = c.req.query("base_url")?.trim() || reqUrl.origin;
+    return c.json(buildCodexIntegrationBundle(config, { baseUrl, tenantId }), 200);
   });
 
   app.get("/_sidecar/openbot/events", async (c) => {

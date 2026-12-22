@@ -1789,7 +1789,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
           <div class="split">
             <div class="box">
               <div class="box-header">
-                <div class="box-title">MCP Nativo via stdio <span class="box-subtitle">Claude / Cursor / Antigravity</span></div>
+                <div class="box-title">MCP Nativo via stdio <span class="box-subtitle">Claude / Grok Build / Antigravity</span></div>
                 <button class="ghost small" type="button" onclick="copyPre('mcpStdioSnippet', this)">Copiar</button>
               </div>
               <div class="box-body">
@@ -1823,6 +1823,27 @@ Content-Type: application/json
 
 {"jsonrpc":"2.0","id":1,"method":"tools/list"}</pre>
               </div>
+            </div>
+          </div>
+
+          <div class="box">
+            <div class="box-header">
+              <div class="box-title">Codex CLI <span class="box-subtitle">~/.codex/config.toml · codex mcp add</span></div>
+              <div class="cmd-strip">
+                <button class="ghost small" type="button" onclick="copyPre('mcpCodexTomlSnippet', this)">Copiar TOML</button>
+              </div>
+            </div>
+            <div class="box-body">
+              <div class="code-head">
+                <span>Adicione ao <code>~/.codex/config.toml</code> (ou rode <code>npx -y erp-sidecar codex-config</code>):</span>
+              </div>
+              <pre id="mcpCodexTomlSnippet">[mcp_servers.erp-sidecar]
+command = "npx"
+args = ["-y", "erp-sidecar", "mcp", "--provider", "${options.provider}", "--mode", "${options.mode}"]
+
+[mcp_servers.erp-sidecar.env]
+ERP_PROVIDER = "${options.provider}"
+GATEWAY_MODE = "${options.mode}"</pre>
             </div>
           </div>
 

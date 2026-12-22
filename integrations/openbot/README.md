@@ -5,7 +5,7 @@
 ERP Sidecar integrates with **OpenBot** across three complementary surfaces:
 
 1. **Native MCP Server (`stdio` or Streamable HTTP `/_sidecar/mcp`)** — gives OpenBot agents 29 rate-safe tools across Bling v3, Olist/Tiny v3, Conta Azul v2, Mercado Livre, Mercado Pago, Evolution API (WhatsApp), Receita Federal RTC, and OpenBot routines.
-2. **OpenBot Agent Skill (`SKILL.md`)** — teaches every OpenBot provider (Claude Code, Codex, Gemini, OpenCode, Cursor, Cline, Pi, Muse) how to query the zero-quota SQL mirror first and avoid burning ERP rate limits.
+2. **OpenBot Agent Skill (`SKILL.md`)** — teaches every OpenBot provider (Claude Code, Codex, Gemini, OpenCode, Grok Build, Cline, Pi, Muse) how to query the zero-quota SQL mirror first and avoid burning ERP rate limits.
 3. **Signed OpenBot Webhook Routine Bridge** — pushes verified ERP webhooks (`erp.stock.updated`, `erp.order.created`, `erp.parcela.atualizada`) and zero-quota operational digests (`erp.ops.alert`, `erp.ops.digest`) directly into OpenBot Webhook Routines using OpenBot's exact `X-OpenBot-Timestamp`, `X-OpenBot-Delivery-Id`, and `X-OpenBot-Signature` (`sha256=<hex>`) protocol, with idempotent retries (`429`/`503`/`504`) preserving the exact delivery ID and body bytes.
 
 ---

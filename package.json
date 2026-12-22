@@ -45,6 +45,8 @@
     "rate-limiter",
     "webhooks",
     "mcp",
+    "codex",
+    "grok-build",
     "openbot",
     "postgresql",
     "supabase",

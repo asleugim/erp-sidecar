@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-33%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-cursor-openbot--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-33%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#built-in-mcp-server-claude-codex-grok-build-openbot--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
@@ -183,10 +183,11 @@ const res = await sidecar.proxy.forward({
 
 ---
 
-## Built-in MCP Server (Claude, Cursor, OpenBot & Antigravity)
+## Built-in MCP Server (Claude, Codex, Grok Build, OpenBot & Antigravity)
 
 ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both **`stdio`** (`erp-sidecar mcp`) and **Streamable HTTP** (`POST /_sidecar/mcp`), exposing **33 rate-safe tools** and **3 resources** across ERP BI (including daily cashflow `erp_bi_cashflow`), customer support, Conta Azul Finance/NFS-e, Tax Reform (RTC), Bacen Pix v2.11.0 (multi-PSP + Tax Split), Mercado Pago, Mercado Livre, WhatsApp (Evolution API), and OpenBot routines.
 
+JSON `stdio` configuration (Claude Desktop, Claude Code, Grok Build — formerly Cursor — & Antigravity):
 ```json
 {
   "mcpServers": {
@@ -196,6 +197,16 @@ ERP Sidecar includes a native **Model Context Protocol (MCP)** server over both 
     }
   }
 }
+```
+
+**Codex CLI** (`~/.codex/config.toml` or `npx -y erp-sidecar codex-config` — see [integrations/codex/README.md](./integrations/codex/README.md)):
+```bash
+codex mcp add erp-sidecar -- npx -y erp-sidecar mcp --provider bling-v3 --mode sandbox
+```
+```toml
+[mcp_servers.erp-sidecar]
+command = "npx"
+args = ["-y", "erp-sidecar", "mcp", "--provider", "bling-v3", "--mode", "sandbox"]
 ```
 
 For **OpenBot** setup (MCP `stdio`/HTTP, shared `~/.agents/skills/erp-sidecar/SKILL.md`, and signed Webhook Routine JSON Pointer filters), run `npx -y erp-sidecar openbot-config` or see [integrations/openbot/README.md](./integrations/openbot/README.md).

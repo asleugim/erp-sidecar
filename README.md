@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
-[![MCP Server](https://img.shields.io/badge/MCP-33%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-cursor-openbot--antigravity)
+[![MCP Server](https://img.shields.io/badge/MCP-33%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#servidor-mcp-nativo-claude-desktop-claude-code-codex-grok-build-openbot--antigravity)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
 [![Glama MCP Server](https://glama.ai/mcp/servers/asleugim/erp-sidecar/badges/score.svg)](https://glama.ai/mcp/servers/asleugim/erp-sidecar)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-asleugim-erp-sidecar-7f63dcc7/badge.svg)](https://www.tensorblock.co/mcp/servers/github-asleugim-erp-sidecar-7f63dcc7)
@@ -371,11 +371,11 @@ Integração completa com a nova **[API v2 da Conta Azul](https://developers.con
 
 ---
 
-## Servidor MCP Nativo (Claude Desktop, Claude Code, Cursor, OpenBot & Antigravity)
+## Servidor MCP Nativo (Claude Desktop, Claude Code, Codex, Grok Build, OpenBot & Antigravity)
 
 O ERP Sidecar já traz um **servidor MCP (Model Context Protocol) nativo embutido**, tanto via **`stdio`** quanto via **HTTP (`POST /_sidecar/mcp`)**, com **33 ferramentas** seguras contra rate limit (BI/ERP + fluxo de caixa diário `erp_bi_cashflow`, Pós-Venda, Proxy `GET`, Conta Azul Financeiro/NFS-e/Revogação, Reforma Tributária RTC, **API Pix Bacen v2.11.0 Multi-PSP + Split Tributário**, Mercado Pago PIX/Conciliação, Mercado Livre Stock Drift/Perguntas, WhatsApp/Evolution API e ponte OpenBot) e 3 resources.
 
-Configuração via `stdio`:
+Configuração JSON via `stdio` (Claude Desktop, Claude Code, Grok Build — antigo Cursor — e Antigravity):
 ```json
 {
   "mcpServers": {
@@ -386,6 +386,17 @@ Configuração via `stdio`:
   }
 }
 ```
+
+Configuração **Codex CLI** (`~/.codex/config.toml` ou `npx -y erp-sidecar codex-config`):
+```bash
+codex mcp add erp-sidecar -- npx -y erp-sidecar mcp --provider bling-v3 --mode sandbox
+```
+```toml
+[mcp_servers.erp-sidecar]
+command = "npx"
+args = ["-y", "erp-sidecar", "mcp", "--provider", "bling-v3", "--mode", "sandbox"]
+```
+Veja o guia completo (incluindo Streamable HTTP com `bearer_token_env_var` e Agent Skill) em [integrations/codex/README.md](./integrations/codex/README.md).
 
 ---
 
@@ -412,6 +423,7 @@ O ERP Sidecar integra-se ao **[OpenBot](https://github.com/openbot-hub/openbot)*
 
 ## Integrações Prontas (`integrations/`)
 
+- **Codex CLI (`~/.codex/config.toml` & `codex mcp add`):** [integrations/codex/README.md](./integrations/codex/README.md)
 - **OpenBot (MCP, Agent Skill `SKILL.md` & Plugin Template):** [integrations/openbot/README.md](./integrations/openbot/README.md)
 - **n8n + WhatsApp (Evolution API):**
   - Consulta reativa de pedidos: [integrations/n8n/bling-sidecar-order-tracking.workflow.json](./integrations/n8n/bling-sidecar-order-tracking.workflow.json)

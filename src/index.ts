@@ -58,6 +58,10 @@ export {
   type RefundPixInput,
 } from "./modules/bacen-pix-service.js";
 export {
+  buildCodexIntegrationBundle,
+  type CodexIntegrationBundle,
+} from "./modules/codex-config.js";
+export {
   ContaAzulSandboxServer,
   type ContaAzulSandboxOptions,
 } from "./modules/conta-azul-sandbox-server.js";

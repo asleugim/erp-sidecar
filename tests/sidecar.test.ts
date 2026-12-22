@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   bbPixPreset,
   blingV3Preset,
+  buildCodexIntegrationBundle,
   buildMercadoPagoManifest,
   buildPixBrCode,
   computeCrc16Ccitt,
@@ -4326,6 +4327,60 @@ describe("Bacen Pix API v2.11.0 integration (Multi-PSP, EMVCo BR Code, RTC Tax S
     expect(pgList).toHaveLength(1);
     expect(pgList[0]?.txid).toBe("PGPIXTXID0000000000000000001");
     await pgStore.close();
+  });
+});
+
+describe("Codex CLI & Grok Build MCP integration", () => {
+  it("generates TOML & CLI snippets for Codex without leaking secrets, serves /_sidecar/codex/config, and renders Codex + Grok Build in /_sidecar/ui", async () => {
+    const adminSecret = "codex-super-secret-admin-key-77";
+    const rt = createTestRuntime({
+      erpProvider: "conta-azul-v2",
+      gatewayMode: "sandbox",
+      adminKey: adminSecret,
+    });
+    await rt.init();
+
+    const res = await rt.app.request("/_sidecar/codex/config?tenant=loja-sp", {
+      headers: { "x-sidecar-key": adminSecret },
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      client: string;
+      stdioToml: string;
+      httpToml: string;
+      cliAddStdio: string;
+      cliAddHttp: string;
+      skillPaths: string[];
+      grokBuildJson: { mcpServers: { "erp-sidecar": { command: string; args: string[] } } };
+    };
+
+    expect(json.client).toBe("codex");
+    expect(json.stdioToml).toContain("[mcp_servers.erp-sidecar]");
+    expect(json.stdioToml).toContain('"--provider", "conta-azul-v2"');
+    expect(json.httpToml).toContain('bearer_token_env_var = "SIDECAR_ADMIN_KEY"');
+    expect(json.httpToml).toContain('"X-Tenant-Id" = "loja-sp"');
+    expect(json.cliAddStdio).toContain("codex mcp add erp-sidecar -- npx -y erp-sidecar mcp");
+    expect(json.cliAddHttp).toContain("--bearer-token-env-var SIDECAR_ADMIN_KEY");
+    expect(json.skillPaths).toContain("~/.agents/skills/erp-sidecar/SKILL.md");
+    expect(json.grokBuildJson.mcpServers["erp-sidecar"].command).toBe("npx");
+
+    // Never embed the literal SIDECAR_ADMIN_KEY value in TOML or JSON output
+    expect(JSON.stringify(json)).not.toContain(adminSecret);
+
+    // Direct helper check
+    const direct = buildCodexIntegrationBundle(rt.config, { tenantId: "default" });
+    expect(direct.configPaths).toContain("~/.codex/config.toml");
+
+    // Bundled Codex TOML file exists
+    const tomlFile = readFileSync("integrations/codex/config.toml", "utf8");
+    expect(tomlFile).toContain("[mcp_servers.erp-sidecar]");
+    expect(tomlFile).toContain("bearer_token_env_var");
+
+    // Dashboard UI lists Codex CLI & Grok Build (and no stale Cursor label)
+    const uiHtml = await (await rt.app.request("/_sidecar/ui")).text();
+    expect(uiHtml).toContain("Codex CLI");
+    expect(uiHtml).toContain("Grok Build");
+    expect(uiHtml).toContain("mcpCodexTomlSnippet");
   });
 });
 

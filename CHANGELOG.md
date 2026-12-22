@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Official `v2.11.0` immediate (`PUT /cob/{txid}`) and due-date (`PUT /cobv/{txid}`) charges, EMVCo BR Code (Pix Copia e Cola) generator with CRC16-CCITT checksum, **alphanumeric CNPJ** support (IN RFB 2229/2024, `^[0-9A-Z]{14}$`), and **Split Tributário (`cob.tributo` / `valorLiquidoEstimado`)** integrated directly with `RtcBridgeService` (`autoTaxSplit: true`).
   - Official Bacen webhooks (`POST /_sidecar/webhooks/pix` & `/_sidecar/webhooks/pix/pix`) supporting `WebhookPix` (`pix[]`), `WebhookCob` (`cobs[]`), `WebhookCobV` (`cobsv[]` including `CONCLUIDA_POR_OUTRO_ARRANJO`), PSP registration handshakes, `endToEndId` deduplication, unified ERP reconciliation in `sync_payments` (`provider="bacen-pix"` → `vw_payment_reconciliation`), and OpenBot `erp.pix.received` forwarding.
   - Full `pix_charges` persistence in SQLite and PostgreSQL/Supabase (with RLS), 4 new MCP tools (`erp_pix_status`, `erp_pix_create_cob`, `erp_pix_create_cobv`, `erp_pix_refund` — **33 total MCP tools**), X.509 mTLS certificate expiration inspection in `erp-sidecar doctor`, and a dedicated **Pix Bacen · v2.11** tab in `/_sidecar/ui`.
+- **Codex CLI MCP support & Grok Build client naming update** (`src/modules/codex-config.ts`, `src/cli.ts`, `src/server.ts`, `src/modules/dashboard-ui.ts`, `integrations/codex/`):
+  - Added `erp-sidecar codex-config [--json]` CLI command, `GET /_sidecar/codex/config` endpoint, ready-to-use `integrations/codex/config.toml` + `README.md` (`stdio` & Streamable HTTP with `bearer_token_env_var = "SIDECAR_ADMIN_KEY"` + `codex mcp add`), and a copyable Codex TOML card in `/_sidecar/ui`.
+  - Updated MCP client references across UI, CLI help, and READMEs to reflect **Grok Build** (formerly Cursor) and **Codex**.
 
 ## [0.5.0] - 2026-12-21
 
