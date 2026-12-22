@@ -56,10 +56,20 @@ export class BlingSandboxServer implements UpstreamTransport {
   private contacts: Array<Record<string, unknown>> = [];
   private orders: Array<Record<string, unknown>> = [];
   private invoices: Array<Record<string, unknown>> = [];
+  private consumerInvoices: Array<Record<string, unknown>> = [];
   private deposits: Array<Record<string, unknown>> = [];
   private accountsPayable: Array<Record<string, unknown>> = [];
   private accountsReceivable: Array<Record<string, unknown>> = [];
+  private modules: Array<{
+    id: number;
+    nome: string;
+    descricao: string;
+    situacoes: Array<{ id: number; nome: string; idHerdado: number; cor: string }>;
+  }> = [];
   private nextId = 5000;
+  public lastTokenRequestHeaders: Record<string, string> = {};
+  public lastApiRequestHeaders: Record<string, string> = {};
+  public lastRequestedQueryByPath = new Map<string, string>();
 
   constructor(private readonly options: BlingSandboxOptions) {
     this.seedData();
@@ -177,11 +187,46 @@ export class BlingSandboxServer implements UpstreamTransport {
         numero: "000842",
         serie: "1",
         chaveAcesso: "35261202351877001124550010000008421000008421",
-        situacao: "Autorizada",
+        situacao: 5, // Bling API v3 integer status: 5 = Autorizada
         pedido: { id: 3001 },
         valorNota: 839.4,
         dataEmissao: `${today} 10:15:00`,
         linkDanfe: "https://sandbox.erp-sidecar.local/danfe/000842.pdf",
+      },
+    ];
+
+    this.consumerInvoices = [
+      {
+        id: 4501,
+        numero: "001205",
+        serie: "1",
+        chaveAcesso: "35261202351877001124650010000012051000012059",
+        situacao: 6, // 6 = Emitida DANFE
+        valorNota: 139.0,
+        dataEmissao: `${today} 14:20:00`,
+        linkDanfe: "https://sandbox.erp-sidecar.local/danfce/001205.pdf",
+      },
+    ];
+
+    this.modules = [
+      {
+        id: 98310,
+        nome: "Vendas",
+        descricao: "Pedidos de Venda",
+        situacoes: [
+          { id: 6, nome: "Em aberto", idHerdado: 0, cor: "#E9DC40" },
+          { id: 9, nome: "Atendido", idHerdado: 1, cor: "#3FB57A" },
+          { id: 12, nome: "Cancelado", idHerdado: 2, cor: "#DD6F77" },
+          { id: 15, nome: "Em andamento", idHerdado: 3, cor: "#4B9EFF" },
+        ],
+      },
+      {
+        id: 98311,
+        nome: "Estoque",
+        descricao: "Controle de Estoque",
+        situacoes: [
+          { id: 21, nome: "Lancado", idHerdado: 1, cor: "#3FB57A" },
+        ],
       },
     ];
 
@@ -257,10 +302,11 @@ export class BlingSandboxServer implements UpstreamTransport {
     data: Record<string, unknown>;
     eventId?: string;
     companyId?: string;
+    date?: string;
   }): { rawBody: string; signatureHeader: string } {
     const payload = {
       eventId: input.eventId ?? crypto.randomUUID(),
-      date: new Date().toISOString(),
+      date: input.date ?? new Date().toISOString(),
       version: "v1",
       event: input.event,
       companyId: input.companyId ?? "sandbox-company-001",
@@ -296,16 +342,30 @@ export class BlingSandboxServer implements UpstreamTransport {
     method: string;
     path: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | Uint8Array;
   }): Promise<UpstreamHttpResponse> {
     const method = req.method.toUpperCase();
     const url = new URL(req.path.startsWith("/") ? req.path : `/${req.path}`, "http://sandbox.local");
     const pathname = url.pathname.replace(/^\/Api\/v3/, "");
     const headers = normalizeHeaders(req.headers);
+    const bodyStr =
+      typeof req.body === "string"
+        ? req.body
+        : req.body instanceof Uint8Array
+          ? Buffer.from(req.body).toString("utf8")
+          : "";
 
     if (pathname === "/oauth/token" && method === "POST") {
-      return this.handleOAuthToken(headers, req.body ?? "");
+      this.lastTokenRequestHeaders = { ...headers };
+      return this.handleOAuthToken(headers, bodyStr);
     }
+
+    if (pathname === "/oauth/revoke" && method === "POST") {
+      return this.handleOAuthRevoke(headers, bodyStr);
+    }
+
+    this.lastApiRequestHeaders = { ...headers };
+    this.lastRequestedQueryByPath.set(pathname, url.search);
 
     // Check simulated upstream rate limit (e.g. Bling's 3 req/s)
     const now = Date.now();
@@ -360,7 +420,22 @@ export class BlingSandboxServer implements UpstreamTransport {
 
     // Homologation state machine (/homologacao/produtos)
     if (pathname.startsWith("/homologacao/produtos")) {
-      return this.handleHomologation(method, pathname, headers, req.body);
+      return this.handleHomologation(method, pathname, headers, bodyStr);
+    }
+
+    // Dynamic status modules (/situacoes/modulos & /situacoes/modulos/:id)
+    if (pathname === "/situacoes/modulos" && method === "GET") {
+      return jsonResponse(200, {
+        data: this.modules.map((m) => ({ id: m.id, nome: m.nome, descricao: m.descricao })),
+      });
+    }
+    const modSitMatch = pathname.match(/^\/situacoes\/modulos\/(\d+)$/);
+    if (modSitMatch && method === "GET") {
+      const modId = Number(modSitMatch[1]);
+      const foundMod = this.modules.find((m) => m.id === modId);
+      return foundMod
+        ? jsonResponse(200, { data: foundMod.situacoes })
+        : jsonResponse(404, { error: { type: "RESOURCE_NOT_FOUND", message: "Modulo nao encontrado" } });
     }
 
     // Products
@@ -368,7 +443,7 @@ export class BlingSandboxServer implements UpstreamTransport {
       return jsonResponse(200, { data: paginate(this.products, url.searchParams) });
     }
     if (pathname === "/produtos" && method === "POST") {
-      const payload = parseJsonSafe(req.body);
+      const payload = parseJsonSafe(bodyStr);
       const id = ++this.nextId;
       const created = {
         id,
@@ -387,8 +462,23 @@ export class BlingSandboxServer implements UpstreamTransport {
       const id = Number(prodMatch[1]);
       const found = this.products.find((p) => Number(p.id) === id);
       return found
-        ? jsonResponse(200, { data: found })
+        ? jsonResponse(200, {
+            data: {
+              ...found,
+              tributacao: { ncm: String(found.ncm ?? "") },
+            },
+          })
         : jsonResponse(404, { error: { type: "RESOURCE_NOT_FOUND", message: "Produto nao encontrado" } });
+    }
+    if (prodMatch && method === "PATCH") {
+      const id = Number(prodMatch[1]);
+      const found = this.products.find((p) => Number(p.id) === id);
+      if (!found) {
+        return jsonResponse(404, { error: { type: "RESOURCE_NOT_FOUND", message: "Produto nao encontrado" } });
+      }
+      const patch = parseJsonSafe(bodyStr);
+      Object.assign(found, patch);
+      return jsonResponse(200, { data: { id } });
     }
 
     // Contacts
@@ -422,9 +512,63 @@ export class BlingSandboxServer implements UpstreamTransport {
       return jsonResponse(200, { data });
     }
 
-    // Invoices (NF-e)
+    // Invoices (NF-e & NFC-e) + NF-e document download by chaveAcesso (v341+)
+    const nfeDocMatch = pathname.match(/^\/nfe\/documento\/(\d{44})$/);
+    if (nfeDocMatch && method === "GET") {
+      const chave = nfeDocMatch[1]!;
+      const formato = (url.searchParams.get("formato") ?? "pdf").toLowerCase();
+      if (formato === "xml") {
+        return {
+          status: 200,
+          headers: {
+            "content-type": "application/xml; charset=utf-8",
+            "content-disposition": `attachment; filename="nfe-${chave}.xml"`,
+          },
+          body: `<?xml version="1.0" encoding="UTF-8"?><nfeProc><NFe><infNFe Id="NFe${chave}"/></NFe></nfeProc>`,
+        };
+      }
+      const pdfBytes = new Uint8Array([
+        0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a,
+        0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a,
+        ...Buffer.from(`% Sandbox DANFE ${chave}\n%%EOF\n`, "utf8"),
+      ]);
+      return {
+        status: 200,
+        headers: {
+          "content-type": "application/pdf",
+          "content-disposition": `attachment; filename="danfe-${chave}.pdf"`,
+        },
+        body: "",
+        bodyBytes: pdfBytes,
+      };
+    }
+
     if (pathname === "/nfe" && method === "GET") {
       return jsonResponse(200, { data: paginate(this.invoices, url.searchParams) });
+    }
+
+    if (pathname === "/nfce" && method === "GET") {
+      return jsonResponse(200, { data: paginate(this.consumerInvoices, url.searchParams) });
+    }
+
+    // Financial attachments (Bling v359 multipart/form-data binary uploads)
+    const anexosMatch = pathname.match(/^\/contas\/(pagar|receber)\/(\d+)\/anexos$/);
+    if (anexosMatch && method === "POST") {
+      const receivedBytes =
+        req.body instanceof Uint8Array
+          ? req.body.byteLength
+          : typeof req.body === "string"
+            ? Buffer.byteLength(req.body, "utf8")
+            : 0;
+      return jsonResponse(201, {
+        data: {
+          tipo: anexosMatch[1],
+          contaId: Number(anexosMatch[2]),
+          contentType: headers["content-type"] ?? "",
+          receivedBytes,
+          binaryPreserved: req.body instanceof Uint8Array,
+        },
+      });
     }
 
     // Accounts Payable (/contas/pagar)
@@ -479,11 +623,30 @@ export class BlingSandboxServer implements UpstreamTransport {
 
     const params = new URLSearchParams(rawBody);
     const grantType = params.get("grant_type");
+    const jwtRequested = headers["enable-jwt"] === "1";
+
+    const makeToken = (kind: "access" | "refresh"): string => {
+      if (!jwtRequested) {
+        return `sbx_${kind}_${crypto.randomBytes(12).toString("hex")}`;
+      }
+      const hdr = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+      const pl = Buffer.from(
+        JSON.stringify({
+          iss: "https://api.bling.com.br",
+          typ: kind,
+          jti: crypto.randomBytes(16).toString("hex"),
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + (kind === "access" ? 21600 : 2592000),
+        })
+      ).toString("base64url");
+      const sig = crypto.randomBytes(32).toString("base64url");
+      return `${hdr}.${pl}.${sig}`;
+    };
 
     if (grantType === "authorization_code") {
       const code = params.get("code") ?? "default";
-      const accessToken = `sbx_access_${crypto.randomBytes(12).toString("hex")}`;
-      const refreshToken = `sbx_refresh_${crypto.randomBytes(12).toString("hex")}`;
+      const accessToken = makeToken("access");
+      const refreshToken = makeToken("refresh");
       this.tokens.set(code, {
         accessToken,
         refreshToken,
@@ -510,8 +673,8 @@ export class BlingSandboxServer implements UpstreamTransport {
         }
         if (state.refreshToken === refreshToken) {
           state.usedRefreshTokens.add(refreshToken);
-          state.accessToken = `sbx_access_${crypto.randomBytes(12).toString("hex")}`;
-          state.refreshToken = `sbx_refresh_${crypto.randomBytes(12).toString("hex")}`;
+          state.accessToken = makeToken("access");
+          state.refreshToken = makeToken("refresh");
           return jsonResponse(200, {
             access_token: state.accessToken,
             refresh_token: state.refreshToken,
@@ -532,6 +695,40 @@ export class BlingSandboxServer implements UpstreamTransport {
       error: "unsupported_grant_type",
       error_description: `Unsupported grant_type: ${grantType}`,
     });
+  }
+
+  private handleOAuthRevoke(
+    headers: Record<string, string>,
+    rawBody: string
+  ): UpstreamHttpResponse {
+    const expectedBasic = `Basic ${Buffer.from(
+      `${this.options.clientId}:${this.options.clientSecret}`,
+      "utf8"
+    ).toString("base64")}`;
+
+    if (headers["authorization"] !== expectedBasic) {
+      return jsonResponse(401, {
+        error: "invalid_client",
+        error_description: "Basic Auth client_id/client_secret mismatch (Sandbox).",
+      });
+    }
+
+    const params = new URLSearchParams(rawBody);
+    const token = params.get("token") ?? "";
+    for (const [key, state] of this.tokens.entries()) {
+      if (state.accessToken === token || state.refreshToken === token) {
+        this.tokens.delete(key);
+        return jsonResponse(200, {
+          revoked: true,
+          token_type_hint: params.get("token_type_hint") ?? "refresh_token",
+          revoke_action: params.get("revoke_action") ?? null,
+          revoke_target: params.get("revoke_target") ?? null,
+        });
+      }
+    }
+
+    // RFC 7009 revocation is idempotent (HTTP 200 even if token is already invalid)
+    return jsonResponse(200, { revoked: true });
   }
 
   private handleHomologation(

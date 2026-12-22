@@ -54,6 +54,7 @@ const configSchema = z.object({
     .url()
     .default("https://www.bling.com.br/Api/v3/oauth/authorize"),
   oauthTokenUrl: z.string().url().default("https://api.bling.com.br/Api/v3/oauth/token"),
+  blingEnableJwt: z.boolean().default(true),
   olistWebhookToken: z.string().optional(),
   contaAzulWebhookSecret: z
     .string()
@@ -179,6 +180,9 @@ const configSchema = z.object({
   upstreamTimeoutMs: numberFromEnv(30000).pipe(z.number().int().min(1000).max(120000)),
   maxRequestBodyBytes: numberFromEnv(1_048_576).pipe(
     z.number().int().min(1024).max(20_971_520)
+  ),
+  maxMultipartBodyBytes: numberFromEnv(10_485_760).pipe(
+    z.number().int().min(1024).max(52_428_800)
   ),
   shutdownTimeoutMs: numberFromEnv(15000).pipe(z.number().int().min(1000).max(120000)),
   logFormat: z.enum(["json", "pretty", "silent"]).default("json"),
@@ -323,6 +327,11 @@ export function loadConfig(
     blingUpstreamBaseUrl: resolvedUpstreamBaseUrl,
     blingAuthorizeUrl: resolvedAuthorizeUrl,
     oauthTokenUrl: resolvedTokenUrl,
+    blingEnableJwt:
+      overrides.blingEnableJwt ??
+      (env.BLING_ENABLE_JWT !== undefined
+        ? env.BLING_ENABLE_JWT !== "false" && env.BLING_ENABLE_JWT !== "0"
+        : true),
     olistWebhookToken:
       overrides.olistWebhookToken !== undefined
         ? overrides.olistWebhookToken
@@ -580,6 +589,8 @@ export function loadConfig(
 
     upstreamTimeoutMs: overrides.upstreamTimeoutMs ?? env.UPSTREAM_TIMEOUT_MS,
     maxRequestBodyBytes: overrides.maxRequestBodyBytes ?? env.MAX_REQUEST_BODY_BYTES,
+    maxMultipartBodyBytes:
+      overrides.maxMultipartBodyBytes ?? env.MAX_MULTIPART_BODY_BYTES,
     shutdownTimeoutMs: overrides.shutdownTimeoutMs ?? env.SHUTDOWN_TIMEOUT_MS,
     logFormat:
       overrides.logFormat ??

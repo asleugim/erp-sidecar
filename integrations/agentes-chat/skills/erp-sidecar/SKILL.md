@@ -31,6 +31,8 @@ Use this skill whenever teammates or automated routines in **agentes.chat** ask 
 ### 2. Customer Support / Pós-Venda (`#atendimento`)
 - Order status, tracking code, NF-e: call `erp_lookup_order_status` with `numero` or `documento` (CPF/CNPJ).
 - Product price and stock check: call `erp_lookup_product_stock` with SKU or product name.
+- Bling v3 custom status lookup & NF-e documents: call `erp_bling_situacoes` (10m cache) to resolve numeric Bling status IDs per company, and `erp_bling_nfe_document` to retrieve XML/DANFE by 44-digit access key.
+- Bling v3 writes via proxy (`/v3/*`): prefer partial `PATCH` endpoints (v358+: `/produtos/{id}`, `/contatos/{id}`, `/pedidos/vendas/{id}`) over `PUT`, which clears omitted fields. JWT auth (`enable-jwt: 1`) is handled transparently by ERP Sidecar.
 - Only when confirmed/approved in channel: call `erp_whatsapp_notify_order` (deduplicated + anti-ban delay) or `erp_ml_answer_question`.
 
 ### 3. Conta Azul v2 Finance & NFS-e (`#financeiro`)

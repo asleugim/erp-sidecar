@@ -629,6 +629,10 @@ export class SqliteStore implements StorageAdapter {
     };
   }
 
+  deleteToken(tenantId: string): void {
+    this.db.prepare(`DELETE FROM oauth_tokens WHERE tenant_id = ?`).run(tenantId);
+  }
+
   listTokenStatuses(): TokenStatusSummary[] {
     const now = Date.now();
     const rows = this.db
@@ -817,19 +821,23 @@ export class SqliteStore implements StorageAdapter {
 
   // --- SQL / BI Sync Mirror ---
 
-  upsertProduct(p: SyncedProduct): void {
+  upsertProduct(
+    p: SyncedProduct,
+    options: { preserveExistingStock?: boolean } = {}
+  ): void {
+    const preserveStock = options.preserveExistingStock ? 1 : 0;
     this.db
       .prepare(`
         INSERT INTO sync_products (
           tenant_id, id, codigo, nome, preco, estoque_saldo, situacao, tipo, raw_json, synced_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, id) DO UPDATE SET
-          codigo = excluded.codigo,
-          nome = excluded.nome,
+          codigo = CASE WHEN excluded.codigo != '' THEN excluded.codigo ELSE sync_products.codigo END,
+          nome = CASE WHEN excluded.nome != '' THEN excluded.nome ELSE sync_products.nome END,
           preco = excluded.preco,
-          estoque_saldo = excluded.estoque_saldo,
-          situacao = excluded.situacao,
-          tipo = excluded.tipo,
+          estoque_saldo = CASE WHEN ? = 1 THEN sync_products.estoque_saldo ELSE excluded.estoque_saldo END,
+          situacao = CASE WHEN excluded.situacao != '' THEN excluded.situacao ELSE sync_products.situacao END,
+          tipo = CASE WHEN excluded.tipo != '' THEN excluded.tipo ELSE sync_products.tipo END,
           raw_json = excluded.raw_json,
           synced_at = excluded.synced_at
       `)
@@ -843,7 +851,8 @@ export class SqliteStore implements StorageAdapter {
         p.situacao,
         p.tipo,
         p.rawJson,
-        p.syncedAt
+        p.syncedAt,
+        preserveStock
       );
   }
 
@@ -853,14 +862,22 @@ export class SqliteStore implements StorageAdapter {
       .run(tenantId, productId);
   }
 
-  updateProductStock(tenantId: string, productId: number, saldo: number): void {
+  updateProductStock(
+    tenantId: string,
+    productId: number,
+    saldo: number,
+    sku?: string
+  ): void {
+    const cleanSku = (sku ?? "").trim();
     this.db
       .prepare(`
         UPDATE sync_products
-        SET estoque_saldo = ?, synced_at = ?
+        SET estoque_saldo = ?,
+            codigo = CASE WHEN codigo = '' AND ? != '' THEN ? ELSE codigo END,
+            synced_at = ?
         WHERE tenant_id = ? AND id = ?
       `)
-      .run(saldo, Date.now(), tenantId, productId);
+      .run(saldo, cleanSku, cleanSku, Date.now(), tenantId, productId);
   }
 
   upsertContact(c: SyncedContact): void {
@@ -870,11 +887,11 @@ export class SqliteStore implements StorageAdapter {
           tenant_id, id, nome, numero_documento, email, telefone, situacao, raw_json, synced_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, id) DO UPDATE SET
-          nome = excluded.nome,
-          numero_documento = excluded.numero_documento,
-          email = excluded.email,
-          telefone = excluded.telefone,
-          situacao = excluded.situacao,
+          nome = CASE WHEN excluded.nome != '' THEN excluded.nome ELSE sync_contacts.nome END,
+          numero_documento = CASE WHEN excluded.numero_documento != '' THEN excluded.numero_documento ELSE sync_contacts.numero_documento END,
+          email = CASE WHEN excluded.email != '' THEN excluded.email ELSE sync_contacts.email END,
+          telefone = CASE WHEN excluded.telefone != '' THEN excluded.telefone ELSE sync_contacts.telefone END,
+          situacao = CASE WHEN excluded.situacao != '' THEN excluded.situacao ELSE sync_contacts.situacao END,
           raw_json = excluded.raw_json,
           synced_at = excluded.synced_at
       `)
@@ -900,17 +917,17 @@ export class SqliteStore implements StorageAdapter {
           raw_json, synced_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, id) DO UPDATE SET
-          numero = excluded.numero,
-          data_pedido = excluded.data_pedido,
-          contato_id = excluded.contato_id,
-          contato_nome = excluded.contato_nome,
-          contato_documento = excluded.contato_documento,
-          situacao_id = excluded.situacao_id,
-          situacao_valor = excluded.situacao_valor,
+          numero = CASE WHEN excluded.numero != '' THEN excluded.numero ELSE sync_orders.numero END,
+          data_pedido = CASE WHEN excluded.data_pedido != '' THEN excluded.data_pedido ELSE sync_orders.data_pedido END,
+          contato_id = COALESCE(excluded.contato_id, sync_orders.contato_id),
+          contato_nome = CASE WHEN excluded.contato_nome != '' THEN excluded.contato_nome ELSE sync_orders.contato_nome END,
+          contato_documento = CASE WHEN excluded.contato_documento != '' THEN excluded.contato_documento ELSE sync_orders.contato_documento END,
+          situacao_id = COALESCE(excluded.situacao_id, sync_orders.situacao_id),
+          situacao_valor = CASE WHEN excluded.situacao_valor != '' THEN excluded.situacao_valor ELSE sync_orders.situacao_valor END,
           total = excluded.total,
-          codigo_rastreamento = excluded.codigo_rastreamento,
-          nfe_chave = excluded.nfe_chave,
-          nfe_numero = excluded.nfe_numero,
+          codigo_rastreamento = CASE WHEN excluded.codigo_rastreamento != '' THEN excluded.codigo_rastreamento ELSE sync_orders.codigo_rastreamento END,
+          nfe_chave = CASE WHEN excluded.nfe_chave != '' THEN excluded.nfe_chave ELSE sync_orders.nfe_chave END,
+          nfe_numero = CASE WHEN excluded.nfe_numero != '' THEN excluded.nfe_numero ELSE sync_orders.nfe_numero END,
           raw_json = excluded.raw_json,
           synced_at = excluded.synced_at
       `)
@@ -947,14 +964,14 @@ export class SqliteStore implements StorageAdapter {
           valor_nota, data_emissao, link_danfe, raw_json, synced_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, id) DO UPDATE SET
-          numero = excluded.numero,
-          serie = excluded.serie,
-          chave_acesso = excluded.chave_acesso,
-          situacao = excluded.situacao,
-          pedido_id = excluded.pedido_id,
-          valor_nota = excluded.valor_nota,
-          data_emissao = excluded.data_emissao,
-          link_danfe = excluded.link_danfe,
+          numero = CASE WHEN excluded.numero != '' THEN excluded.numero ELSE sync_invoices.numero END,
+          serie = CASE WHEN excluded.serie != '' THEN excluded.serie ELSE sync_invoices.serie END,
+          chave_acesso = CASE WHEN excluded.chave_acesso != '' THEN excluded.chave_acesso ELSE sync_invoices.chave_acesso END,
+          situacao = CASE WHEN excluded.situacao != '' THEN excluded.situacao ELSE sync_invoices.situacao END,
+          pedido_id = COALESCE(excluded.pedido_id, sync_invoices.pedido_id),
+          valor_nota = CASE WHEN excluded.valor_nota > 0 THEN excluded.valor_nota ELSE sync_invoices.valor_nota END,
+          data_emissao = CASE WHEN excluded.data_emissao != '' THEN excluded.data_emissao ELSE sync_invoices.data_emissao END,
+          link_danfe = CASE WHEN excluded.link_danfe != '' THEN excluded.link_danfe ELSE sync_invoices.link_danfe END,
           raw_json = excluded.raw_json,
           synced_at = excluded.synced_at
       `)

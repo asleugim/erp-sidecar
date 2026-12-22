@@ -314,6 +314,7 @@ export interface StorageAdapter {
   // OAuth tokens & CSRF states
   saveToken(token: StoredOAuthToken): MaybePromise<void>;
   getToken(tenantId: string): MaybePromise<StoredOAuthToken | null>;
+  deleteToken(tenantId: string): MaybePromise<void>;
   listTokenStatuses(): MaybePromise<TokenStatusSummary[]>;
   saveOAuthState(state: string, tenantId: string, ttlMs?: number): MaybePromise<void>;
   consumeOAuthState(state: string): MaybePromise<string | null>;
@@ -343,9 +344,17 @@ export interface StorageAdapter {
   ): MaybePromise<void>;
 
   // SQL / BI Sync Mirror
-  upsertProduct(p: SyncedProduct): MaybePromise<void>;
+  upsertProduct(
+    p: SyncedProduct,
+    options?: { preserveExistingStock?: boolean }
+  ): MaybePromise<void>;
   deleteProduct(tenantId: string, productId: number): MaybePromise<void>;
-  updateProductStock(tenantId: string, productId: number, saldo: number): MaybePromise<void>;
+  updateProductStock(
+    tenantId: string,
+    productId: number,
+    saldo: number,
+    sku?: string
+  ): MaybePromise<void>;
   upsertContact(c: SyncedContact): MaybePromise<void>;
   upsertOrder(o: SyncedOrder): MaybePromise<void>;
   deleteOrder(tenantId: string, orderId: number): MaybePromise<void>;

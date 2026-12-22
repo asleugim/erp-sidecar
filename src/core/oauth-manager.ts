@@ -35,6 +35,7 @@ export interface UpstreamHttpResponse {
   status: number;
   headers: Record<string, string>;
   body: string;
+  bodyBytes?: Uint8Array;
 }
 
 export interface UpstreamTransport {
@@ -42,7 +43,7 @@ export interface UpstreamTransport {
     method: string;
     path: string; // e.g. "/produtos?pagina=1" or "/oauth/token"
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | Uint8Array;
   }): Promise<UpstreamHttpResponse>;
 }
 
@@ -299,11 +300,112 @@ export class OAuthManager {
     });
   }
 
+  /**
+   * Programmatically revokes a Bling API v3 OAuth2 token via
+   * `POST https://api.bling.com.br/Api/v3/oauth/revoke` (HTTP Basic Auth).
+   *
+   * Per developer.bling.com.br/aplicativos#revogando-o-access-token:
+   * - Supports `token`, `token_type_hint` (`access_token` | `refresh_token`)
+   * - Supports advanced revocation via `revoke_action` (`logout` | `uninstall`)
+   *   and `revoke_target` (`user` | `company`)
+   */
+  async revokeBlingToken(
+    tenantId = "default",
+    options: {
+      tokenTypeHint?: "access_token" | "refresh_token";
+      revokeAction?: "logout" | "uninstall";
+      revokeTarget?: "user" | "company";
+      clearLocal?: boolean;
+    } = {}
+  ): Promise<{
+    revoked: boolean;
+    status: number;
+    tenantId: string;
+    tokenTypeHint: "access_token" | "refresh_token";
+    localTokenCleared: boolean;
+  }> {
+    if (this.config.erpProvider !== "bling-v3") {
+      throw new Error(
+        `Bling OAuth token revocation is only supported for provider "bling-v3" (active: "${this.config.erpProvider}").`
+      );
+    }
+
+    const existing = await this.store.getToken(tenantId);
+    if (!existing) {
+      throw new Error(`No OAuth2 token stored for tenant "${tenantId}" to revoke.`);
+    }
+
+    const tokenTypeHint = options.tokenTypeHint ?? "refresh_token";
+    const tokenValue =
+      tokenTypeHint === "access_token" ? existing.accessToken : existing.refreshToken;
+
+    const form = new URLSearchParams({
+      token: tokenValue,
+      token_type_hint: tokenTypeHint,
+    });
+    if (options.revokeAction) {
+      form.set("revoke_action", options.revokeAction);
+    }
+    if (options.revokeTarget) {
+      form.set("revoke_target", options.revokeTarget);
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    };
+    const basicCredentials = Buffer.from(
+      `${this.config.blingClientId}:${this.config.blingClientSecret}`,
+      "utf8"
+    ).toString("base64");
+    headers.Authorization = `Basic ${basicCredentials}`;
+    if (this.config.blingEnableJwt) {
+      headers["enable-jwt"] = "1";
+    }
+
+    this.rateLimiter.acquireAuthSlot(tenantId);
+
+    const response = await this.transport.request({
+      method: "POST",
+      path: "/oauth/revoke",
+      headers,
+      body: form.toString(),
+    });
+
+    if (response.status >= 200 && response.status < 300) {
+      const shouldClear = options.clearLocal !== false;
+      if (shouldClear) {
+        await this.store.deleteToken(tenantId);
+      }
+      return {
+        revoked: true,
+        status: response.status,
+        tenantId,
+        tokenTypeHint,
+        localTokenCleared: shouldClear,
+      };
+    }
+
+    const parsedErr = parseOAuthErrorBody(response.body);
+    throw new OAuthTokenError({
+      status: response.status,
+      errorCode: parsedErr.errorCode,
+      errorSubtype: parsedErr.errorSubtype,
+      errorDescription: parsedErr.errorDescription,
+      message: `Bling OAuth token revocation failed with HTTP ${response.status}: ${response.body.slice(0, 300)}`,
+    });
+  }
+
   private async callTokenEndpoint(form: URLSearchParams): Promise<TokenApiResponse> {
     const headers: Record<string, string> = {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
     };
+
+    if (this.config.erpProvider === "bling-v3" && this.config.blingEnableJwt) {
+      // Mandatory per developer.bling.com.br/migracao-jwt (opaque tokens deprecated)
+      headers["enable-jwt"] = "1";
+    }
 
     if (this.preset.oauthClientAuthMethod === "basic") {
       const basicCredentials = Buffer.from(
@@ -347,29 +449,15 @@ export class OAuthManager {
     }
 
     if (response.status < 200 || response.status >= 300) {
-      let errorCode: string | undefined;
-      let errorSubtype: string | undefined;
-      let errorDescription: string | undefined;
-      try {
-        const parsedErr = JSON.parse(response.body) as {
-          error?: unknown;
-          error_subtype?: unknown;
-          error_description?: unknown;
-        };
-        if (typeof parsedErr.error === "string") errorCode = parsedErr.error;
-        if (typeof parsedErr.error_subtype === "string") errorSubtype = parsedErr.error_subtype;
-        if (typeof parsedErr.error_description === "string") {
-          errorDescription = parsedErr.error_description;
-        }
-      } catch {
-        // non-JSON error body
-      }
+      const { errorCode, errorSubtype, errorDescription } = parseOAuthErrorBody(
+        response.body
+      );
       throw new OAuthTokenError({
         status: response.status,
         errorCode,
         errorSubtype,
         errorDescription,
-        message: `OAuth2 token endpoint failed with HTTP ${response.status}${errorSubtype ? ` (${errorSubtype})` : ""}: ${response.body.slice(0, 300)}`,
+        message: `OAuth2 token endpoint failed with HTTP ${response.status}${errorSubtype ? ` (${errorSubtype})` : errorCode ? ` (${errorCode})` : ""}: ${response.body.slice(0, 300)}`,
       });
     }
 
@@ -410,5 +498,41 @@ export class OAuthManager {
       refreshExpiresAt: now + refreshExpiresInSec * 1000,
       updatedAt: now,
     };
+  }
+}
+
+function parseOAuthErrorBody(rawBody: string): {
+  errorCode?: string;
+  errorSubtype?: string;
+  errorDescription?: string;
+} {
+  try {
+    const parsedErr = JSON.parse(rawBody) as {
+      error?: unknown;
+      error_subtype?: unknown;
+      error_description?: unknown;
+    };
+    let errorCode: string | undefined;
+    let errorSubtype: string | undefined;
+    let errorDescription: string | undefined;
+
+    if (typeof parsedErr.error === "string") {
+      errorCode = parsedErr.error;
+    } else if (parsedErr.error && typeof parsedErr.error === "object") {
+      const nested = parsedErr.error as Record<string, unknown>;
+      if (typeof nested.type === "string") errorCode = nested.type;
+      if (typeof nested.description === "string") errorDescription = nested.description;
+      else if (typeof nested.message === "string") errorDescription = nested.message;
+    }
+
+    if (typeof parsedErr.error_subtype === "string") {
+      errorSubtype = parsedErr.error_subtype;
+    }
+    if (typeof parsedErr.error_description === "string") {
+      errorDescription = parsedErr.error_description;
+    }
+    return { errorCode, errorSubtype, errorDescription };
+  } catch {
+    return {};
   }
 }

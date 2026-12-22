@@ -127,7 +127,8 @@ describe("OAuth 2.0 single-flight refresh lock", () => {
     await rt.init();
 
     const firstToken = await rt.oauth.getValidAccessToken("loja-a");
-    expect(firstToken).toMatch(/^sbx_access_/);
+    // With BLING_ENABLE_JWT=true (default per developer.bling.com.br/migracao-jwt), sandbox emits 3-part RS256 JWTs
+    expect(firstToken.split(".").length).toBe(3);
 
     const stored = (await rt.store.getToken("loja-a"))!;
     await rt.store.saveToken({ ...stored, expiresAt: Date.now() - 5000 });
@@ -283,7 +284,7 @@ describe("Integrated Webhook Hub, SQL/BI Sync & Pós-Venda Assist", () => {
     };
     expect(syncJson.synced.products).toBe(4);
     expect(syncJson.synced.orders).toBe(2);
-    expect(syncJson.synced.invoices).toBe(1);
+    expect(syncJson.synced.invoices).toBe(2); // 1 NF-e (model 55) + 1 NFC-e (model 65)
 
     const biRes = await rt.app.request("/_sidecar/bi/summary");
     expect(biRes.status).toBe(200);
@@ -443,7 +444,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(37);
+    expect(infoJson.toolsCount).toBe(39);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -774,7 +775,7 @@ describe("Official Bling API v3 Deep Compliance (developer.bling.com.br)", () =>
       body: signedNfce.rawBody,
     });
     expect(nfceRes.status).toBe(200);
-    expect((await rt.store.getSyncCounts("loja-br")).invoices).toBe(2);
+    expect((await rt.store.getSyncCounts("loja-br")).invoices).toBe(3);
   });
 
   it("supports incremental watermark sync and yearly chunk splitting for multi-year ranges", async () => {
@@ -4618,7 +4619,7 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
     const liveToolNames = rt.mcp.listTools().map((t) => t.name);
     const fileToolNames = toolDefs.tools.map((t) => t.name);
     expect(fileToolNames).toEqual(liveToolNames);
-    expect(fileToolNames.length).toBe(37);
+    expect(fileToolNames.length).toBe(39);
 
     const cashflowTool = toolDefs.tools.find((t) => t.name === "erp_bi_cashflow");
     expect(cashflowTool?.inputSchema.properties).toHaveProperty("from");
@@ -5405,6 +5406,389 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
         connTpl.approvalPolicy.optionalApprovalSync.length +
         connTpl.approvalPolicy.requireHumanApproval.length
     ).toBe(liveToolSet.size);
+  });
+});
+
+describe("Bling API v3.59 Audit Compliance (P0 + P1 + P2)", () => {
+  it("P0: sends enable-jwt: 1 on OAuth & API calls, preserves stock/order fields on partial webhooks, and uses accurate Bling date filters", async () => {
+    const rt = createTestRuntime({ encryptionKey: "jwt-audit-aes-key" });
+    await rt.init();
+
+    // 1. Trigger token acquisition & API call -> verify enable-jwt: 1 header on both + 3-part JWT
+    const prodRes = await rt.app.request("/v3/produtos");
+    expect(prodRes.status).toBe(200);
+    expect(rt.sandbox!.lastTokenRequestHeaders["enable-jwt"]).toBe("1");
+    expect(rt.sandbox!.lastApiRequestHeaders["enable-jwt"]).toBe("1");
+
+    // Verify 2.5 KB JWT round-trips through AES-256-GCM encryption cleanly
+    const longJwt = `eyJhbGciOiJSUzI1NiJ9.${"a".repeat(2400)}.sig`;
+    await rt.store.saveToken({
+      tenantId: "jwt-size-test",
+      accessToken: longJwt,
+      refreshToken: `${longJwt}-ref`,
+      tokenType: "Bearer",
+      scope: "produtos",
+      expiresAt: Date.now() + 3600_000,
+      refreshExpiresAt: Date.now() + 86400_000,
+      updatedAt: Date.now(),
+    });
+    const decryptedLong = await rt.store.getToken("jwt-size-test");
+    expect(decryptedLong?.accessToken).toBe(longJwt);
+    expect(decryptedLong?.accessToken.length).toBeGreaterThan(2400);
+
+    // 2. Full sync populates product 1001 (stock=14) and order 3001 (#10042 with contato, tracking, NF-e)
+    const fullSync = await rt.syncEngine.syncAll("default", "all", { mode: "full" });
+    expect(fullSync.errors).toEqual([]);
+    expect(fullSync.warnings?.some((w) => w.includes("30 days"))).toBe(true);
+
+    // 3. Partial product.updated webhook WITHOUT estoque must NOT zero estoque_saldo!
+    const partialProd = rt.sandbox!.createSignedWebhook({
+      eventId: "evt-prod-partial-1001",
+      event: "product.updated",
+      date: "2026-12-22T15:00:00Z",
+      data: {
+        id: 1001,
+        codigo: "SKU-CAF-001",
+        nome: "Cafeteira Espresso Inox 220V (Edicao 2026)",
+        preco: 619.9,
+        situacao: "A",
+        tipo: "P",
+      },
+    });
+    const prodWh = await rt.app.request("/_sidecar/webhooks/bling?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": partialProd.signatureHeader,
+      },
+      body: partialProd.rawBody,
+    });
+    expect(prodWh.status).toBe(200);
+
+    const prodLookup = await rt.store.searchProducts("default", "SKU-CAF-001");
+    expect(prodLookup.length).toBe(1);
+    expect(Number(prodLookup[0]?.preco)).toBe(619.9);
+    expect(Number(prodLookup[0]?.estoque_saldo)).toBe(14); // Preserved, NOT zeroed!
+
+    // 4. Out-of-order older product.updated webhook must be flagged staleOutOfOrder and ignored for mirror
+    const staleProd = rt.sandbox!.createSignedWebhook({
+      eventId: "evt-prod-stale-1001",
+      event: "product.updated",
+      date: "2026-12-22T14:00:00Z",
+      data: {
+        id: 1001,
+        codigo: "SKU-CAF-001",
+        nome: "Nome Antigo",
+        preco: 111.0,
+        situacao: "A",
+        tipo: "P",
+      },
+    });
+    const staleRes = await rt.app.request("/_sidecar/webhooks/bling?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": staleProd.signatureHeader,
+      },
+      body: staleProd.rawBody,
+    });
+    expect(staleRes.status).toBe(200);
+    const staleJson = (await staleRes.json()) as { staleOutOfOrder?: boolean };
+    expect(staleJson.staleOutOfOrder).toBe(true);
+    const afterStale = await rt.store.searchProducts("default", "SKU-CAF-001");
+    expect(Number(afterStale[0]?.preco)).toBe(619.9);
+
+    // 5. Bling v359 stock.updated with produto.codigo updates stock cleanly
+    const stockWh = rt.sandbox!.createSignedWebhook({
+      eventId: "evt-stock-v359-1001",
+      event: "stock.updated",
+      date: "2026-12-22T16:00:00Z",
+      data: {
+        produto: { id: 1001, codigo: "SKU-CAF-001" },
+        saldoFisicoTotal: 21,
+        saldoVirtualTotal: 21,
+      },
+    });
+    const stockRes = await rt.app.request("/_sidecar/webhooks/bling?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": stockWh.signatureHeader,
+      },
+      body: stockWh.rawBody,
+    });
+    expect(stockRes.status).toBe(200);
+    const afterStock = await rt.store.searchProducts("default", "SKU-CAF-001");
+    expect(Number(afterStock[0]?.estoque_saldo)).toBe(21);
+
+    // 6. Partial order.updated webhook (only contato.id + numeric situacao.valor) must preserve contato_nome, tracking & NF-e!
+    const partialOrder = rt.sandbox!.createSignedWebhook({
+      eventId: "evt-order-partial-3001",
+      event: "order.updated",
+      date: "2026-12-22T16:05:00Z",
+      data: {
+        id: 3001,
+        numero: "10042",
+        data: "2026-12-22",
+        total: 839.4,
+        contato: { id: 2001 },
+        situacao: { id: 9, valor: 1 },
+      },
+    });
+    const orderWhRes = await rt.app.request("/_sidecar/webhooks/bling?sync=true", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bling-signature-256": partialOrder.signatureHeader,
+      },
+      body: partialOrder.rawBody,
+    });
+    expect(orderWhRes.status).toBe(200);
+
+    const orders = await rt.store.searchOrders("default", { numero: "10042" });
+    expect(orders.length).toBe(1);
+    expect(orders[0]?.contato_nome).toBe("Maria Silva Comercio Ltda");
+    expect(orders[0]?.contato_documento).toBe("12345678901");
+    expect(orders[0]?.codigo_rastreamento).toBe("BR123456789BR");
+    expect(orders[0]?.nfe_numero).toBe("000842");
+    expect(orders[0]?.nfe_chave).toBe("35261202351877001124550010000008421000008421");
+    expect(orders[0]?.situacao_valor).toBe("Atendido / Enviado");
+
+    // 7. Incremental sync sends OpenAPI-compliant date filters:
+    //    - /contas/pagar uses dataVencimentoInicial/Final (NOT dataInicial/Final)
+    //    - /pedidos/vendas uses datetime (YYYY-MM-DD HH:mm:ss) for dataAlteracaoInicial/Final
+    const incSync = await rt.syncEngine.syncAll("default", "all", {
+      mode: "incremental",
+      since: "2026-12-20 08:30:00",
+    });
+    expect(incSync.errors).toEqual([]);
+    const payableQs = rt.sandbox!.lastRequestedQueryByPath.get("/contas/pagar") ?? "";
+    expect(payableQs).toContain("dataVencimentoInicial=");
+    expect(payableQs).toContain("dataVencimentoFinal=");
+    expect(payableQs).not.toContain("dataInicial=");
+
+    const ordersQs = new URLSearchParams(
+      rt.sandbox!.lastRequestedQueryByPath.get("/pedidos/vendas") ?? ""
+    );
+    expect(ordersQs.get("dataAlteracaoInicial")).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(ordersQs.get("dataAlteracaoFinal")).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+
+    // 8. Bling dataInicio/dataFim > 1 year guard (/listas-precos)
+    const badPriceList = await rt.app.request(
+      "/v3/listas-precos?dataInicio=2024-01-01&dataFim=2026-12-20"
+    );
+    expect(badPriceList.status).toBe(400);
+  });
+
+  it("P1: skips retries on daily 429 & non-refreshable 401, uses BRT daily key, supports POST /oauth/revoke, and preserves binary payloads", async () => {
+    // 1. BRT quota key: 2026-12-23T01:30:00Z is still 2026-12-22 22:30 BRT
+    const rt = createTestRuntime();
+    await rt.init();
+    expect(rt.rateLimiter.todayKey(Date.parse("2026-12-23T01:30:00Z"))).toBe("2026-12-22");
+    expect(rt.rateLimiter.todayKey(Date.parse("2026-12-23T03:00:00Z"))).toBe("2026-12-23");
+
+    // 2. Daily 429 (period: "day") must NOT retry 3x; non-refreshable 401 (UNAUTHORIZED_ERROR) must NOT trigger refresh
+    let callCount = 0;
+    const customTransport: UpstreamTransport = {
+      async request(req) {
+        callCount += 1;
+        if (req.path === "/oauth/token") {
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              access_token: "tok-1",
+              refresh_token: "ref-1",
+              expires_in: 21600,
+            }),
+          };
+        }
+        if (req.path.startsWith("/daily-limit")) {
+          return {
+            status: 429,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              error: {
+                type: "TOO_MANY_REQUESTS",
+                period: "day",
+                message: "Limite diario de 120.000 requisicoes atingido.",
+              },
+            }),
+          };
+        }
+        return {
+          status: 401,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            error: {
+              type: "UNAUTHORIZED_ERROR",
+              message: "Empresa inativa no Bling.",
+            },
+          }),
+        };
+      },
+    };
+    const rtCustom = createTestRuntime(
+      { gatewayMode: "live", allowUnauthenticatedLive: true },
+      { transport: customTransport }
+    );
+    await rtCustom.init();
+    await rtCustom.oauth.seedToken({
+      tenantId: "default",
+      accessToken: "tok-1",
+      refreshToken: "ref-1",
+      tokenType: "Bearer",
+      scope: "produtos",
+      expiresAt: Date.now() + 3600_000,
+      refreshExpiresAt: Date.now() + 86400_000,
+      updatedAt: Date.now(),
+    });
+
+    callCount = 0;
+    const daily429 = await rtCustom.app.request("/v3/daily-limit");
+    expect(daily429.status).toBe(429);
+    expect(callCount).toBe(1); // Zero wasted retries!
+    expect(daily429.headers.get("x-sidecar-rate-limit-period")).toBe("day");
+
+    callCount = 0;
+    const inactive401 = await rtCustom.app.request("/v3/inactive-company");
+    expect(inactive401.status).toBe(401);
+    expect(callCount).toBe(1); // No futile refresh loop!
+
+    // 3. Binary multipart upload (/contas/pagar/7001/anexos) & binary PDF download (/nfe/documento/:chave)
+    const rawUploadBytes = new Uint8Array([
+      ...Buffer.from("-----bnd\r\nContent-Disposition: form-data; name=\"arquivos[]\"; filename=\"nota.bin\"\r\n\r\n"),
+      0xff, 0xfe, 0x00, 0x89, 0x50, 0x4e, 0x47,
+      ...Buffer.from("\r\n-----bnd--\r\n"),
+    ]);
+    const uploadRes = await rt.app.request("/v3/contas/pagar/7001/anexos", {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=---bnd" },
+      body: Buffer.from(rawUploadBytes),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploadJson = (await uploadRes.json()) as {
+      data: { receivedBytes: number; binaryPreserved: boolean };
+    };
+    expect(uploadJson.data.binaryPreserved).toBe(true);
+    expect(uploadJson.data.receivedBytes).toBe(rawUploadBytes.byteLength);
+
+    const chave = "35261202351877001124550010000008421000008421";
+    const pdfRes = await rt.app.request(
+      `/_sidecar/bling/nfe/documento/${chave}?formato=pdf`
+    );
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+    const pdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
+    expect(Buffer.from(pdfBytes.slice(0, 8)).toString("ascii")).toBe("%PDF-1.4");
+    // Verify high-bit binary PDF comment bytes were NOT corrupted by UTF-8 decoding
+    expect(Array.from(pdfBytes.slice(9, 14))).toEqual([0x25, 0xe2, 0xe3, 0xcf, 0xd3]);
+
+    // 4. Official Bling POST /oauth/revoke via DELETE /_sidecar/oauth/revoke
+    expect(await rt.store.getToken("default")).not.toBeNull();
+    const revokeRes = await rt.app.request(
+      "/_sidecar/oauth/revoke?revoke_action=logout&revoke_target=user",
+      { method: "DELETE" }
+    );
+    expect(revokeRes.status).toBe(200);
+    const revokeJson = (await revokeRes.json()) as {
+      revoked: boolean;
+      localTokenCleared: boolean;
+    };
+    expect(revokeJson.revoked).toBe(true);
+    expect(revokeJson.localTokenCleared).toBe(true);
+    expect(await rt.store.getToken("default")).toBeNull();
+  });
+
+  it("P2: discovers cached Bling /situacoes/modulos, normalizes integer NF-e statuses, extracts tributacao.ncm in RTC, and exposes Bling MCP tools", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+
+    // 1. Dynamic /situacoes/modulos with 10-minute cache
+    const sit1 = await rt.app.request("/_sidecar/bling/situacoes?modulo=Vendas");
+    expect(sit1.status).toBe(200);
+    const sit1Json = (await sit1.json()) as {
+      cached: boolean;
+      modules: Array<{ nome: string }>;
+      statusesById: Record<string, { nome: string }>;
+    };
+    expect(sit1Json.cached).toBe(false);
+    expect(sit1Json.modules.length).toBe(1);
+    expect(sit1Json.statusesById["9"]?.nome).toBe("Atendido");
+
+    const sit2 = await rt.app.request("/_sidecar/bling/situacoes?modulo=Vendas");
+    const sit2Json = (await sit2.json()) as { cached: boolean };
+    expect(sit2Json.cached).toBe(true);
+
+    // 2. MCP tools: erp_bling_situacoes & erp_bling_nfe_document (xml + pdf)
+    const mcpSit = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "erp_bling_situacoes", arguments: { modulo: "Vendas" } },
+      }),
+    });
+    expect(mcpSit.status).toBe(200);
+    const mcpSitJson = (await mcpSit.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(mcpSitJson.result.content[0]?.text).toContain("Atendido");
+
+    const chave = "35261202351877001124550010000008421000008421";
+    const mcpXml = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "erp_bling_nfe_document",
+          arguments: { chaveAcesso: chave, formato: "xml" },
+        },
+      }),
+    });
+    expect(mcpXml.status).toBe(200);
+    const mcpXmlJson = (await mcpXml.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    expect(mcpXmlJson.result.content[0]?.text).toContain("<nfeProc>");
+
+    // 3. RTC bridge reads nested tributacao.ncm when top-level ncm is absent
+    await rt.store.upsertProduct({
+      tenantId: "rtc-tributacao",
+      id: 9001,
+      codigo: "SKU-TRIB-01",
+      nome: "Produto com NCM em tributacao",
+      preco: 150,
+      estoqueSaldo: 10,
+      situacao: "A",
+      tipo: "P",
+      rawJson: JSON.stringify({ id: 9001, tributacao: { ncm: "8516.71.00" } }),
+      syncedAt: Date.now(),
+    });
+    await rt.store.upsertOrder({
+      tenantId: "rtc-tributacao",
+      id: 9002,
+      numero: "TRIB-1",
+      dataPedido: "2026-12-22",
+      contatoId: 1,
+      contatoNome: "Cliente Teste",
+      contatoDocumento: "12345678901",
+      situacaoId: 9,
+      situacaoValor: "Atendido",
+      total: 150,
+      codigoRastreamento: "",
+      nfeChave: "",
+      nfeNumero: "",
+      rawJson: JSON.stringify({ id: 9002 }),
+      syncedAt: Date.now(),
+    });
+    const sim = await rt.rtc.simulateTax({ tenantId: "rtc-tributacao", orderNumber: "TRIB-1" });
+    expect(JSON.stringify(sim)).toContain("85167100");
   });
 });
 

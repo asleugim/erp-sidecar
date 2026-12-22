@@ -62,6 +62,11 @@ interface ContaAzulVersionWatermark {
   deleted: boolean;
 }
 
+interface BlingEventWatermark {
+  dateMs: number;
+  deleted: boolean;
+}
+
 export type WebhookSyncHandler = (
   tenantId: string,
   payload: BlingWebhookPayload
@@ -87,6 +92,8 @@ export class WebhookHub {
   private readonly pendingFanouts = new Set<Promise<void>>();
   private readonly contaAzulWatermarks = new Map<string, ContaAzulVersionWatermark>();
   private static readonly MAX_CONTAAZUL_WATERMARKS = 10_000;
+  private readonly blingWatermarks = new Map<string, BlingEventWatermark>();
+  private static readonly MAX_BLING_WATERMARKS = 10_000;
 
   constructor(
     private readonly config: SidecarConfig,
@@ -191,9 +198,43 @@ export class WebhookHub {
       invalidated += this.cache.invalidateByResource(resolvedTenantId, prefix);
     }
 
-    // 2. Apply real-time update to integrated Sync Engine / local SQL mirror
-    for (const handler of this.syncHandlers) {
-      await handler(resolvedTenantId, payload);
+    // 1b. Guard against out-of-order Bling webhook delivery (developer.bling.com.br/webhooks)
+    // using `payload.date` per (tenantId, resource, entityId).
+    let staleOutOfOrder = false;
+    const blingEntityKey = extractBlingWatermarkKey(resolvedTenantId, payload);
+    const incomingDateMs = payload.date ? Date.parse(payload.date) : NaN;
+    if (blingEntityKey && !Number.isNaN(incomingDateMs)) {
+      const isDeleteEvent = payload.event.toLowerCase().endsWith(".deleted");
+      const prev = this.blingWatermarks.get(blingEntityKey);
+      if (prev) {
+        if (incomingDateMs < prev.dateMs) {
+          staleOutOfOrder = true;
+        } else if (prev.deleted && incomingDateMs === prev.dateMs && !isDeleteEvent) {
+          staleOutOfOrder = true;
+        }
+      }
+      if (!staleOutOfOrder) {
+        if (
+          !this.blingWatermarks.has(blingEntityKey) &&
+          this.blingWatermarks.size >= WebhookHub.MAX_BLING_WATERMARKS
+        ) {
+          const oldestKey = this.blingWatermarks.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.blingWatermarks.delete(oldestKey);
+          }
+        }
+        this.blingWatermarks.set(blingEntityKey, {
+          dateMs: incomingDateMs,
+          deleted: isDeleteEvent,
+        });
+      }
+    }
+
+    // 2. Apply real-time update to integrated Sync Engine / local SQL mirror (unless stale out-of-order)
+    if (!staleOutOfOrder) {
+      for (const handler of this.syncHandlers) {
+        await handler(resolvedTenantId, payload);
+      }
     }
 
     // 3. Fan-out verified event to configured targets (n8n, WhatsApp bot, CRM, etc.)
@@ -255,6 +296,7 @@ export class WebhookHub {
       return {
         accepted: true,
         deduplicated: false,
+        ...(staleOutOfOrder ? { staleOutOfOrder: true } : {}),
         asyncFanout: true,
         resolvedTenantId,
         eventId,
@@ -269,6 +311,7 @@ export class WebhookHub {
     return {
       accepted: true,
       deduplicated: false,
+      ...(staleOutOfOrder ? { staleOutOfOrder: true } : {}),
       asyncFanout: false,
       resolvedTenantId,
       eventId,
@@ -823,4 +866,23 @@ function normalizeContaAzulEventForSync(rawEvent: string): string {
   if (lower === "pessoa.atualizada") return "contact.updated";
   if (lower === "pessoa.excluida") return "contact.deleted";
   return lower;
+}
+
+function extractBlingWatermarkKey(
+  tenantId: string,
+  payload: BlingWebhookPayload
+): string | null {
+  const data = payload.data;
+  if (!data || typeof data !== "object") return null;
+  const resource = payload.event.toLowerCase().split(".")[0] ?? "";
+  if (!resource) return null;
+  const produto = data.produto as Record<string, unknown> | undefined;
+  const rawId =
+    resource === "stock" || resource === "virtual_stock" || resource === "estoque"
+      ? produto?.id ?? data.produtoId ?? data.id
+      : data.id;
+  if (rawId === undefined || rawId === null || String(rawId).trim() === "") {
+    return null;
+  }
+  return `${tenantId}:${resource}:${String(rawId).trim()}`;
 }

@@ -589,7 +589,9 @@ export class RtcBridgeService {
     const ncmById = new Map<number, string>();
     for (const p of products) {
       const raw = parseJsonObject(p.rawJson);
-      const ncm = String(raw.ncm ?? "").replace(/\D/g, "");
+      const ncm = String(
+        raw.ncm ?? (raw.tributacao as Record<string, unknown> | undefined)?.ncm ?? ""
+      ).replace(/\D/g, "");
       if (ncm) ncmById.set(p.id, ncm);
     }
 

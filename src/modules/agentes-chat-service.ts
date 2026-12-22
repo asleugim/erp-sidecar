@@ -683,6 +683,8 @@ export class AgentesChatService {
             "erp_pix_status",
             "erp_agentes_chat_status",
             "erp_agentes_chat_deliveries",
+            "erp_bling_situacoes",
+            "erp_bling_nfe_document",
           ],
           optionalApprovalSync: [
             "erp_sync_now",

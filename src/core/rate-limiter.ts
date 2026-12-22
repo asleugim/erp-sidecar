@@ -1,3 +1,4 @@
+import { getBrasiliaDateIso } from "../providers/conta-azul-v2.js";
 import type { StorageAdapter } from "../storage/types.js";
 import type { MetricsRegistry } from "./metrics.js";
 
@@ -77,8 +78,12 @@ export class TenantRateLimiter {
     return state;
   }
 
-  private todayKey(): string {
-    return new Date().toISOString().slice(0, 10);
+  /**
+   * Returns the daily quota date key (`YYYY-MM-DD`) in America/Sao_Paulo (UTC-3),
+   * matching Bling API v3's 00:00 BRT daily quota reset window.
+   */
+  todayKey(nowMs: number = Date.now()): string {
+    return getBrasiliaDateIso(nowMs);
   }
 
   /**

@@ -24,6 +24,16 @@ export interface SyncOptions {
   mode?: SyncMode;
   since?: string; // ISO date/datetime (e.g. "2026-12-01" or "2026-12-01 00:00:00")
   maxPagesPerResource?: number;
+  /** Bling v3: also sync `/nfce` (model 65) alongside `/nfe` (model 55). Default: true. */
+  includeNfce?: boolean;
+  /** Bling v359+: explicit lookback days for full `/nfe` & `/nfce` syncs (API defaults to last 30 days when omitted). */
+  fullHistoryDays?: number;
+  /** Opt-in detail enrichment (`/produtos/{id}`, `/pedidos/vendas/{id}`, `/nfe/{id}`) for missing NCM/tracking/DANFE. */
+  hydrateDetails?: boolean;
+  /** Max records to hydrate per resource when `hydrateDetails: true` (default: 50). */
+  hydrateLimit?: number;
+  /** Bling `/contas/receber` `tipoFiltroData`: E=Emissao, V=Vencimento, R=Recebimento. */
+  receivableDateFilterType?: "E" | "V" | "R";
 }
 
 export interface SyncExecutionReport {
@@ -42,6 +52,60 @@ export interface SyncExecutionReport {
     accountsReceivable: number;
   };
   errors: string[];
+  warnings?: string[];
+}
+
+export interface BlingModuleStatusEntry {
+  id: number;
+  nome: string;
+  idHerdado?: number;
+  cor?: string;
+  moduloId: number;
+  moduloNome: string;
+}
+
+export interface BlingModuleStatusesResult {
+  tenantId: string;
+  cached: boolean;
+  fetchedAt: string;
+  modules: Array<{ id: number; nome: string; descricao: string; situacoes: BlingModuleStatusEntry[] }>;
+  statusesById: Record<string, BlingModuleStatusEntry>;
+}
+
+const BLING_NFE_STATUS_MAP: Record<number, string> = {
+  1: "Pendente",
+  2: "Cancelada",
+  3: "Aguardando recibo",
+  4: "Rejeitada",
+  5: "Autorizada",
+  6: "Emitida DANFE",
+  7: "Registrada",
+  8: "Aguardando protocolo",
+  9: "Denegada",
+  10: "Consulta situacao",
+  11: "Bloqueada",
+};
+
+export function normalizeBlingInvoiceStatus(raw: unknown): string {
+  if (typeof raw === "number" && Number.isInteger(raw)) {
+    return BLING_NFE_STATUS_MAP[raw] ?? String(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const code = Number(trimmed);
+      return BLING_NFE_STATUS_MAP[code] ?? trimmed;
+    }
+    return trimmed;
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.descricao === "string" && obj.descricao.trim()) return obj.descricao.trim();
+    if (typeof obj.nome === "string" && obj.nome.trim()) return obj.nome.trim();
+    if (obj.valor !== undefined) return normalizeBlingInvoiceStatus(obj.valor);
+    if (obj.id !== undefined) return normalizeBlingInvoiceStatus(obj.id);
+  }
+  return "";
 }
 
 /**
@@ -152,6 +216,11 @@ export class BlingSyncEngine {
   private timer: NodeJS.Timeout | null = null;
   private readonly runningTenants = new Set<string>();
   private readonly preset: ErpProviderPreset;
+  private readonly statusCache = new Map<
+    string,
+    { expiresAt: number; result: BlingModuleStatusesResult }
+  >();
+  private static readonly STATUS_CACHE_TTL_MS = 10 * 60 * 1000;
 
   constructor(
     private readonly proxy: BlingGatewayProxy,
@@ -261,6 +330,9 @@ export class BlingSyncEngine {
       accountsReceivable: 0,
     };
     const errors: string[] = [];
+    const warnings: string[] = [];
+    const hydrateDetails = Boolean(options.hydrateDetails);
+    const hydrateLimit = Math.max(1, Math.min(500, options.hydrateLimit ?? 50));
 
     try {
       // Best-effort companyId discovery for multi-tenant webhook auto-routing
@@ -271,7 +343,9 @@ export class BlingSyncEngine {
           synced.products = await this.syncProducts(
             tenantId,
             maxPagesPerResource,
-            sinceEpochMs
+            sinceEpochMs,
+            hydrateDetails,
+            hydrateLimit
           );
         } catch (err) {
           errors.push(`products: ${err instanceof Error ? err.message : String(err)}`);
@@ -295,7 +369,9 @@ export class BlingSyncEngine {
           synced.orders = await this.syncOrders(
             tenantId,
             maxPagesPerResource,
-            sinceEpochMs
+            sinceEpochMs,
+            hydrateDetails,
+            hydrateLimit
           );
         } catch (err) {
           errors.push(`orders: ${err instanceof Error ? err.message : String(err)}`);
@@ -304,10 +380,25 @@ export class BlingSyncEngine {
 
       if (resource === "all" || resource === "invoices") {
         try {
+          if (
+            this.preset.id === "bling-v3" &&
+            sinceEpochMs === null &&
+            !options.fullHistoryDays
+          ) {
+            warnings.push(
+              "Bling v359+ GET /nfe defaults to the last 30 days when dataEmissaoInicial/Final are omitted. Pass fullHistoryDays (e.g. 365) or since for older fiscal history."
+            );
+          }
           synced.invoices = await this.syncInvoices(
             tenantId,
             maxPagesPerResource,
-            sinceEpochMs
+            sinceEpochMs,
+            {
+              includeNfce: options.includeNfce !== false,
+              fullHistoryDays: options.fullHistoryDays,
+              hydrateDetails,
+              hydrateLimit,
+            }
           );
         } catch (err) {
           errors.push(`invoices: ${err instanceof Error ? err.message : String(err)}`);
@@ -340,7 +431,8 @@ export class BlingSyncEngine {
             synced.accountsReceivable = await this.syncAccountsReceivable(
               tenantId,
               maxPagesPerResource,
-              sinceEpochMs
+              sinceEpochMs,
+              options.receivableDateFilterType
             );
           } catch (err) {
             errors.push(
@@ -378,6 +470,7 @@ export class BlingSyncEngine {
         finishedAt: Date.now(),
         synced,
         errors,
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     } finally {
       this.runningTenants.delete(tenantId);
@@ -423,11 +516,16 @@ export class BlingSyncEngine {
     ) {
       const produtoObj = data.produto as Record<string, unknown> | undefined;
       const productId = Number(produtoObj?.id ?? data.produtoId ?? data.id ?? 0);
+      // Bling v359 (2026-12-16) added `produto.codigo` (SKU) to stock/virtual_stock webhooks
+      const productSku =
+        typeof produtoObj?.codigo === "string" && produtoObj.codigo.trim()
+          ? produtoObj.codigo.trim()
+          : undefined;
       const saldo = Number(
         data.saldoVirtualTotal ?? data.saldoFisicoTotal ?? data.saldo ?? NaN
       );
       if (productId > 0 && !Number.isNaN(saldo)) {
-        await this.store.updateProductStock(tenantId, productId, saldo);
+        await this.store.updateProductStock(tenantId, productId, saldo, productSku);
         this.metrics.inc("syncItemsUpserted");
       }
 
@@ -487,13 +585,161 @@ export class BlingSyncEngine {
       event.startsWith("nfce.")
     ) {
       const id = Number(data.id ?? 0);
+      const model =
+        event.startsWith("consumer_invoice.") || event.startsWith("nfce.") ? "65" : "55";
       if (isDeleted && id > 0) {
         await this.store.deleteInvoice(tenantId, id);
       } else {
-        await this.upsertInvoiceFromApi(tenantId, data);
+        await this.upsertInvoiceFromApi(tenantId, data, model);
       }
       this.metrics.inc("syncItemsUpserted");
     }
+  }
+
+  /**
+   * Discovers account-specific Bling status definitions via
+   * `GET /situacoes/modulos` and `GET /situacoes/modulos/{idModuloSistema}`
+   * (cached per tenant for 10 minutes).
+   */
+  async getBlingModuleStatuses(
+    tenantId = "default",
+    options: { modulo?: string; refresh?: boolean } = {}
+  ): Promise<BlingModuleStatusesResult> {
+    if (this.preset.id !== "bling-v3") {
+      throw new Error(
+        `Dynamic module status discovery (/situacoes/modulos) is only supported for provider "bling-v3" (active: "${this.preset.id}").`
+      );
+    }
+
+    const cachedEntry = this.statusCache.get(tenantId);
+    const now = Date.now();
+    if (!options.refresh && cachedEntry && cachedEntry.expiresAt > now) {
+      const filtered = filterModuleStatuses(cachedEntry.result, options.modulo);
+      return { ...filtered, cached: true };
+    }
+
+    const modRes = await this.proxy.forward({
+      tenantId,
+      method: "GET",
+      pathWithQuery: "/situacoes/modulos",
+    });
+    if (modRes.status < 200 || modRes.status >= 300) {
+      throw new Error(`GET /situacoes/modulos failed with HTTP ${modRes.status}`);
+    }
+
+    const parsedMods = JSON.parse(modRes.body) as {
+      data?: Array<{ id?: number; nome?: string; descricao?: string }>;
+    };
+    const rawModules = Array.isArray(parsedMods.data) ? parsedMods.data : [];
+
+    const modules: BlingModuleStatusesResult["modules"] = [];
+    const statusesById: Record<string, BlingModuleStatusEntry> = {};
+
+    for (const mod of rawModules) {
+      const modId = Number(mod.id ?? 0);
+      if (!modId) continue;
+      const modNome = String(mod.nome ?? mod.descricao ?? `Modulo ${modId}`);
+      const modDesc = String(mod.descricao ?? modNome);
+
+      const sitRes = await this.proxy.forward({
+        tenantId,
+        method: "GET",
+        pathWithQuery: `/situacoes/modulos/${modId}`,
+      });
+
+      const situacoes: BlingModuleStatusEntry[] = [];
+      if (sitRes.status >= 200 && sitRes.status < 300) {
+        const parsedSit = JSON.parse(sitRes.body) as {
+          data?: Array<{ id?: number; nome?: string; idHerdado?: number; cor?: string }>;
+        };
+        for (const s of Array.isArray(parsedSit.data) ? parsedSit.data : []) {
+          const sId = Number(s.id ?? 0);
+          if (!sId) continue;
+          const entry: BlingModuleStatusEntry = {
+            id: sId,
+            nome: String(s.nome ?? ""),
+            ...(typeof s.idHerdado === "number" ? { idHerdado: s.idHerdado } : {}),
+            ...(typeof s.cor === "string" && s.cor ? { cor: s.cor } : {}),
+            moduloId: modId,
+            moduloNome: modNome,
+          };
+          situacoes.push(entry);
+          statusesById[String(sId)] = entry;
+        }
+      }
+
+      modules.push({ id: modId, nome: modNome, descricao: modDesc, situacoes });
+    }
+
+    const fullResult: BlingModuleStatusesResult = {
+      tenantId,
+      cached: false,
+      fetchedAt: new Date(now).toISOString(),
+      modules,
+      statusesById,
+    };
+
+    this.statusCache.set(tenantId, {
+      expiresAt: now + BlingSyncEngine.STATUS_CACHE_TTL_MS,
+      result: fullResult,
+    });
+
+    return filterModuleStatuses(fullResult, options.modulo);
+  }
+
+  /**
+   * Downloads an NF-e DANFE (PDF) or XML directly by 44-digit access key via
+   * Bling v341+ `GET /nfe/documento/{chaveAcesso}?formato=pdf|xml`.
+   */
+  async downloadNfeDocument(
+    tenantId = "default",
+    chaveAcesso: string,
+    formato: "pdf" | "xml" = "pdf"
+  ): Promise<{
+    status: number;
+    chaveAcesso: string;
+    formato: "pdf" | "xml";
+    contentType: string;
+    body: string;
+    bodyBytes?: Uint8Array;
+  }> {
+    if (this.preset.id !== "bling-v3") {
+      throw new Error(
+        `NF-e document download by access key is only supported for provider "bling-v3" (active: "${this.preset.id}").`
+      );
+    }
+    const cleanKey = chaveAcesso.replace(/\D/g, "");
+    if (!/^\d{44}$/.test(cleanKey)) {
+      throw new Error("Invalid NF-e access key (chaveAcesso): expected exactly 44 numeric digits.");
+    }
+
+    const res = await this.proxy.forward({
+      tenantId,
+      method: "GET",
+      pathWithQuery: `/nfe/documento/${encodeURIComponent(cleanKey)}?formato=${formato}`,
+      headers: {
+        accept: formato === "pdf" ? "application/pdf" : "application/xml",
+      },
+      bypassCache: true,
+    });
+
+    return {
+      status: res.status,
+      chaveAcesso: cleanKey,
+      formato,
+      contentType:
+        res.headers["content-type"] ??
+        (formato === "pdf" ? "application/pdf" : "application/xml; charset=utf-8"),
+      body: res.body,
+      ...(res.bodyBytes ? { bodyBytes: res.bodyBytes } : {}),
+    };
+  }
+
+  private getCachedStatusName(tenantId: string, situacaoId: number | null): string | null {
+    if (!situacaoId) return null;
+    const cached = this.statusCache.get(tenantId);
+    if (!cached) return null;
+    return cached.result.statusesById[String(situacaoId)]?.nome ?? null;
   }
 
   private async fetchPaginated(
@@ -563,10 +809,11 @@ export class BlingSyncEngine {
     sinceEpochMs: number | null,
     startParam: string,
     endParam: string | null,
-    dateOnly = false
+    dateOnly = false,
+    extraQuery: Record<string, string> = {}
   ): Promise<Array<Record<string, unknown>>> {
     if (sinceEpochMs === null) {
-      return this.fetchPaginated(tenantId, endpoint, maxPages);
+      return this.fetchPaginated(tenantId, endpoint, maxPages, extraQuery);
     }
 
     const isContaAzul = this.preset.id === "conta-azul-v2";
@@ -579,6 +826,7 @@ export class BlingSyncEngine {
     if (!endParam) {
       // Olist endpoints like /produtos?dataAlteracao=YYYY-MM-DD HH:mm:ss take a single lower-bound param
       return this.fetchPaginated(tenantId, endpoint, maxPages, {
+        ...extraQuery,
         [startParam]: startStr,
       });
     }
@@ -603,6 +851,7 @@ export class BlingSyncEngine {
           ? chunk.end.replace(" ", "T")
           : chunk.end;
       const batch = await this.fetchPaginated(tenantId, endpoint, maxPages, {
+        ...extraQuery,
         [startParam]: chunkStart,
         [endParam]: chunkEnd,
       });
@@ -611,10 +860,30 @@ export class BlingSyncEngine {
     return all;
   }
 
+  private async fetchDetailObject(
+    tenantId: string,
+    path: string
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      const res = await this.proxy.forward({
+        tenantId,
+        method: "GET",
+        pathWithQuery: path,
+      });
+      if (res.status < 200 || res.status >= 300) return null;
+      const parsed = JSON.parse(res.body) as { data?: Record<string, unknown> };
+      return parsed.data && typeof parsed.data === "object" ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async syncProducts(
     tenantId: string,
     maxPages: number,
-    sinceEpochMs: number | null
+    sinceEpochMs: number | null,
+    hydrateDetails = false,
+    hydrateLimit = 50
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
     const isContaAzul = this.preset.id === "conta-azul-v2";
@@ -627,8 +896,28 @@ export class BlingSyncEngine {
       isOlist ? null : isContaAzul ? "data_alteracao_ate" : "dataAlteracaoFinal",
       false
     );
+    let hydrated = 0;
     for (const item of items) {
-      await this.upsertProductFromApi(tenantId, item);
+      let enriched = item;
+      const hasNcm = Boolean(
+        item.ncm || (item.tributacao as Record<string, unknown> | undefined)?.ncm
+      );
+      if (
+        hydrateDetails &&
+        this.preset.id === "bling-v3" &&
+        !hasNcm &&
+        hydrated < hydrateLimit
+      ) {
+        const id = resolveNumericEntityId(item);
+        if (id > 0) {
+          const detail = await this.fetchDetailObject(tenantId, `/produtos/${id}`);
+          if (detail) {
+            enriched = { ...item, ...detail };
+            hydrated += 1;
+          }
+        }
+      }
+      await this.upsertProductFromApi(tenantId, enriched);
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
@@ -660,10 +949,13 @@ export class BlingSyncEngine {
   private async syncOrders(
     tenantId: string,
     maxPages: number,
-    sinceEpochMs: number | null
+    sinceEpochMs: number | null,
+    hydrateDetails = false,
+    hydrateLimit = 50
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
     const isContaAzul = this.preset.id === "conta-azul-v2";
+    // Per official Bling OpenAPI 3.0, /pedidos/vendas `dataAlteracaoInicial`/`Final` are `datetime` (`YYYY-MM-DD HH:mm:ss`)
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.orders,
@@ -671,10 +963,28 @@ export class BlingSyncEngine {
       sinceEpochMs,
       isOlist ? "dataAtualizacao" : isContaAzul ? "data_alteracao_de" : "dataAlteracaoInicial",
       isOlist ? null : isContaAzul ? "data_alteracao_ate" : "dataAlteracaoFinal",
-      !isContaAzul
+      isOlist
     );
+    let hydrated = 0;
     for (const item of items) {
-      await this.upsertOrderFromApi(tenantId, item);
+      let enriched = item;
+      const missingEnriched = !item.transporte && !item.notaFiscal;
+      if (
+        hydrateDetails &&
+        this.preset.id === "bling-v3" &&
+        missingEnriched &&
+        hydrated < hydrateLimit
+      ) {
+        const id = resolveNumericEntityId(item);
+        if (id > 0) {
+          const detail = await this.fetchDetailObject(tenantId, `/pedidos/vendas/${id}`);
+          if (detail) {
+            enriched = { ...item, ...detail };
+            hydrated += 1;
+          }
+        }
+      }
+      await this.upsertOrderFromApi(tenantId, enriched);
     }
     this.metrics.inc("syncItemsUpserted", items.length);
     return items.length;
@@ -683,15 +993,27 @@ export class BlingSyncEngine {
   private async syncInvoices(
     tenantId: string,
     maxPages: number,
-    sinceEpochMs: number | null
+    sinceEpochMs: number | null,
+    opts: {
+      includeNfce?: boolean;
+      fullHistoryDays?: number;
+      hydrateDetails?: boolean;
+      hydrateLimit?: number;
+    } = {}
   ): Promise<number> {
     const isOlist = this.preset.id === "olist-v3";
     const isContaAzul = this.preset.id === "conta-azul-v2";
-    // Conta Azul GET /v1/notas-fiscais strictly requires data_inicial & data_final (YYYY-MM-DD)
+    // Conta Azul GET /v1/notas-fiscais strictly requires data_inicial & data_final (YYYY-MM-DD).
+    // Bling v359+ GET /nfe defaults to last 30 days unless dataEmissaoInicial/Final are passed.
     const effectiveSince =
       isContaAzul && sinceEpochMs === null
         ? Date.now() - 360 * 86_400_000
-        : sinceEpochMs;
+        : this.preset.id === "bling-v3" &&
+            sinceEpochMs === null &&
+            opts.fullHistoryDays &&
+            opts.fullHistoryDays > 0
+          ? Date.now() - opts.fullHistoryDays * 86_400_000
+          : sinceEpochMs;
     const items = await this.fetchByDateChunks(
       tenantId,
       this.preset.endpoints.invoices,
@@ -701,11 +1023,56 @@ export class BlingSyncEngine {
       isOlist ? "dataFinal" : isContaAzul ? "data_final" : "dataEmissaoFinal",
       isOlist || isContaAzul
     );
+    let hydrated = 0;
+    const hydrateLimit = opts.hydrateLimit ?? 50;
     for (const item of items) {
-      await this.upsertInvoiceFromApi(tenantId, item);
+      let enriched = item;
+      if (
+        opts.hydrateDetails &&
+        this.preset.id === "bling-v3" &&
+        !item.linkDanfe &&
+        hydrated < hydrateLimit
+      ) {
+        const id = resolveNumericEntityId(item);
+        if (id > 0) {
+          const detail = await this.fetchDetailObject(tenantId, `/nfe/${id}`);
+          if (detail) {
+            enriched = { ...item, ...detail };
+            hydrated += 1;
+          }
+        }
+      }
+      await this.upsertInvoiceFromApi(tenantId, enriched, "55");
     }
-    this.metrics.inc("syncItemsUpserted", items.length);
-    return items.length;
+
+    let nfceCount = 0;
+    if (this.preset.id === "bling-v3" && opts.includeNfce !== false) {
+      try {
+        const nfceItems = await this.fetchByDateChunks(
+          tenantId,
+          "/nfce",
+          maxPages,
+          effectiveSince,
+          "dataEmissaoInicial",
+          "dataEmissaoFinal",
+          false
+        );
+        for (const item of nfceItems) {
+          await this.upsertInvoiceFromApi(tenantId, item, "65");
+        }
+        nfceCount = nfceItems.length;
+      } catch (err) {
+        // Gracefully ignore 403/404 if account does not have NFC-e scope or module enabled
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.includes("HTTP 403") && !msg.includes("HTTP 404")) {
+          throw err;
+        }
+      }
+    }
+
+    const total = items.length + nfceCount;
+    this.metrics.inc("syncItemsUpserted", total);
+    return total;
   }
 
   private async upsertProductFromApi(
@@ -717,13 +1084,26 @@ export class BlingSyncEngine {
 
     const estoque = raw.estoque as Record<string, unknown> | undefined;
     const precos = raw.precos as Record<string, unknown> | undefined;
-    const saldo = Number(
-      estoque?.saldoVirtualTotal ??
-        estoque?.saldoFisicoTotal ??
-        raw.estoqueSaldo ??
-        raw.saldo ??
-        0
-    );
+    const hasStockField =
+      (estoque !== undefined &&
+        (estoque.saldoVirtualTotal !== undefined ||
+          estoque.saldoFisicoTotal !== undefined)) ||
+      raw.estoqueSaldo !== undefined ||
+      raw.saldo !== undefined ||
+      raw.saldoVirtualTotal !== undefined ||
+      raw.saldoFisicoTotal !== undefined;
+
+    const saldo = hasStockField
+      ? Number(
+          estoque?.saldoVirtualTotal ??
+            estoque?.saldoFisicoTotal ??
+            raw.estoqueSaldo ??
+            raw.saldoVirtualTotal ??
+            raw.saldoFisicoTotal ??
+            raw.saldo ??
+            0
+        )
+      : 0;
     const preco = Number(
       raw.valor_venda ?? raw.preco ?? precos?.preco ?? precos?.precoPromocional ?? 0
     );
@@ -731,18 +1111,21 @@ export class BlingSyncEngine {
     const situacao =
       rawStatus === "INATIVO" ? "I" : rawStatus === "ATIVO" ? "A" : String(raw.situacao ?? "A");
 
-    await this.store.upsertProduct({
-      tenantId,
-      id,
-      codigo: String(raw.codigo ?? raw.sku ?? ""),
-      nome: String(raw.nome ?? raw.descricao ?? ""),
-      preco: Number.isNaN(preco) ? 0 : preco,
-      estoqueSaldo: Number.isNaN(saldo) ? 0 : saldo,
-      situacao,
-      tipo: String(raw.tipo ?? "P"),
-      rawJson: JSON.stringify(raw),
-      syncedAt: Date.now(),
-    });
+    await this.store.upsertProduct(
+      {
+        tenantId,
+        id,
+        codigo: String(raw.codigo ?? raw.sku ?? ""),
+        nome: String(raw.nome ?? raw.descricao ?? ""),
+        preco: Number.isNaN(preco) ? 0 : preco,
+        estoqueSaldo: Number.isNaN(saldo) ? 0 : saldo,
+        situacao,
+        tipo: String(raw.tipo ?? "P"),
+        rawJson: JSON.stringify(raw),
+        syncedAt: Date.now(),
+      },
+      { preserveExistingStock: !hasStockField }
+    );
   }
 
   private async upsertContactFromApi(
@@ -805,16 +1188,20 @@ export class BlingSyncEngine {
         ? raw.situacao
         : null;
 
-    const situacaoValor = String(
+    const cachedStatusName = this.getCachedStatusName(tenantId, situacaoId);
+    const rawSituacaoVal =
       situacaoObj?.descricao ??
-        situacaoObj?.valor ??
-        situacaoObj?.nome ??
-        raw.situacaoValor ??
-        raw.situacaoDescricao ??
-        (typeof raw.situacao === "string" || typeof raw.situacao === "number"
-          ? String(raw.situacao)
-          : "")
-    );
+      situacaoObj?.nome ??
+      (typeof situacaoObj?.valor === "string" && situacaoObj.valor.trim()
+        ? situacaoObj.valor
+        : undefined) ??
+      raw.situacaoValor ??
+      raw.situacaoDescricao ??
+      cachedStatusName ??
+      (typeof raw.situacao === "string" ? raw.situacao : undefined);
+    const situacaoValor = rawSituacaoVal !== undefined && rawSituacaoVal !== null
+      ? String(rawSituacaoVal)
+      : "";
 
     const total = Number(raw.total ?? raw.valor ?? raw.totalProdutos ?? 0);
     const contatoNumericId = contato ? resolveNumericEntityId(contato) : 0;
@@ -842,7 +1229,8 @@ export class BlingSyncEngine {
 
   private async upsertInvoiceFromApi(
     tenantId: string,
-    raw: Record<string, unknown>
+    raw: Record<string, unknown>,
+    model: "55" | "65" = "55"
   ): Promise<void> {
     const id = resolveNumericEntityId(raw);
     if (!id) return;
@@ -858,18 +1246,21 @@ export class BlingSyncEngine {
             ? resolveNumericEntityId({ id: raw.id_venda })
             : 0;
 
+    const rawWithModel =
+      raw._modelo !== undefined ? raw : { ...raw, _modelo: model };
+
     await this.store.upsertInvoice({
       tenantId,
       id,
       numero: String(raw.numero_nota ?? raw.numero_nfse ?? raw.numero ?? ""),
-      serie: String(raw.serie ?? "1"),
+      serie: String(raw.serie ?? ""),
       chaveAcesso: String(raw.chave_acesso ?? raw.chaveAcesso ?? ""),
-      situacao: String(raw.status ?? raw.situacao ?? ""),
+      situacao: normalizeBlingInvoiceStatus(raw.status ?? raw.situacao ?? ""),
       pedidoId: Number.isSafeInteger(pedidoNumericId) && pedidoNumericId > 0 ? pedidoNumericId : null,
       valorNota: Number(raw.valor_total ?? raw.valorNota ?? raw.valor ?? 0),
       dataEmissao: String(raw.data_emissao ?? raw.data_competencia ?? raw.dataEmissao ?? ""),
       linkDanfe: String(raw.linkDanfe ?? ""),
-      rawJson: JSON.stringify(raw),
+      rawJson: JSON.stringify(rawWithModel),
       syncedAt: Date.now(),
     });
   }
@@ -881,13 +1272,16 @@ export class BlingSyncEngine {
   ): Promise<number> {
     const endpoint = this.preset.endpoints.accountsPayable;
     if (!endpoint) return 0;
+    // Per official Bling OpenAPI 3.0, GET /contas/pagar uses dataVencimentoInicial/Final
+    // (NOT dataInicial/dataFinal, which do not exist on /contas/pagar!)
+    const isBling = this.preset.id === "bling-v3";
     const items = await this.fetchByDateChunks(
       tenantId,
       endpoint,
       maxPages,
       sinceEpochMs,
-      "dataInicial",
-      "dataFinal",
+      isBling ? "dataVencimentoInicial" : "dataInicial",
+      isBling ? "dataVencimentoFinal" : "dataFinal",
       true
     );
     for (const item of items) {
@@ -900,10 +1294,15 @@ export class BlingSyncEngine {
   private async syncAccountsReceivable(
     tenantId: string,
     maxPages: number,
-    sinceEpochMs: number | null
+    sinceEpochMs: number | null,
+    dateFilterType?: "E" | "V" | "R"
   ): Promise<number> {
     const endpoint = this.preset.endpoints.accountsReceivable;
     if (!endpoint) return 0;
+    const extraQuery: Record<string, string> = {};
+    if (this.preset.id === "bling-v3" && dateFilterType) {
+      extraQuery.tipoFiltroData = dateFilterType;
+    }
     const items = await this.fetchByDateChunks(
       tenantId,
       endpoint,
@@ -911,7 +1310,8 @@ export class BlingSyncEngine {
       sinceEpochMs,
       "dataInicial",
       "dataFinal",
-      true
+      true,
+      extraQuery
     );
     for (const item of items) {
       await this.upsertAccountReceivableFromApi(tenantId, item);
@@ -1002,6 +1402,31 @@ function toSyncedAccountRecord(tenantId: string, raw: Record<string, unknown>) {
       Number.isSafeInteger(categoriaId) && categoriaId > 0 ? categoriaId : null,
     rawJson: JSON.stringify(raw),
     syncedAt: Date.now(),
+  };
+}
+
+function filterModuleStatuses(
+  full: BlingModuleStatusesResult,
+  modulo?: string
+): BlingModuleStatusesResult {
+  const query = (modulo ?? "").trim().toLowerCase();
+  if (!query) return full;
+  const filteredModules = full.modules.filter(
+    (m) =>
+      m.nome.toLowerCase().includes(query) ||
+      m.descricao.toLowerCase().includes(query) ||
+      String(m.id) === query
+  );
+  const statusesById: Record<string, BlingModuleStatusEntry> = {};
+  for (const m of filteredModules) {
+    for (const s of m.situacoes) {
+      statusesById[String(s.id)] = s;
+    }
+  }
+  return {
+    ...full,
+    modules: filteredModules,
+    statusesById,
   };
 }
 

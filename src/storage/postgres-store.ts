@@ -635,6 +635,10 @@ export class PostgresStore implements StorageAdapter {
     };
   }
 
+  async deleteToken(tenantId: string): Promise<void> {
+    await this.pool.query(`DELETE FROM oauth_tokens WHERE tenant_id = $1`, [tenantId]);
+  }
+
   async listTokenStatuses(): Promise<TokenStatusSummary[]> {
     const now = Date.now();
     const res = await this.pool.query(
@@ -830,18 +834,22 @@ export class PostgresStore implements StorageAdapter {
 
   // --- SQL / BI Sync Mirror ---
 
-  async upsertProduct(p: SyncedProduct): Promise<void> {
+  async upsertProduct(
+    p: SyncedProduct,
+    options: { preserveExistingStock?: boolean } = {}
+  ): Promise<void> {
+    const preserveStock = Boolean(options.preserveExistingStock);
     await this.pool.query(
       `INSERT INTO sync_products (
          tenant_id, id, codigo, nome, preco, estoque_saldo, situacao, tipo, raw_json, synced_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::JSONB, $10)
        ON CONFLICT (tenant_id, id) DO UPDATE SET
-         codigo = EXCLUDED.codigo,
-         nome = EXCLUDED.nome,
+         codigo = CASE WHEN EXCLUDED.codigo <> '' THEN EXCLUDED.codigo ELSE sync_products.codigo END,
+         nome = CASE WHEN EXCLUDED.nome <> '' THEN EXCLUDED.nome ELSE sync_products.nome END,
          preco = EXCLUDED.preco,
-         estoque_saldo = EXCLUDED.estoque_saldo,
-         situacao = EXCLUDED.situacao,
-         tipo = EXCLUDED.tipo,
+         estoque_saldo = CASE WHEN $11::BOOLEAN THEN sync_products.estoque_saldo ELSE EXCLUDED.estoque_saldo END,
+         situacao = CASE WHEN EXCLUDED.situacao <> '' THEN EXCLUDED.situacao ELSE sync_products.situacao END,
+         tipo = CASE WHEN EXCLUDED.tipo <> '' THEN EXCLUDED.tipo ELSE sync_products.tipo END,
          raw_json = EXCLUDED.raw_json,
          synced_at = EXCLUDED.synced_at`,
       [
@@ -855,6 +863,7 @@ export class PostgresStore implements StorageAdapter {
         p.tipo,
         p.rawJson,
         new Date(p.syncedAt).toISOString(),
+        preserveStock,
       ]
     );
   }
@@ -869,13 +878,17 @@ export class PostgresStore implements StorageAdapter {
   async updateProductStock(
     tenantId: string,
     productId: number,
-    saldo: number
+    saldo: number,
+    sku?: string
   ): Promise<void> {
+    const cleanSku = (sku ?? "").trim();
     await this.pool.query(
       `UPDATE sync_products
-       SET estoque_saldo = $1, synced_at = NOW()
+       SET estoque_saldo = $1,
+           codigo = CASE WHEN codigo = '' AND $4 <> '' THEN $4 ELSE codigo END,
+           synced_at = NOW()
        WHERE tenant_id = $2 AND id = $3`,
-      [saldo, tenantId, productId]
+      [saldo, tenantId, productId, cleanSku]
     );
   }
 
@@ -885,11 +898,11 @@ export class PostgresStore implements StorageAdapter {
          tenant_id, id, nome, numero_documento, email, telefone, situacao, raw_json, synced_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::JSONB, $9)
        ON CONFLICT (tenant_id, id) DO UPDATE SET
-         nome = EXCLUDED.nome,
-         numero_documento = EXCLUDED.numero_documento,
-         email = EXCLUDED.email,
-         telefone = EXCLUDED.telefone,
-         situacao = EXCLUDED.situacao,
+         nome = CASE WHEN EXCLUDED.nome <> '' THEN EXCLUDED.nome ELSE sync_contacts.nome END,
+         numero_documento = CASE WHEN EXCLUDED.numero_documento <> '' THEN EXCLUDED.numero_documento ELSE sync_contacts.numero_documento END,
+         email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE sync_contacts.email END,
+         telefone = CASE WHEN EXCLUDED.telefone <> '' THEN EXCLUDED.telefone ELSE sync_contacts.telefone END,
+         situacao = CASE WHEN EXCLUDED.situacao <> '' THEN EXCLUDED.situacao ELSE sync_contacts.situacao END,
          raw_json = EXCLUDED.raw_json,
          synced_at = EXCLUDED.synced_at`,
       [
@@ -914,17 +927,17 @@ export class PostgresStore implements StorageAdapter {
          raw_json, synced_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::JSONB, $15)
        ON CONFLICT (tenant_id, id) DO UPDATE SET
-         numero = EXCLUDED.numero,
-         data_pedido = EXCLUDED.data_pedido,
-         contato_id = EXCLUDED.contato_id,
-         contato_nome = EXCLUDED.contato_nome,
-         contato_documento = EXCLUDED.contato_documento,
-         situacao_id = EXCLUDED.situacao_id,
-         situacao_valor = EXCLUDED.situacao_valor,
+         numero = CASE WHEN EXCLUDED.numero <> '' THEN EXCLUDED.numero ELSE sync_orders.numero END,
+         data_pedido = CASE WHEN EXCLUDED.data_pedido <> '' THEN EXCLUDED.data_pedido ELSE sync_orders.data_pedido END,
+         contato_id = COALESCE(EXCLUDED.contato_id, sync_orders.contato_id),
+         contato_nome = CASE WHEN EXCLUDED.contato_nome <> '' THEN EXCLUDED.contato_nome ELSE sync_orders.contato_nome END,
+         contato_documento = CASE WHEN EXCLUDED.contato_documento <> '' THEN EXCLUDED.contato_documento ELSE sync_orders.contato_documento END,
+         situacao_id = COALESCE(EXCLUDED.situacao_id, sync_orders.situacao_id),
+         situacao_valor = CASE WHEN EXCLUDED.situacao_valor <> '' THEN EXCLUDED.situacao_valor ELSE sync_orders.situacao_valor END,
          total = EXCLUDED.total,
-         codigo_rastreamento = EXCLUDED.codigo_rastreamento,
-         nfe_chave = EXCLUDED.nfe_chave,
-         nfe_numero = EXCLUDED.nfe_numero,
+         codigo_rastreamento = CASE WHEN EXCLUDED.codigo_rastreamento <> '' THEN EXCLUDED.codigo_rastreamento ELSE sync_orders.codigo_rastreamento END,
+         nfe_chave = CASE WHEN EXCLUDED.nfe_chave <> '' THEN EXCLUDED.nfe_chave ELSE sync_orders.nfe_chave END,
+         nfe_numero = CASE WHEN EXCLUDED.nfe_numero <> '' THEN EXCLUDED.nfe_numero ELSE sync_orders.nfe_numero END,
          raw_json = EXCLUDED.raw_json,
          synced_at = EXCLUDED.synced_at`,
       [
@@ -961,14 +974,14 @@ export class PostgresStore implements StorageAdapter {
          valor_nota, data_emissao, link_danfe, raw_json, synced_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::JSONB, $12)
        ON CONFLICT (tenant_id, id) DO UPDATE SET
-         numero = EXCLUDED.numero,
-         serie = EXCLUDED.serie,
-         chave_acesso = EXCLUDED.chave_acesso,
-         situacao = EXCLUDED.situacao,
-         pedido_id = EXCLUDED.pedido_id,
-         valor_nota = EXCLUDED.valor_nota,
-         data_emissao = EXCLUDED.data_emissao,
-         link_danfe = EXCLUDED.link_danfe,
+         numero = CASE WHEN EXCLUDED.numero <> '' THEN EXCLUDED.numero ELSE sync_invoices.numero END,
+         serie = CASE WHEN EXCLUDED.serie <> '' THEN EXCLUDED.serie ELSE sync_invoices.serie END,
+         chave_acesso = CASE WHEN EXCLUDED.chave_acesso <> '' THEN EXCLUDED.chave_acesso ELSE sync_invoices.chave_acesso END,
+         situacao = CASE WHEN EXCLUDED.situacao <> '' THEN EXCLUDED.situacao ELSE sync_invoices.situacao END,
+         pedido_id = COALESCE(EXCLUDED.pedido_id, sync_invoices.pedido_id),
+         valor_nota = CASE WHEN EXCLUDED.valor_nota > 0 THEN EXCLUDED.valor_nota ELSE sync_invoices.valor_nota END,
+         data_emissao = CASE WHEN EXCLUDED.data_emissao <> '' THEN EXCLUDED.data_emissao ELSE sync_invoices.data_emissao END,
+         link_danfe = CASE WHEN EXCLUDED.link_danfe <> '' THEN EXCLUDED.link_danfe ELSE sync_invoices.link_danfe END,
          raw_json = EXCLUDED.raw_json,
          synced_at = EXCLUDED.synced_at`,
       [

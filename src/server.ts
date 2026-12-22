@@ -14,6 +14,7 @@ import {
   BlingDateRangeError,
   BlingGatewayProxy,
   ContaAzulDateRangeError,
+  isBinaryContentType,
   LiveUpstreamTransport,
   UpstreamTimeoutError,
 } from "./core/proxy.js";
@@ -965,16 +966,48 @@ export function createSidecarApp(
     }
   });
 
-  app.delete("/_sidecar/oauth/revoke", async (c) => {
+  const handleOAuthRevoke = async (c: Context) => {
     const tenantId = resolveTenantId(c);
-    const companyId = c.req.query("companyId") ?? c.req.query("id_empresa");
     try {
+      if (config.erpProvider === "bling-v3") {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          tokenTypeHint?: "access_token" | "refresh_token";
+          revokeAction?: "logout" | "uninstall";
+          revokeTarget?: "user" | "company";
+          clearLocal?: boolean;
+        };
+        const tokenTypeHint =
+          (c.req.query("token_type_hint") as "access_token" | "refresh_token" | undefined) ??
+          body.tokenTypeHint;
+        const revokeAction =
+          (c.req.query("revoke_action") as "logout" | "uninstall" | undefined) ??
+          body.revokeAction;
+        const revokeTarget =
+          (c.req.query("revoke_target") as "user" | "company" | undefined) ??
+          body.revokeTarget;
+        const clearLocal =
+          c.req.query("clear_local") !== undefined
+            ? c.req.query("clear_local") !== "false"
+            : body.clearLocal;
+        const result = await oauth.revokeBlingToken(tenantId, {
+          tokenTypeHint,
+          revokeAction,
+          revokeTarget,
+          clearLocal,
+        });
+        return c.json(result, 200);
+      }
+
+      const companyId = c.req.query("companyId") ?? c.req.query("id_empresa");
       const result = await contaAzul.revokeConnection(tenantId, companyId);
       return c.json(result, 200);
     } catch (err) {
       return c.json({ error: "oauth_revoke_failed", message: errorMessage(err) }, 400);
     }
-  });
+  };
+
+  app.delete("/_sidecar/oauth/revoke", handleOAuthRevoke);
+  app.post("/_sidecar/oauth/revoke", handleOAuthRevoke);
 
   // --- Webhook Hub (Verify HMAC, Dedup, Cache Invalidation, Real-time Sync, Async <5s Fan-out & DLQ) ---
   app.post("/_sidecar/webhooks/bling", async (c) => {
@@ -1177,10 +1210,45 @@ export function createSidecarApp(
       resource?: string;
       mode?: string;
       since?: string;
+      includeNfce?: boolean;
+      fullHistoryDays?: number;
+      hydrateDetails?: boolean;
+      hydrateLimit?: number;
+      receivableDateFilterType?: "E" | "V" | "R";
     };
     const resourceParam = body.resource ?? c.req.query("resource") ?? "all";
     const modeParam = body.mode ?? c.req.query("mode") ?? "full";
     const sinceParam = body.since ?? c.req.query("since");
+    const includeNfce =
+      body.includeNfce !== undefined
+        ? body.includeNfce
+        : c.req.query("includeNfce") !== undefined
+          ? c.req.query("includeNfce") !== "false"
+          : undefined;
+    const fullHistoryDaysRaw =
+      body.fullHistoryDays ??
+      (c.req.query("fullHistoryDays") ? Number(c.req.query("fullHistoryDays")) : undefined);
+    const fullHistoryDays =
+      typeof fullHistoryDaysRaw === "number" &&
+      Number.isFinite(fullHistoryDaysRaw) &&
+      fullHistoryDaysRaw > 0
+        ? Math.trunc(fullHistoryDaysRaw)
+        : undefined;
+    const hydrateDetails =
+      body.hydrateDetails ??
+      (c.req.query("hydrateDetails") === "true" ? true : undefined);
+    const hydrateLimitRaw =
+      body.hydrateLimit ??
+      (c.req.query("hydrateLimit") ? Number(c.req.query("hydrateLimit")) : undefined);
+    const hydrateLimit =
+      typeof hydrateLimitRaw === "number" &&
+      Number.isFinite(hydrateLimitRaw) &&
+      hydrateLimitRaw > 0
+        ? Math.trunc(hydrateLimitRaw)
+        : undefined;
+    const receivableDateFilterType =
+      body.receivableDateFilterType ??
+      (c.req.query("receivableDateFilterType") as "E" | "V" | "R" | undefined);
     const allowed: SyncResource[] = [
       "all",
       "products",
@@ -1204,10 +1272,56 @@ export function createSidecarApp(
       const report = await syncEngine.syncAll(tenantId, resourceParam as SyncResource, {
         mode: modeParam as SyncMode,
         since: sinceParam,
+        includeNfce,
+        fullHistoryDays,
+        hydrateDetails,
+        hydrateLimit,
+        receivableDateFilterType,
       });
       return c.json(report, report.errors.length === 0 ? 200 : 207);
     } catch (err) {
       return c.json({ error: "sync_failed", message: errorMessage(err) }, 409);
+    }
+  });
+
+  // --- Bling v3 Operational Helpers (Dynamic Module Statuses & NF-e Document Download) ---
+  app.get("/_sidecar/bling/situacoes", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const modulo = c.req.query("modulo");
+    const refresh = c.req.query("refresh") === "true";
+    try {
+      const result = await syncEngine.getBlingModuleStatuses(tenantId, { modulo, refresh });
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json({ error: "bling_situacoes_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.get("/_sidecar/bling/nfe/documento/:chaveAcesso", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const chaveAcesso = c.req.param("chaveAcesso");
+    const formatoRaw = (c.req.query("formato") ?? "pdf").toLowerCase();
+    if (formatoRaw !== "pdf" && formatoRaw !== "xml") {
+      return c.json({ error: 'Invalid formato. Allowed: "pdf" or "xml".' }, 400);
+    }
+    try {
+      const doc = await syncEngine.downloadNfeDocument(tenantId, chaveAcesso, formatoRaw);
+      const status = (doc.status >= 200 && doc.status <= 599
+        ? doc.status
+        : 502) as ContentfulStatusCode;
+      const outHeaders: Record<string, string> = {
+        "content-type": doc.contentType,
+        "content-disposition": `attachment; filename="nfe-${doc.chaveAcesso}.${doc.formato}"`,
+      };
+      if (doc.bodyBytes) {
+        return new Response(Buffer.from(doc.bodyBytes), {
+          status,
+          headers: outHeaders,
+        });
+      }
+      return c.body(doc.body, status, outHeaders);
+    } catch (err) {
+      return c.json({ error: "bling_nfe_document_failed", message: errorMessage(err) }, 400);
     }
   });
 
@@ -2563,7 +2677,9 @@ export function createSidecarApp(
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
     if (sandbox) sandbox.resetHomologation();
-    const report = await runHomologationFlow(proxy, tenantId);
+    const report = await runHomologationFlow(proxy, tenantId, {
+      rateLimitRps: config.rateLimitRps,
+    });
     return c.json(report, report.success ? 200 : 502);
   });
 
@@ -2663,15 +2779,32 @@ export function createSidecarApp(
       rawHeaders["cache-control"]?.includes("no-cache") === true;
 
     const method = c.req.method.toUpperCase();
-    const body =
-      method !== "GET" && method !== "HEAD" ? await c.req.text() : undefined;
+    const reqContentType = rawHeaders["content-type"] ?? "";
+    const isBinaryReq = isBinaryContentType(reqContentType);
+    const maxBytes = reqContentType.toLowerCase().startsWith("multipart/")
+      ? config.maxMultipartBodyBytes
+      : config.maxRequestBodyBytes;
 
-    if (body !== undefined && Buffer.byteLength(body, "utf8") > config.maxRequestBodyBytes) {
+    let body: string | Uint8Array | undefined;
+    let bodyBytesLength = 0;
+    if (method !== "GET" && method !== "HEAD") {
+      if (isBinaryReq) {
+        const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+        body = rawBytes;
+        bodyBytesLength = rawBytes.byteLength;
+      } else {
+        const textBody = await c.req.text();
+        body = textBody;
+        bodyBytesLength = Buffer.byteLength(textBody, "utf8");
+      }
+    }
+
+    if (body !== undefined && bodyBytesLength > maxBytes) {
       return c.json(
         {
           error: "payload_too_large",
-          message: `Request body exceeds maximum allowed size of ${config.maxRequestBodyBytes} bytes.`,
-          maxBytes: config.maxRequestBodyBytes,
+          message: `Request body exceeds maximum allowed size of ${maxBytes} bytes.`,
+          maxBytes,
           requestId: c.get("requestId"),
         },
         413
@@ -2695,6 +2828,13 @@ export function createSidecarApp(
       const status = (result.status >= 200 && result.status <= 599
         ? result.status
         : 502) as ContentfulStatusCode;
+
+      if (result.bodyBytes) {
+        return new Response(Buffer.from(result.bodyBytes), {
+          status,
+          headers: result.headers,
+        });
+      }
 
       return c.body(result.body, status, result.headers);
     } catch (err) {

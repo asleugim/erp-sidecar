@@ -29,6 +29,9 @@ Use this skill whenever the user asks about Brazilian ERP operations (orders, st
 ### 2. Customer Support / Pós-Venda Lookup
 - Order status, tracking code, NF-e: call `erp_lookup_order_status` with `numero` or `documento` (CPF/CNPJ).
 - Product price and availability: call `erp_lookup_product_stock` with SKU or product name substring.
+- Bling v3 custom order status IDs: call `erp_bling_situacoes` (cached 10m) before interpreting numeric `situacao.id` values; never hardcode Bling status IDs across accounts.
+- Bling v3 NF-e XML/DANFE by 44-digit access key: call `erp_bling_nfe_document`.
+- When mutating Bling v3 records through the proxy (`/v3/*`), prefer Bling v358+ partial `PATCH` endpoints (`/produtos/{id}`, `/contatos/{id}`, `/pedidos/vendas/{id}`) over `PUT` (which blanks omitted fields). `enable-jwt: 1` is injected automatically by the sidecar.
 - If the user asks to notify the customer on WhatsApp, call `erp_whatsapp_notify_order` (respects Evolution API anti-ban delay and idempotency).
 
 ### 3. Conta Azul v2 Finance & NFS-e

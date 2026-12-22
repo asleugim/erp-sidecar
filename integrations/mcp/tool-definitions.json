@@ -927,6 +927,55 @@
           }
         }
       }
+    },
+    {
+      "name": "erp_bling_situacoes",
+      "description": "Discovers and caches account-specific Bling v3 module status IDs and names via GET /situacoes/modulos (essential because Bling order status IDs are customizable per account).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "modulo": {
+            "type": "string",
+            "description": "Optional module name or numeric ID filter (e.g. 'Vendas')."
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "Bypass the 10-minute status cache and refresh from Bling (default: false)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_bling_nfe_document",
+      "description": "Downloads an NF-e XML or DANFE PDF summary by 44-digit chaveAcesso via Bling v341+ GET /nfe/documento/{chaveAcesso}?formato=xml|pdf.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "chaveAcesso"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string",
+            "description": "Optional tenant ID (default: 'default')."
+          },
+          "chaveAcesso": {
+            "type": "string",
+            "description": "44-digit NF-e access key (chave de acesso)."
+          },
+          "formato": {
+            "type": "string",
+            "enum": [
+              "xml",
+              "pdf"
+            ],
+            "description": "Document format: 'xml' (returns XML text) or 'pdf' (returns byte count & base64 preview, default: 'xml')."
+          }
+        }
+      }
     }
   ],
   "resources": [

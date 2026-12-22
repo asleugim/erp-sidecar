@@ -18,7 +18,13 @@ export interface HomologationReport {
   withinOfficialTimeLimits: boolean; // <= 10s total and <= 2s per step per developer.bling.com.br/homologacao
   tokenRefreshTriggered: boolean;
   steps: HomologationStepResult[];
+  warnings?: string[];
   error?: string;
+}
+
+export interface HomologationRunOptions {
+  /** Configured per-tenant RPS; values < 1 risk violating Bling's 2s inter-step SLA. */
+  rateLimitRps?: number;
 }
 
 /**
@@ -32,9 +38,16 @@ export interface HomologationReport {
  */
 export async function runHomologationFlow(
   proxy: BlingGatewayProxy,
-  tenantId = "default"
+  tenantId = "default",
+  options: HomologationRunOptions = {}
 ): Promise<HomologationReport> {
   const steps: HomologationStepResult[] = [];
+  const warnings: string[] = [];
+  if (options.rateLimitRps !== undefined && options.rateLimitRps < 1) {
+    warnings.push(
+      `RATE_LIMIT_RPS=${options.rateLimitRps} is below 1 req/s and may exceed Bling's strict 2-second inter-step homologation SLA. Pause background syncs and use RATE_LIMIT_RPS >= 2 during homologation.`
+    );
+  }
   const flowStartedAt = Date.now();
   let lastCompletedAt = flowStartedAt;
   let maxStepGapMs = 0;
@@ -204,6 +217,7 @@ export async function runHomologationFlow(
       withinOfficialTimeLimits: totalDurationMs <= 10_000 && maxStepGapMs <= 2_000,
       tokenRefreshTriggered,
       steps,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   } catch (err) {
     const totalDurationMs = Date.now() - flowStartedAt;
@@ -215,6 +229,7 @@ export async function runHomologationFlow(
       withinOfficialTimeLimits: totalDurationMs <= 10_000 && maxStepGapMs <= 2_000,
       tokenRefreshTriggered,
       steps,
+      ...(warnings.length > 0 ? { warnings } : {}),
       error: err instanceof Error ? err.message : String(err),
     };
   }

@@ -35,7 +35,7 @@ export class LiveUpstreamTransport implements UpstreamTransport {
     method: string;
     path: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: string | Uint8Array;
   }): Promise<UpstreamHttpResponse> {
     const normalizedPath = req.path.startsWith("/") ? req.path : `/${req.path}`;
     const url = `${this.baseUrl}${normalizedPath}`;
@@ -47,13 +47,16 @@ export class LiveUpstreamTransport implements UpstreamTransport {
     timer.unref?.();
 
     try {
+      const fetchBody: string | Buffer | undefined =
+        req.body !== undefined && req.method !== "GET" && req.method !== "HEAD"
+          ? req.body instanceof Uint8Array
+            ? Buffer.from(req.body)
+            : req.body
+          : undefined;
       const response = await fetch(url, {
         method: req.method,
         headers: req.headers,
-        body:
-          req.body !== undefined && req.method !== "GET" && req.method !== "HEAD"
-            ? req.body
-            : undefined,
+        body: fetchBody,
         signal: controller.signal,
       });
 
@@ -61,6 +64,17 @@ export class LiveUpstreamTransport implements UpstreamTransport {
       response.headers.forEach((value, key) => {
         headers[key.toLowerCase()] = value;
       });
+
+      const contentType = headers["content-type"] ?? "";
+      if (isBinaryContentType(contentType)) {
+        const bodyBytes = new Uint8Array(await response.arrayBuffer());
+        return {
+          status: response.status,
+          headers,
+          body: "",
+          bodyBytes,
+        };
+      }
 
       const body = await response.text();
       return {
@@ -89,7 +103,7 @@ export interface ProxyRequestInput {
   method: string;
   pathWithQuery: string; // e.g. "/produtos?pagina=1"
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array;
   bypassCache?: boolean;
   maxRetries?: number;
 }
@@ -98,6 +112,7 @@ export interface ProxyResult {
   status: number;
   headers: Record<string, string>;
   body: string;
+  bodyBytes?: Uint8Array;
   cacheStatus: "HIT" | "MISS" | "BYPASS";
   queueWaitMs: number;
   attempts: number;
@@ -106,12 +121,15 @@ export interface ProxyResult {
 const PASS_THROUGH_REQUEST_HEADERS = [
   "accept",
   "content-type",
+  "enable-jwt",
   "x-bling-homologacao",
   "idempotency-key",
 ];
 
 const PASS_THROUGH_RESPONSE_HEADERS = [
   "content-type",
+  "content-disposition",
+  "content-length",
   "x-bling-homologacao",
   "retry-after",
   "x-ratelimit-remaining",
@@ -233,19 +251,26 @@ export function validateBlingDateRangeParams(pathWithQuery: string): void {
   if (queryIndex === -1) return;
 
   const params = new URLSearchParams(pathWithQuery.slice(queryIndex + 1));
-  for (const [key, startRaw] of params.entries()) {
-    if (!key.endsWith("Inicial")) continue;
-    const endKey = `${key.slice(0, -"Inicial".length)}Final`;
+  const checkPair = (startKey: string, endKey: string): void => {
+    const startRaw = params.get(startKey);
     const endRaw = params.get(endKey);
-    if (!endRaw) continue;
+    if (!startRaw || !endRaw) return;
 
     const startMs = Date.parse(startRaw.replace(" ", "T"));
     const endMs = Date.parse(endRaw.replace(" ", "T"));
-    if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) return;
 
     const diffDays = Math.ceil(Math.abs(endMs - startMs) / 86_400_000);
     if (diffDays > MAX_BLING_DATE_RANGE_DAYS) {
-      throw new BlingDateRangeError(key, endKey, diffDays);
+      throw new BlingDateRangeError(startKey, endKey, diffDays);
+    }
+  };
+
+  for (const key of params.keys()) {
+    if (key.endsWith("Inicial")) {
+      checkPair(key, `${key.slice(0, -"Inicial".length)}Final`);
+    } else if (key.endsWith("Inicio")) {
+      checkPair(key, `${key.slice(0, -"Inicio".length)}Fim`);
     }
   }
 }
@@ -324,6 +349,11 @@ export class BlingGatewayProxy {
         Accept: "application/json",
       };
 
+      if (this.config.erpProvider === "bling-v3" && this.config.blingEnableJwt) {
+        // Mandatory per developer.bling.com.br/migracao-jwt on every API call
+        forwardHeaders["enable-jwt"] = "1";
+      }
+
       if (input.headers) {
         for (const [k, v] of Object.entries(input.headers)) {
           const lower = k.toLowerCase();
@@ -351,17 +381,27 @@ export class BlingGatewayProxy {
         throw err;
       }
 
-      // Handle 401 Unauthorized once via single-flight refresh lock
-      if (upstream.status === 401 && !didForceRefresh401) {
+      // Handle 401 Unauthorized once via single-flight refresh lock.
+      // Do NOT trigger a futile refresh loop when Bling signals an inactive company or missing scope
+      // (which would waste /oauth/token quota and risk the 1h IP ban).
+      if (
+        upstream.status === 401 &&
+        !didForceRefresh401 &&
+        !isNonRefreshableBling401(upstream.body)
+      ) {
         didForceRefresh401 = true;
         this.metrics.inc("proxy401Refreshes");
         await this.oauth.getValidAccessToken(input.tenantId, { forceRefresh: true });
         continue;
       }
 
-      // Handle 429 Too Many Requests & transient 5xx with exponential backoff + jitter
+      const rateLimitPeriod =
+        upstream.status === 429 ? detectBlingRateLimitPeriod(upstream.body) : null;
+      const isDailyQuotaExhausted = rateLimitPeriod === "day";
+
+      // Handle 429 Too Many Requests (per-second only!) & transient 5xx with exponential backoff + jitter
       const isRetryable =
-        upstream.status === 429 ||
+        (upstream.status === 429 && !isDailyQuotaExhausted) ||
         upstream.status === 502 ||
         upstream.status === 503 ||
         upstream.status === 504;
@@ -402,8 +442,16 @@ export class BlingGatewayProxy {
       outHeaders["x-sidecar-mode"] = this.config.gatewayMode;
       outHeaders["x-sidecar-queue-wait-ms"] = String(totalQueueWaitMs);
       outHeaders["x-sidecar-attempts"] = String(attempts);
+      if (rateLimitPeriod) {
+        outHeaders["x-sidecar-rate-limit-period"] = rateLimitPeriod;
+      }
 
-      if (isCacheableGet && upstream.status >= 200 && upstream.status < 300) {
+      if (
+        isCacheableGet &&
+        !upstream.bodyBytes &&
+        upstream.status >= 200 &&
+        upstream.status < 300
+      ) {
         this.cache.set(input.tenantId, input.pathWithQuery, {
           status: upstream.status,
           contentType,
@@ -426,10 +474,81 @@ export class BlingGatewayProxy {
         status: upstream.status,
         headers: outHeaders,
         body: upstream.body,
+        ...(upstream.bodyBytes ? { bodyBytes: upstream.bodyBytes } : {}),
         cacheStatus: isCacheableGet ? "MISS" : "BYPASS",
         queueWaitMs: totalQueueWaitMs,
         attempts,
       };
     }
   }
+}
+
+export function isBinaryContentType(contentType: string): boolean {
+  const lower = contentType.toLowerCase().split(";")[0]?.trim() ?? "";
+  if (!lower) return false;
+  return (
+    lower === "application/pdf" ||
+    lower === "application/zip" ||
+    lower === "application/octet-stream" ||
+    lower === "application/gzip" ||
+    lower.startsWith("image/") ||
+    lower.startsWith("audio/") ||
+    lower.startsWith("video/") ||
+    lower.startsWith("font/") ||
+    lower.startsWith("multipart/")
+  );
+}
+
+export function detectBlingRateLimitPeriod(body: string): "day" | "second" | null {
+  if (!body) return null;
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { period?: unknown; type?: unknown; description?: unknown; message?: unknown };
+    };
+    const period = parsed?.error?.period;
+    if (typeof period === "string") {
+      const lower = period.toLowerCase();
+      if (lower === "day" || lower === "daily") return "day";
+      if (lower === "second" || lower === "per_second") return "second";
+    }
+    const text = `${String(parsed?.error?.message ?? "")} ${String(parsed?.error?.description ?? "")}`.toLowerCase();
+    if (text.includes("limite diário") || text.includes("limite diario") || text.includes("120.000") || text.includes("por dia")) {
+      return "day";
+    }
+  } catch {
+    // non-JSON 429 body
+  }
+  return null;
+}
+
+export function isNonRefreshableBling401(body: string): boolean {
+  if (!body) return false;
+  try {
+    const parsed = JSON.parse(body) as {
+      error?:
+        | string
+        | {
+            type?: unknown;
+            message?: unknown;
+            description?: unknown;
+          };
+    };
+    if (typeof parsed.error === "string") {
+      const lower = parsed.error.toLowerCase();
+      return lower === "insufficient_scope" || lower === "app_inativo";
+    }
+    if (parsed.error && typeof parsed.error === "object") {
+      const errType = String(parsed.error.type ?? "").toUpperCase();
+      const desc = `${String(parsed.error.message ?? "")} ${String(parsed.error.description ?? "")}`.toLowerCase();
+      if (errType === "UNAUTHORIZED_ERROR" || errType === "INSUFFICIENT_SCOPE") {
+        return true;
+      }
+      if (desc.includes("empresa inativa") || desc.includes("app inativo")) {
+        return true;
+      }
+    }
+  } catch {
+    // non-JSON 401 body
+  }
+  return false;
 }

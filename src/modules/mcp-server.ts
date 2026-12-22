@@ -726,6 +726,46 @@ const MCP_TOOLS: McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: "erp_bling_situacoes",
+    description:
+      "Discovers and caches account-specific Bling v3 module status IDs and names via GET /situacoes/modulos (essential because Bling order status IDs are customizable per account).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        modulo: {
+          type: "string",
+          description: "Optional module name or numeric ID filter (e.g. 'Vendas').",
+        },
+        refresh: {
+          type: "boolean",
+          description: "Bypass the 10-minute status cache and refresh from Bling (default: false).",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_bling_nfe_document",
+    description:
+      "Downloads an NF-e XML or DANFE PDF summary by 44-digit chaveAcesso via Bling v341+ GET /nfe/documento/{chaveAcesso}?formato=xml|pdf.",
+    inputSchema: {
+      type: "object",
+      required: ["chaveAcesso"],
+      properties: {
+        tenantId: { type: "string", description: "Optional tenant ID (default: 'default')." },
+        chaveAcesso: {
+          type: "string",
+          description: "44-digit NF-e access key (chave de acesso).",
+        },
+        formato: {
+          type: "string",
+          enum: ["xml", "pdf"],
+          description: "Document format: 'xml' (returns XML text) or 'pdf' (returns byte count & base64 preview, default: 'xml').",
+        },
+      },
+    },
+  },
 ];
 
 const MCP_RESOURCES: McpResourceDefinition[] = [
@@ -1529,6 +1569,47 @@ export class SidecarMcpServer {
             descricao: typeof args.descricao === "string" ? args.descricao : undefined,
           });
           return textResult(res);
+        }
+
+        case "erp_bling_situacoes": {
+          const res = await this.deps.syncEngine.getBlingModuleStatuses(tenantId, {
+            modulo: typeof args.modulo === "string" ? args.modulo : undefined,
+            refresh: args.refresh === true,
+          });
+          return textResult(res);
+        }
+
+        case "erp_bling_nfe_document": {
+          const chaveAcesso =
+            typeof args.chaveAcesso === "string" ? args.chaveAcesso.trim() : "";
+          if (!chaveAcesso) {
+            return errorResult("Provide 44-digit 'chaveAcesso'.");
+          }
+          const formato = args.formato === "pdf" ? "pdf" : "xml";
+          const doc = await this.deps.syncEngine.downloadNfeDocument(
+            tenantId,
+            chaveAcesso,
+            formato
+          );
+          if (doc.bodyBytes) {
+            const b64 = Buffer.from(doc.bodyBytes).toString("base64");
+            return textResult({
+              status: doc.status,
+              chaveAcesso: doc.chaveAcesso,
+              formato: doc.formato,
+              contentType: doc.contentType,
+              bytes: doc.bodyBytes.byteLength,
+              base64Preview: b64.slice(0, 128),
+              downloadRoute: `/_sidecar/bling/nfe/documento/${doc.chaveAcesso}?formato=pdf`,
+            });
+          }
+          return textResult({
+            status: doc.status,
+            chaveAcesso: doc.chaveAcesso,
+            formato: doc.formato,
+            contentType: doc.contentType,
+            xml: doc.body,
+          });
         }
 
         default:
