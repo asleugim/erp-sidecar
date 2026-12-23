@@ -224,7 +224,7 @@ For Streamable HTTP with environment-backed authentication (`bearer_token_env_va
 - **Fail-Closed `live` Mode:** enforces `SIDECAR_ADMIN_KEY` or tenant-scoped keys (`SIDECAR_TENANT_KEYS`) plus optional tenant allowlists (`SIDECAR_ALLOWED_TENANTS`), preventing cross-tenant access and protecting global operational routes (`403`).
 - **Secrets Protection in Transit & at Rest:** OAuth2 tokens encrypted with **AES-256-GCM + `scrypt`** (`SIDECAR_ENCRYPTION_KEY`); webhook tokens accepted **strictly via HTTP headers** (`?token=` query strings rejected with `400`); strict mTLS (`rejectUnauthorized: true`) with secret redaction across logs and `doctor`.
 - **PostgreSQL / Supabase RLS:** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) enables `ROW LEVEL SECURITY` across all 21 tables and supports Supavisor Transaction Pooler (`6543`).
-- **Verifiable Release Pipeline:** keyless npm **OIDC Trusted Publishing + SLSA Provenance**, **Sigstore Cosign** signed release artifacts, `sha256`-pinned Docker base image, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, property-based fuzzing (`fast-check`), and **64 automated tests**.
+- **Verifiable Release Pipeline:** keyless npm **OIDC Trusted Publishing + SLSA Provenance**, **Sigstore Cosign** signed release artifacts, `sha256`-pinned Docker base image, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, property-based fuzzing (`fast-check`), and **73 automated tests**.
 
 For vulnerability disclosures, see [SECURITY.md](./SECURITY.md).
 

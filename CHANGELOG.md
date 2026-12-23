@@ -5,6 +5,21 @@ All notable changes to **ERP Sidecar** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-23
+
+### Added
+- **Bling API v3.59 Full Compatibility Audit (P0/P1/P2)** (`src/core/oauth-manager.ts`, `src/core/proxy.ts`, `src/core/rate-limiter.ts`, `src/core/webhook-hub.ts`, `src/modules/sync-engine.ts`, `src/modules/sandbox-server.ts`, `src/modules/mcp-server.ts`, `src/server.ts`):
+  - Full OAuth2 token lifecycle compliance including refresh token rotation, `401` auto-recovery, and official Bling v3.59 error contract parsing (`error.type`, `error.fields[]`, `SERVER_ERROR`/`TOO_MANY_REQUESTS` retry semantics).
+  - Expanded Bling v3.59 rate-limiter controls, webhook HMAC-SHA256 verification and `v1` event envelope mapping, and SQL/BI sync coverage (orders, products, stock, contacts, NF-e/NFC-e, and receivables/payables).
+  - Two new Bling MCP tools and full Bling v3.59 sandbox parity across SQLite and PostgreSQL/Supabase.
+- **Olist ERP / Tiny v3 Full Compatibility Audit (v3.1.15–v3.1.27, P0/P1/P2)** (`src/providers/olist-v3.ts`, `src/modules/olist-service.ts`, `src/modules/olist-sandbox-server.ts`, `src/modules/sync-engine.ts`, `src/core/proxy.ts`):
+  - Full alignment with Olist ERP v3 pagination (`offset`/`limit`), OIDC Keycloak token refresh, rate-limiting tiers, structured `detalhes[]` error handling, and webhook payload parsing (`product.price_updated`, `order.tracking_updated`, stock, and fiscal events).
+  - Enhanced Olist service endpoints, sandbox fidelity, and incremental SQL/BI mirroring.
+- **Conta Azul API v2 Full Compatibility Audit (v2.1.2026.12.22, P0/P1/P2)** (`src/providers/conta-azul-v2.ts`, `src/modules/conta-azul-service.ts`, `src/modules/conta-azul-sandbox-server.ts`, `src/modules/sync-engine.ts`, `src/core/oauth-manager.ts`):
+  - Complete financial mirror (`contas-a-receber`, `contas-a-pagar`, `parcelas`, `centros-de-custo`, `categorias`, `contas-financeiras`), Pix/boleto charges (`cobrancas`), sales/NF-e sync, and AWS Cognito OAuth2 single-flight refresh with cold sandbox concurrency coalescing.
+  - Five new Olist/Conta Azul MCP tools (**44 total MCP tools**, synchronized across `src/modules/mcp-server.ts`, `integrations/mcp/tool-definitions.json`, `integrations/agentes-chat/`, and `integrations/openbot/`).
+- **Expanded Verification Suite:** grew from 64 to **73 automated Vitest tests** covering Bling v3.59, Olist v3, Conta Azul v2, concurrent OAuth token refresh, webhook delivery/extraction, and MCP tool schema lockstep.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

@@ -224,7 +224,7 @@ Para Streamable HTTP com autenticação via variável de ambiente (`bearer_token
 - **Modo `live` Fail-Closed:** exige `SIDECAR_ADMIN_KEY` ou chaves por tenant (`SIDECAR_TENANT_KEYS`) e suporta allowlist (`SIDECAR_ALLOWED_TENANTS`), bloqueando acesso cross-tenant e endpoints administrativos (`403`).
 - **Segredos protegidos em trânsito e em repouso:** tokens OAuth2 criptografados com **AES-256-GCM + `scrypt`** (`SIDECAR_ENCRYPTION_KEY`); tokens de webhook aceitos **exclusivamente via cabeçalho HTTP** (rejeita `?token=` na URL com `400`); mTLS estrito (`rejectUnauthorized: true`) com redação completa de credenciais em logs e no `doctor`.
 - **PostgreSQL / Supabase com RLS:** esquema pronto em [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) com `ENABLE ROW LEVEL SECURITY` em todas as 21 tabelas e compatibilidade com Supavisor Transaction Pooler (porta `6543`).
-- **Cadeia de suprimentos verificável:** publicação npm via **OIDC Trusted Publishing + SLSA Provenance** (sem tokens estáticos), artefatos assinados com **Sigstore Cosign**, imagem Docker fixada por digest `sha256`, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, fuzzing baseado em propriedades (`fast-check`) e **64 testes automatizados**.
+- **Cadeia de suprimentos verificável:** publicação npm via **OIDC Trusted Publishing + SLSA Provenance** (sem tokens estáticos), artefatos assinados com **Sigstore Cosign**, imagem Docker fixada por digest `sha256`, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, fuzzing baseado em propriedades (`fast-check`) e **73 testes automatizados**.
 
 Para reportar vulnerabilidades com divulgação responsável, consulte [SECURITY.md](./SECURITY.md).
 
