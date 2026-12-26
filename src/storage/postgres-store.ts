@@ -4,6 +4,10 @@ import type {
   AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
+  McpApprovalAuditEvent,
+  McpApprovalAuditRecord,
+  McpApprovalStatus,
+  McpPendingApprovalRecord,
   OpenBotDeliveryRecord,
   PixChargeRecord,
   StorageAdapter,
@@ -402,6 +406,40 @@ export class PostgresStore implements StorageAdapter {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges (tenant_id, order_number)`,
       `CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges (tenant_id, status, updated_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_digest TEXT NOT NULL,
+        args_json JSONB NOT NULL,
+        args_preview_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        caller_identity TEXT NOT NULL DEFAULT 'unknown',
+        amount_brl NUMERIC(14, 2),
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision_by TEXT NOT NULL DEFAULT '',
+        decision_note TEXT NOT NULL DEFAULT '',
+        execution_result_json TEXT NOT NULL DEFAULT '',
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        decided_at TIMESTAMPTZ,
+        executed_at TIMESTAMPTZ
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_pending_approvals (status, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_mcp_approvals_tenant ON mcp_pending_approvals (tenant_id, created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS mcp_approval_audit_log (
+        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        approval_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        caller_identity TEXT NOT NULL DEFAULT 'unknown',
+        args_digest TEXT NOT NULL,
+        event TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT '',
+        outcome TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_approval_audit_log (created_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_mcp_audit_approval ON mcp_approval_audit_log (approval_id, created_at DESC)`,
       `CREATE TABLE IF NOT EXISTS sync_runs (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -2099,6 +2137,246 @@ export class PostgresStore implements StorageAdapter {
 
     return res.rows.map(mapPgPixCharge);
   }
+
+  // --- MCP Human-in-the-Loop Write Approval Gate & Audit Log ---
+
+  async insertMcpApproval(record: McpPendingApprovalRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO mcp_pending_approvals (
+         id, tenant_id, tool_name, args_digest, args_json, args_preview_json,
+         caller_identity, amount_brl, status, decision_by, decision_note,
+         execution_result_json, expires_at, created_at, decided_at, executed_at
+       ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [
+        record.id,
+        record.tenantId,
+        record.toolName,
+        record.argsDigest,
+        record.argsJson,
+        record.argsPreviewJson,
+        record.callerIdentity,
+        record.amountBrl,
+        record.status,
+        record.decisionBy,
+        record.decisionNote,
+        record.executionResultJson,
+        new Date(record.expiresAt).toISOString(),
+        new Date(record.createdAt).toISOString(),
+        record.decidedAt !== null ? new Date(record.decidedAt).toISOString() : null,
+        record.executedAt !== null ? new Date(record.executedAt).toISOString() : null,
+      ]
+    );
+  }
+
+  async getMcpApproval(id: string): Promise<McpPendingApprovalRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, args_json::TEXT AS args_json_text, args_preview_json::TEXT AS args_preview_json_text
+       FROM mcp_pending_approvals WHERE id = $1`,
+      [id.trim()]
+    );
+    const row = res.rows[0];
+    return row ? mapPgMcpApproval(row) : null;
+  }
+
+  async listMcpApprovals(
+    filters: {
+      tenantId?: string;
+      status?: McpApprovalStatus;
+      limit?: number;
+    } = {}
+  ): Promise<McpPendingApprovalRecord[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters.tenantId) {
+      params.push(filters.tenantId.trim());
+      clauses.push(`tenant_id = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status);
+      clauses.push(`status = $${params.length}`);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, args_json::TEXT AS args_json_text, args_preview_json::TEXT AS args_preview_json_text
+       FROM mcp_pending_approvals
+       ${where}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map(mapPgMcpApproval);
+  }
+
+  async transitionMcpApproval(params: {
+    id: string;
+    fromStatuses: McpApprovalStatus[];
+    toStatus: McpApprovalStatus;
+    decisionBy?: string;
+    decisionNote?: string;
+    executionResultJson?: string;
+    decidedAt?: number;
+    executedAt?: number;
+  }): Promise<boolean> {
+    if (params.fromStatuses.length === 0) return false;
+    const setClauses: string[] = [];
+    const values: unknown[] = [];
+
+    values.push(params.toStatus);
+    setClauses.push(`status = $${values.length}`);
+
+    if (params.decisionBy !== undefined) {
+      values.push(params.decisionBy);
+      setClauses.push(`decision_by = $${values.length}`);
+    }
+    if (params.decisionNote !== undefined) {
+      values.push(params.decisionNote);
+      setClauses.push(`decision_note = $${values.length}`);
+    }
+    if (params.executionResultJson !== undefined) {
+      values.push(params.executionResultJson);
+      setClauses.push(`execution_result_json = $${values.length}`);
+    }
+    if (params.decidedAt !== undefined) {
+      values.push(new Date(params.decidedAt).toISOString());
+      setClauses.push(`decided_at = $${values.length}`);
+    }
+    if (params.executedAt !== undefined) {
+      values.push(new Date(params.executedAt).toISOString());
+      setClauses.push(`executed_at = $${values.length}`);
+    }
+
+    values.push(params.id.trim());
+    const idIdx = values.length;
+    const statusPlaceholders = params.fromStatuses.map((s) => {
+      values.push(s);
+      return `$${values.length}`;
+    });
+
+    const res = await this.pool.query(
+      `UPDATE mcp_pending_approvals
+       SET ${setClauses.join(", ")}
+       WHERE id = $${idIdx} AND status IN (${statusPlaceholders.join(", ")})`,
+      values
+    );
+
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async updateMcpApprovalResult(id: string, executionResultJson: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE mcp_pending_approvals SET execution_result_json = $1 WHERE id = $2`,
+      [executionResultJson, id.trim()]
+    );
+  }
+
+  async insertMcpApprovalAudit(record: Omit<McpApprovalAuditRecord, "id">): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO mcp_approval_audit_log (
+         approval_id, tenant_id, tool_name, caller_identity,
+         args_digest, event, actor, outcome, created_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        record.approvalId,
+        record.tenantId,
+        record.toolName,
+        record.callerIdentity,
+        record.argsDigest,
+        record.event,
+        record.actor,
+        record.outcome,
+        new Date(record.createdAt).toISOString(),
+      ]
+    );
+  }
+
+  async listMcpApprovalAudit(
+    filters: {
+      tenantId?: string;
+      approvalId?: string;
+      toolName?: string;
+      limit?: number;
+    } = {}
+  ): Promise<McpApprovalAuditRecord[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters.tenantId) {
+      params.push(filters.tenantId.trim());
+      clauses.push(`tenant_id = $${params.length}`);
+    }
+    if (filters.approvalId) {
+      params.push(filters.approvalId.trim());
+      clauses.push(`approval_id = $${params.length}`);
+    }
+    if (filters.toolName) {
+      params.push(filters.toolName.trim());
+      clauses.push(`tool_name = $${params.length}`);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT * FROM mcp_approval_audit_log
+       ${where}
+       ORDER BY created_at DESC, id DESC
+       LIMIT $${params.length}`,
+      params
+    );
+
+    return res.rows.map(mapPgMcpApprovalAudit);
+  }
+}
+
+function mapPgMcpApproval(r: Record<string, unknown>): McpPendingApprovalRecord {
+  const rawStatus = String(r.status);
+  const status: McpApprovalStatus =
+    rawStatus === "approved" ||
+    rawStatus === "rejected" ||
+    rawStatus === "executed" ||
+    rawStatus === "expired"
+      ? rawStatus
+      : "pending";
+  return {
+    id: String(r.id),
+    tenantId: String(r.tenant_id),
+    toolName: String(r.tool_name),
+    argsDigest: String(r.args_digest),
+    argsJson: String(r.args_json_text ?? r.args_json ?? "{}"),
+    argsPreviewJson: String(r.args_preview_json_text ?? r.args_preview_json ?? "{}"),
+    callerIdentity: String(r.caller_identity ?? "unknown"),
+    amountBrl: r.amount_brl === null || r.amount_brl === undefined ? null : Number(r.amount_brl),
+    status,
+    decisionBy: String(r.decision_by ?? ""),
+    decisionNote: String(r.decision_note ?? ""),
+    executionResultJson: String(r.execution_result_json ?? ""),
+    expiresAt: toEpochMs(r.expires_at),
+    createdAt: toEpochMs(r.created_at),
+    decidedAt: r.decided_at === null || r.decided_at === undefined ? null : toEpochMs(r.decided_at),
+    executedAt: r.executed_at === null || r.executed_at === undefined ? null : toEpochMs(r.executed_at),
+  };
+}
+
+function mapPgMcpApprovalAudit(r: Record<string, unknown>): McpApprovalAuditRecord {
+  return {
+    id: Number(r.id),
+    approvalId: String(r.approval_id ?? ""),
+    tenantId: String(r.tenant_id),
+    toolName: String(r.tool_name),
+    callerIdentity: String(r.caller_identity ?? "unknown"),
+    argsDigest: String(r.args_digest),
+    event: String(r.event) as McpApprovalAuditEvent,
+    actor: String(r.actor ?? ""),
+    outcome: String(r.outcome ?? ""),
+    createdAt: toEpochMs(r.created_at),
+  };
 }
 
 function mapPgPixCharge(r: Record<string, unknown>): PixChargeRecord {

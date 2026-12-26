@@ -1855,6 +1855,19 @@ GATEWAY_MODE = "${options.mode}"</pre>
 
           <div class="box">
             <div class="box-header">
+              <div class="box-title">MCP Prompts &amp; Write Approval Gate <span class="box-subtitle" id="mcpApprovalsMeta">Human-in-the-Loop · prompts/list</span></div>
+              <div class="cmd-strip">
+                <button id="btnLoadMcpApprovals" class="small" type="button">Atualizar Aprovações</button>
+              </div>
+            </div>
+            <div class="box-body">
+              <div id="mcpPromptsWrap" class="empty" style="padding:4px 0;">Carregando prompts MCP...</div>
+              <div id="mcpApprovalsWrap" class="empty" style="margin-top:10px;padding:4px 0;">Carregando fila de aprovações MCP...</div>
+            </div>
+          </div>
+
+          <div class="box">
+            <div class="box-header">
               <div class="box-title">Ferramentas MCP Registradas <span class="box-subtitle" id="mcpToolsMeta">POST /_sidecar/mcp</span></div>
               <div class="cmd-strip">
                 <input id="mcpFilterInput" class="search-inline" placeholder="Filtrar tools MCP..." />
@@ -3069,6 +3082,69 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
     }
     $("mcpFilterInput").addEventListener("input", renderMcpTools);
 
+    async function loadMcpApprovals() {
+      try {
+        const [promptsRes, approvalsRes] = await Promise.all([
+          apiFetch("/_sidecar/mcp", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "prompts/list" }),
+          }),
+          apiFetch("/_sidecar/mcp/approvals?limit=25"),
+        ]);
+        const prompts = (promptsRes.result && promptsRes.result.prompts) || [];
+        $("mcpPromptsWrap").innerHTML = prompts.length
+          ? "<div class='tool-list'>" +
+            prompts.map((p) =>
+              "<div class='tool-chip'>" +
+              "<div class='tool-chip-head'><span class='tool-chip-name'>" + esc(p.name) +
+              "</span><span class='tool-chip-cat'>MCP Prompt</span></div>" +
+              "<div class='tool-chip-desc'>" + esc(p.description || "") + "</div></div>"
+            ).join("") + "</div>"
+          : "<div class='empty' style='padding:4px 0;'>Nenhum prompt MCP registrado.</div>";
+
+        const gate = approvalsRes.writeApprovalGate || {};
+        $("mcpApprovalsMeta").textContent =
+          "Gate: " + (gate.enabled ? "ATIVO (TTL " + (gate.ttlSec || 900) + "s · min R$ " + (gate.minBrl || 0) + ")" : "DESLIGADO (SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES=false)");
+        const list = approvalsRes.approvals || [];
+        if (!list.length) {
+          $("mcpApprovalsWrap").innerHTML = "<div class='empty' style='padding:4px 0;'>Nenhuma solicitação de aprovação MCP pendente ou registrada.</div>";
+          return;
+        }
+        $("mcpApprovalsWrap").innerHTML =
+          "<div class='tool-list'>" +
+          list.map((a) => {
+            const actions = a.status === "pending"
+              ? "<div class='cmd-strip' style='margin-top:6px;'>" +
+                "<button class='primary small' type='button' onclick='decideMcpApproval(" + JSON.stringify(a.id) + ", true)'>Aprovar &amp; Executar</button>" +
+                "<button class='ghost small' type='button' onclick='decideMcpApproval(" + JSON.stringify(a.id) + ", false)'>Rejeitar</button>" +
+                "</div>"
+              : "";
+            return "<div class='tool-chip'>" +
+              "<div class='tool-chip-head'><span class='tool-chip-name'>" + esc(a.toolName) + " · " + esc(a.id) +
+              "</span><span class='tool-chip-cat'>" + esc(a.status) + "</span></div>" +
+              "<div class='tool-chip-desc'>Tenant: <code>" + esc(a.tenantId) + "</code> · Digest: <code>" + esc((a.argsDigest || "").slice(0, 22)) + "…</code>" +
+              (a.amountBrl !== null && a.amountBrl !== undefined ? " · R$ " + esc(a.amountBrl) : "") + "</div>" +
+              actions + "</div>";
+          }).join("") + "</div>";
+      } catch (err) {
+        $("mcpApprovalsWrap").innerHTML = "<div class='empty'>Erro ao carregar aprovações MCP: " + esc(err.message) + "</div>";
+      }
+    }
+    window.decideMcpApproval = async function(id, approve) {
+      try {
+        const endpoint = "/_sidecar/mcp/approvals/" + encodeURIComponent(id) + (approve ? "/approve" : "/reject");
+        await apiFetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ actor: "dashboard-ui" }),
+        });
+        showToast(approve ? "Ação MCP aprovada e executada." : "Ação MCP rejeitada.");
+        await loadMcpApprovals();
+      } catch (err) { showToast(err.message, true); }
+    };
+    $("btnLoadMcpApprovals").addEventListener("click", loadMcpApprovals);
+
     async function loadMcpTools() {
       try {
         const res = await apiFetch("/_sidecar/mcp", {
@@ -3080,6 +3156,7 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
         window.__mcpToolsLoaded = true;
         $("navMcpCount").textContent = String(cachedMcpTools.length);
         renderMcpTools();
+        void loadMcpApprovals();
       } catch (err) {
         $("mcpToolsWrap").innerHTML = "<div class='empty'>Erro ao listar tools MCP: " + esc(err.message) + "</div>";
       }

@@ -617,7 +617,9 @@ export function createSidecarApp(
 
         if (
           ADMIN_ONLY_PATHS.has(path) ||
-          path.startsWith("/_sidecar/webhooks/dlq/")
+          path.startsWith("/_sidecar/webhooks/dlq/") ||
+          path === "/_sidecar/mcp/approvals" ||
+          path.startsWith("/_sidecar/mcp/approvals/")
         ) {
           return c.json(
             {
@@ -663,6 +665,8 @@ export function createSidecarApp(
         dashboardUi: "/_sidecar/ui",
         proxy: "/v3/* (Bling/Olist), /v1/* (Conta Azul), /Api/v3/* and /public-api/v3/*",
         mcpHttp: "/_sidecar/mcp",
+        mcpApprovals: "/_sidecar/mcp/approvals",
+        mcpApprovalAudit: "/_sidecar/mcp/approvals/audit",
         health: "/_sidecar/health",
         ready: "/_sidecar/ready",
         metrics: "/_sidecar/metrics",
@@ -741,6 +745,13 @@ export function createSidecarApp(
       stdioCommand: "erp-sidecar mcp",
       toolsCount: mcp.listTools().length,
       resourcesCount: mcp.listResources().length,
+      promptsCount: mcp.listPrompts().length,
+      writeApprovalGate: mcp.getWriteApprovalConfig(),
+      prompts: mcp.listPrompts().map((p) => ({
+        name: p.name,
+        version: p.version,
+        description: p.description,
+      })),
       tools: mcp.listTools().map((t) => ({ name: t.name, description: t.description })),
     })
   );
@@ -760,9 +771,17 @@ export function createSidecarApp(
       );
     }
 
+    const scopedTenantId = c.get("scopedTenantId");
+    const isAdmin = c.get("isAdmin");
     const mcpCtx = {
-      scopedTenantId: c.get("scopedTenantId"),
-      isAdmin: c.get("isAdmin"),
+      scopedTenantId,
+      isAdmin,
+      callerIdentity:
+        !isAdmin && scopedTenantId
+          ? `tenant:${scopedTenantId}`
+          : config.adminKey
+            ? "admin"
+            : "sandbox",
     };
 
     if (Array.isArray(payload)) {
@@ -782,6 +801,134 @@ export function createSidecarApp(
       return c.body(null, 202);
     }
     return c.json(response, 200);
+  });
+
+  // --- MCP Human-in-the-Loop Write Approvals (Admin-only) ---
+  app.get("/_sidecar/mcp/approvals", async (c) => {
+    const rawTenant = c.req.query("tenant");
+    const rawStatus = c.req.query("status");
+    const limit = clampInt(c.req.query("limit"), 50, 1, 200);
+    const validStatuses = new Set(["pending", "approved", "rejected", "executed", "expired"]);
+    const status =
+      rawStatus && validStatuses.has(rawStatus)
+        ? (rawStatus as "pending" | "approved" | "rejected" | "executed" | "expired")
+        : undefined;
+    const approvals = await mcp.listPendingApprovals({
+      tenantId: rawTenant ? sanitizeTenant(rawTenant) : undefined,
+      status,
+      limit,
+    });
+    return c.json({
+      writeApprovalGate: mcp.getWriteApprovalConfig(),
+      count: approvals.length,
+      approvals: approvals.map((a) => ({
+        id: a.id,
+        tenantId: a.tenantId,
+        toolName: a.toolName,
+        argsDigest: a.argsDigest,
+        argsPreview: safeJsonParse(a.argsPreviewJson, {}),
+        callerIdentity: a.callerIdentity,
+        amountBrl: a.amountBrl,
+        status: a.status,
+        decisionBy: a.decisionBy,
+        decisionNote: a.decisionNote,
+        expiresAt: new Date(a.expiresAt).toISOString(),
+        createdAt: new Date(a.createdAt).toISOString(),
+        decidedAt: a.decidedAt !== null ? new Date(a.decidedAt).toISOString() : null,
+        executedAt: a.executedAt !== null ? new Date(a.executedAt).toISOString() : null,
+      })),
+    });
+  });
+
+  app.get("/_sidecar/mcp/approvals/audit", async (c) => {
+    const rawTenant = c.req.query("tenant");
+    const approvalId = c.req.query("approvalId");
+    const toolName = c.req.query("tool");
+    const limit = clampInt(c.req.query("limit"), 100, 1, 500);
+    const entries = await mcp.listApprovalAudit({
+      tenantId: rawTenant ? sanitizeTenant(rawTenant) : undefined,
+      approvalId: approvalId?.trim() || undefined,
+      toolName: toolName?.trim() || undefined,
+      limit,
+    });
+    return c.json({
+      count: entries.length,
+      entries: entries.map((e) => ({
+        ...e,
+        createdAt: new Date(e.createdAt).toISOString(),
+      })),
+    });
+  });
+
+  app.post("/_sidecar/mcp/approvals/:id/approve", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const decision = await mcp.approvePendingTool(id, {
+      actor: typeof body.actor === "string" ? body.actor : "admin",
+      note: typeof body.note === "string" ? body.note : "",
+      expectedDigest:
+        typeof body.expectedDigest === "string" ? body.expectedDigest : undefined,
+      execute: body.execute !== false,
+    });
+    return c.json(
+      {
+        status: decision.status,
+        error: decision.error,
+        approval: decision.approval
+          ? {
+              id: decision.approval.id,
+              tenantId: decision.approval.tenantId,
+              toolName: decision.approval.toolName,
+              argsDigest: decision.approval.argsDigest,
+              status: decision.approval.status,
+              decisionBy: decision.approval.decisionBy,
+              decisionNote: decision.approval.decisionNote,
+              expiresAt: new Date(decision.approval.expiresAt).toISOString(),
+              decidedAt:
+                decision.approval.decidedAt !== null
+                  ? new Date(decision.approval.decidedAt).toISOString()
+                  : null,
+              executedAt:
+                decision.approval.executedAt !== null
+                  ? new Date(decision.approval.executedAt).toISOString()
+                  : null,
+            }
+          : undefined,
+        result: decision.result,
+      },
+      decision.httpStatus
+    );
+  });
+
+  app.post("/_sidecar/mcp/approvals/:id/reject", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const decision = await mcp.rejectPendingTool(id, {
+      actor: typeof body.actor === "string" ? body.actor : "admin",
+      note: typeof body.note === "string" ? body.note : "",
+    });
+    return c.json(
+      {
+        status: decision.status,
+        error: decision.error,
+        approval: decision.approval
+          ? {
+              id: decision.approval.id,
+              tenantId: decision.approval.tenantId,
+              toolName: decision.approval.toolName,
+              argsDigest: decision.approval.argsDigest,
+              status: decision.approval.status,
+              decisionBy: decision.approval.decisionBy,
+              decisionNote: decision.approval.decisionNote,
+              decidedAt:
+                decision.approval.decidedAt !== null
+                  ? new Date(decision.approval.decidedAt).toISOString()
+                  : null,
+            }
+          : undefined,
+      },
+      decision.httpStatus
+    );
   });
 
   // --- Health, Readiness & Observability ---
@@ -3094,6 +3241,25 @@ function resolveTenantId(c: Context): string {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function sanitizeTenant(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned.length > 0 ? cleaned.slice(0, 64) : "default";
+}
+
+function safeJsonParse<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
 }
 
 function escapeHtml(raw: string): string {

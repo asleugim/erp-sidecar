@@ -170,6 +170,11 @@ const configSchema = z.object({
   allowUnauthenticatedLive: z.boolean().default(false),
   encryptionKey: z.string().min(1).optional(),
 
+  // MCP Human-in-the-Loop write approval gate
+  mcpRequireApprovalForWrites: z.boolean().default(false),
+  mcpApprovalTtlSec: numberFromEnv(900).pipe(z.number().int().min(1).max(86400)),
+  mcpApprovalMinBrl: numberFromEnv(0).pipe(z.number().min(0)),
+
   rateLimitRps: numberFromEnv(2.5).pipe(z.number().positive().max(100)),
   rateLimitDaily: numberFromEnv(120000).pipe(z.number().int().positive()),
   rateLimitAuthPerMin: numberFromEnv(10).pipe(z.number().int().positive().max(60)),
@@ -607,6 +612,15 @@ export function loadConfig(
       overrides.encryptionKey !== undefined
         ? overrides.encryptionKey
         : env.SIDECAR_ENCRYPTION_KEY || undefined,
+
+    mcpRequireApprovalForWrites:
+      overrides.mcpRequireApprovalForWrites ??
+      (env.SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES === "true" ||
+        env.SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES === "1"),
+    mcpApprovalTtlSec:
+      overrides.mcpApprovalTtlSec ?? env.SIDECAR_MCP_APPROVAL_TTL_SEC,
+    mcpApprovalMinBrl:
+      overrides.mcpApprovalMinBrl ?? env.SIDECAR_MCP_APPROVAL_MIN_BRL,
 
     rateLimitRps: overrides.rateLimitRps ?? env.RATE_LIMIT_RPS ?? preset.rateLimits.recommendedSafeRps,
     rateLimitDaily: overrides.rateLimitDaily ?? env.RATE_LIMIT_DAILY ?? preset.rateLimits.dailyLimit,

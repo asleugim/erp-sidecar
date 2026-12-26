@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import readline from "node:readline";
 import type { SidecarConfig } from "../config.js";
 import type { MetricsRegistry } from "../core/metrics.js";
@@ -5,7 +6,12 @@ import type { BlingGatewayProxy } from "../core/proxy.js";
 import type { TenantRateLimiter } from "../core/rate-limiter.js";
 import type { ResponseCache } from "../core/response-cache.js";
 import { LEGAL_NOTICE_TEXT } from "../legal.js";
-import type { StorageAdapter } from "../storage/types.js";
+import type {
+  McpApprovalAuditRecord,
+  McpApprovalStatus,
+  McpPendingApprovalRecord,
+  StorageAdapter,
+} from "../storage/types.js";
 import { APP_VERSION } from "../version.js";
 import type { AssistService } from "./assist-service.js";
 import type { BacenPixDebtorInput, BacenPixService } from "./bacen-pix-service.js";
@@ -54,6 +60,35 @@ export interface McpResourceDefinition {
   mimeType: string;
 }
 
+export interface McpPromptArgument {
+  name: string;
+  description: string;
+  required?: boolean;
+}
+
+export interface McpPromptDefinition {
+  name: string;
+  version: string;
+  description: string;
+  arguments: McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  role: "user" | "assistant";
+  content: {
+    type: "text";
+    text: string;
+  };
+}
+
+export interface McpApprovalDecisionResult {
+  httpStatus: 200 | 404 | 409 | 410;
+  status: "approved" | "executed" | "rejected" | "expired" | "conflict" | "not_found";
+  error?: string;
+  approval?: McpPendingApprovalRecord;
+  result?: { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+}
+
 export interface McpServerDeps {
   config: SidecarConfig;
   store: StorageAdapter;
@@ -79,12 +114,114 @@ export interface McpRequestContext {
   scopedTenantId?: string;
   /** True for SIDECAR_ADMIN_KEY, local stdio, or unauthenticated sandbox mode. */
   isAdmin?: boolean;
+  /** Non-secret caller identity recorded in approval audit logs (e.g. 'admin', 'tenant:acme', 'stdio'). */
+  callerIdentity?: string;
 }
 
 const ADMIN_ONLY_MCP_TOOLS = new Set([
   "erp_list_webhook_dlq",
   "erp_gateway_metrics",
 ]);
+
+/**
+ * External write, financial, or destructive MCP tools subject to the
+ * Human-in-the-Loop approval gate when `SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES=true`.
+ */
+export const WRITE_APPROVAL_MCP_TOOLS = new Set([
+  "erp_mp_create_pix",
+  "erp_ml_answer_question",
+  "erp_whatsapp_send_text",
+  "erp_whatsapp_notify_order",
+  "erp_whatsapp_send_pix",
+  "erp_ca_revoke_connection",
+  "erp_openbot_trigger_routine",
+  "erp_agentes_chat_send_event",
+  "erp_agentes_chat_send_digest",
+  "erp_pix_create_cob",
+  "erp_pix_create_cobv",
+  "erp_pix_refund",
+  "erp_ca_cobranca_create",
+]);
+
+const MCP_PROMPTS: McpPromptDefinition[] = [
+  {
+    name: "daily-ops-briefing",
+    version: "1.0.0",
+    description:
+      "Executive daily operations briefing covering revenue KPIs, 7-day cashflow, low-stock SKUs, and Mercado Livre oversell risks (zero ERP API quota).",
+    arguments: [
+      {
+        name: "tenantId",
+        description: "Tenant identifier (defaults to 'default' or scoped tenant).",
+        required: false,
+      },
+      {
+        name: "days",
+        description: "Cashflow lookback window in days (default: 7, max: 90).",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "triage-ml-oversell",
+    version: "1.0.0",
+    description:
+      "Step-by-step Mercado Livre oversell verification and safe ERP -> ML stock reconciliation plan using local mirror tools first.",
+    arguments: [
+      {
+        name: "tenantId",
+        description: "Tenant identifier (defaults to 'default' or scoped tenant).",
+        required: false,
+      },
+      {
+        name: "sku",
+        description: "Optional SKU filter to focus triage on a specific listing.",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "reconcile-payments",
+    version: "1.0.0",
+    description:
+      "Audit AMOUNT_MISMATCH, UNPAID_IN_GATEWAY, and REFUNDED_OR_CHARGEBACK discrepancies across Mercado Pago and Bacen Pix mirrors.",
+    arguments: [
+      {
+        name: "tenantId",
+        description: "Tenant identifier (defaults to 'default' or scoped tenant).",
+        required: false,
+      },
+      {
+        name: "provider",
+        description: "Optional payment provider filter ('all', 'mercadopago', or 'bacen-pix').",
+        required: false,
+      },
+    ],
+  },
+  {
+    name: "tax-reform-readiness",
+    version: "1.0.0",
+    description:
+      "Audit catalog NCMs and simulate Brazilian Tax Reform (IBS/CBS 2026 vs 2027) impact via the Receita Federal RTC bridge.",
+    arguments: [
+      {
+        name: "tenantId",
+        description: "Tenant identifier (defaults to 'default' or scoped tenant).",
+        required: false,
+      },
+      {
+        name: "regime",
+        description: "Tax regime to simulate ('regular' or 'simples', default: 'regular').",
+        required: false,
+      },
+      {
+        name: "year",
+        description: "Target transition year to compare against 2026 (default: 2027).",
+        required: false,
+      },
+    ],
+  },
+];
 
 const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -893,6 +1030,334 @@ export class SidecarMcpServer {
     return MCP_RESOURCES;
   }
 
+  listPrompts(): McpPromptDefinition[] {
+    return MCP_PROMPTS;
+  }
+
+  getWriteApprovalConfig(): {
+    enabled: boolean;
+    ttlSec: number;
+    minBrl: number;
+    gatedTools: string[];
+  } {
+    return {
+      enabled: this.deps.config.mcpRequireApprovalForWrites,
+      ttlSec: this.deps.config.mcpApprovalTtlSec,
+      minBrl: this.deps.config.mcpApprovalMinBrl,
+      gatedTools: Array.from(WRITE_APPROVAL_MCP_TOOLS),
+    };
+  }
+
+  async listPendingApprovals(filters?: {
+    tenantId?: string;
+    status?: McpApprovalStatus;
+    limit?: number;
+  }): Promise<McpPendingApprovalRecord[]> {
+    const rows = await this.deps.store.listMcpApprovals(filters);
+    const now = Date.now();
+    for (const row of rows) {
+      if ((row.status === "pending" || row.status === "approved") && row.expiresAt <= now) {
+        const transitioned = await this.deps.store.transitionMcpApproval({
+          id: row.id,
+          fromStatuses: ["pending", "approved"],
+          toStatus: "expired",
+          decidedAt: now,
+        });
+        if (transitioned) {
+          row.status = "expired";
+          row.decidedAt = now;
+          await this.deps.store.insertMcpApprovalAudit({
+            approvalId: row.id,
+            tenantId: row.tenantId,
+            toolName: row.toolName,
+            callerIdentity: row.callerIdentity,
+            argsDigest: row.argsDigest,
+            event: "expired",
+            actor: "system",
+            outcome: "Approval TTL elapsed before execution.",
+            createdAt: now,
+          });
+        }
+      }
+    }
+    if (filters?.status) {
+      return rows.filter((r) => r.status === filters.status);
+    }
+    return rows;
+  }
+
+  async listApprovalAudit(filters?: {
+    tenantId?: string;
+    approvalId?: string;
+    toolName?: string;
+    limit?: number;
+  }): Promise<McpApprovalAuditRecord[]> {
+    return this.deps.store.listMcpApprovalAudit(filters);
+  }
+
+  async approvePendingTool(
+    id: string,
+    options: {
+      actor?: string;
+      note?: string;
+      expectedDigest?: string;
+      execute?: boolean;
+    } = {}
+  ): Promise<McpApprovalDecisionResult> {
+    const approvalId = id.trim();
+    const record = await this.deps.store.getMcpApproval(approvalId);
+    if (!record) {
+      return {
+        httpStatus: 404,
+        status: "not_found",
+        error: `Approval '${approvalId}' not found.`,
+      };
+    }
+
+    const actor = sanitizeActor(options.actor ?? "admin");
+    const note = typeof options.note === "string" ? options.note.slice(0, 500) : "";
+    const now = Date.now();
+
+    if (options.expectedDigest && options.expectedDigest.trim() !== record.argsDigest) {
+      await this.deps.store.insertMcpApprovalAudit({
+        approvalId: record.id,
+        tenantId: record.tenantId,
+        toolName: record.toolName,
+        callerIdentity: record.callerIdentity,
+        argsDigest: record.argsDigest,
+        event: "replay_blocked",
+        actor,
+        outcome: "Argument digest mismatch on operator approval.",
+        createdAt: now,
+      });
+      return {
+        httpStatus: 409,
+        status: "conflict",
+        error: "Argument digest mismatch: approval rejected.",
+        approval: record,
+      };
+    }
+
+    if (record.expiresAt <= now) {
+      if (record.status === "pending" || record.status === "approved") {
+        await this.deps.store.transitionMcpApproval({
+          id: record.id,
+          fromStatuses: ["pending", "approved"],
+          toStatus: "expired",
+          decidedAt: now,
+        });
+        await this.deps.store.insertMcpApprovalAudit({
+          approvalId: record.id,
+          tenantId: record.tenantId,
+          toolName: record.toolName,
+          callerIdentity: record.callerIdentity,
+          argsDigest: record.argsDigest,
+          event: "expired",
+          actor,
+          outcome: "Attempted to approve expired request.",
+          createdAt: now,
+        });
+      }
+      const updated = (await this.deps.store.getMcpApproval(record.id)) ?? record;
+      return {
+        httpStatus: 410,
+        status: "expired",
+        error: `Approval '${record.id}' has expired.`,
+        approval: updated,
+      };
+    }
+
+    if (record.status !== "pending") {
+      await this.deps.store.insertMcpApprovalAudit({
+        approvalId: record.id,
+        tenantId: record.tenantId,
+        toolName: record.toolName,
+        callerIdentity: record.callerIdentity,
+        argsDigest: record.argsDigest,
+        event: "replay_blocked",
+        actor,
+        outcome: `Approval already in terminal/decided state '${record.status}'.`,
+        createdAt: now,
+      });
+      return {
+        httpStatus: 409,
+        status: "conflict",
+        error: `Approval '${record.id}' cannot be approved from status '${record.status}'.`,
+        approval: record,
+      };
+    }
+
+    const executeImmediately = options.execute !== false;
+    const targetStatus: McpApprovalStatus = executeImmediately ? "executed" : "approved";
+    const transitioned = await this.deps.store.transitionMcpApproval({
+      id: record.id,
+      fromStatuses: ["pending"],
+      toStatus: targetStatus,
+      decisionBy: actor,
+      decisionNote: note,
+      decidedAt: now,
+      executedAt: executeImmediately ? now : undefined,
+    });
+
+    if (!transitioned) {
+      await this.deps.store.insertMcpApprovalAudit({
+        approvalId: record.id,
+        tenantId: record.tenantId,
+        toolName: record.toolName,
+        callerIdentity: record.callerIdentity,
+        argsDigest: record.argsDigest,
+        event: "replay_blocked",
+        actor,
+        outcome: "Concurrent approval/execution race blocked.",
+        createdAt: now,
+      });
+      const current = (await this.deps.store.getMcpApproval(record.id)) ?? record;
+      return {
+        httpStatus: 409,
+        status: "conflict",
+        error: `Approval '${record.id}' was already decided concurrently.`,
+        approval: current,
+      };
+    }
+
+    await this.deps.store.insertMcpApprovalAudit({
+      approvalId: record.id,
+      tenantId: record.tenantId,
+      toolName: record.toolName,
+      callerIdentity: record.callerIdentity,
+      argsDigest: record.argsDigest,
+      event: "approved",
+      actor,
+      outcome: executeImmediately ? "Approved for immediate execution." : "Pre-approved for single-use MCP replay.",
+      createdAt: now,
+    });
+
+    if (!executeImmediately) {
+      const updated = (await this.deps.store.getMcpApproval(record.id)) ?? record;
+      return {
+        httpStatus: 200,
+        status: "approved",
+        approval: updated,
+      };
+    }
+
+    let storedArgs: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(record.argsJson) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        storedArgs = parsed as Record<string, unknown>;
+      }
+    } catch {
+      storedArgs = {};
+    }
+
+    const result = await this.executeTool(record.toolName, storedArgs, record.tenantId);
+    const resultJson = JSON.stringify(result);
+    await this.deps.store.updateMcpApprovalResult(record.id, resultJson);
+    await this.deps.store.insertMcpApprovalAudit({
+      approvalId: record.id,
+      tenantId: record.tenantId,
+      toolName: record.toolName,
+      callerIdentity: record.callerIdentity,
+      argsDigest: record.argsDigest,
+      event: result.isError ? "execution_failed" : "executed",
+      actor,
+      outcome: result.isError ? "Tool execution returned an error." : "Tool executed successfully.",
+      createdAt: Date.now(),
+    });
+
+    const updated = (await this.deps.store.getMcpApproval(record.id)) ?? record;
+    return {
+      httpStatus: 200,
+      status: "executed",
+      approval: updated,
+      result,
+    };
+  }
+
+  async rejectPendingTool(
+    id: string,
+    options: { actor?: string; note?: string } = {}
+  ): Promise<McpApprovalDecisionResult> {
+    const approvalId = id.trim();
+    const record = await this.deps.store.getMcpApproval(approvalId);
+    if (!record) {
+      return {
+        httpStatus: 404,
+        status: "not_found",
+        error: `Approval '${approvalId}' not found.`,
+      };
+    }
+
+    const actor = sanitizeActor(options.actor ?? "admin");
+    const note = typeof options.note === "string" ? options.note.slice(0, 500) : "";
+    const now = Date.now();
+
+    if (record.expiresAt <= now && (record.status === "pending" || record.status === "approved")) {
+      await this.deps.store.transitionMcpApproval({
+        id: record.id,
+        fromStatuses: ["pending", "approved"],
+        toStatus: "expired",
+        decidedAt: now,
+      });
+      await this.deps.store.insertMcpApprovalAudit({
+        approvalId: record.id,
+        tenantId: record.tenantId,
+        toolName: record.toolName,
+        callerIdentity: record.callerIdentity,
+        argsDigest: record.argsDigest,
+        event: "expired",
+        actor,
+        outcome: "Approval expired before rejection.",
+        createdAt: now,
+      });
+      const updated = (await this.deps.store.getMcpApproval(record.id)) ?? record;
+      return {
+        httpStatus: 410,
+        status: "expired",
+        error: `Approval '${record.id}' has expired.`,
+        approval: updated,
+      };
+    }
+
+    const transitioned = await this.deps.store.transitionMcpApproval({
+      id: record.id,
+      fromStatuses: ["pending", "approved"],
+      toStatus: "rejected",
+      decisionBy: actor,
+      decisionNote: note,
+      decidedAt: now,
+    });
+
+    if (!transitioned) {
+      return {
+        httpStatus: 409,
+        status: "conflict",
+        error: `Approval '${record.id}' cannot be rejected from status '${record.status}'.`,
+        approval: record,
+      };
+    }
+
+    await this.deps.store.insertMcpApprovalAudit({
+      approvalId: record.id,
+      tenantId: record.tenantId,
+      toolName: record.toolName,
+      callerIdentity: record.callerIdentity,
+      argsDigest: record.argsDigest,
+      event: "rejected",
+      actor,
+      outcome: note || "Rejected by operator.",
+      createdAt: now,
+    });
+
+    const updated = (await this.deps.store.getMcpApproval(record.id)) ?? record;
+    return {
+      httpStatus: 200,
+      status: "rejected",
+      approval: updated,
+    };
+  }
+
   async handleJsonRpc(
     raw: unknown,
     ctx: McpRequestContext = {}
@@ -969,7 +1434,10 @@ export class SidecarMcpServer {
           return;
         }
 
-        const resp = await this.handleJsonRpc(parsed);
+        const resp = await this.handleJsonRpc(parsed, {
+          isAdmin: true,
+          callerIdentity: "stdio",
+        });
         if (resp !== null) {
           process.stdout.write(`${JSON.stringify(resp)}\n`);
         }
@@ -991,13 +1459,14 @@ export class SidecarMcpServer {
           capabilities: {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
           },
           serverInfo: {
             name: "erp-sidecar",
             version: APP_VERSION,
           },
           instructions:
-            "Rate-safe MCP server for ERP Sidecar (unofficial multi-ERP gateway for Bling v3, Olist/Tiny v3 & Conta Azul v2, SQL/BI mirror, financial/marketplace tools, and customer-support assistant). Prefer SQL/BI mirror tools (erp_bi_summary, erp_lookup_order_status, erp_lookup_product_stock) before calling erp_api_get to conserve upstream API quota.",
+            "Rate-safe MCP server for ERP Sidecar (unofficial multi-ERP gateway for Bling v3, Olist/Tiny v3 & Conta Azul v2, SQL/BI mirror, financial/marketplace tools, and customer-support assistant). Prefer SQL/BI mirror tools (erp_bi_summary, erp_lookup_order_status, erp_lookup_product_stock) and native MCP prompts (prompts/list) before calling erp_api_get to conserve upstream API quota.",
         };
       }
 
@@ -1019,6 +1488,22 @@ export class SidecarMcpServer {
 
       case "resources/read":
         return this.readResource(String(params.uri ?? ""), ctx);
+
+      case "prompts/list":
+        return {
+          prompts: MCP_PROMPTS.map((p) => ({
+            name: p.name,
+            description: p.description,
+            arguments: p.arguments,
+          })),
+        };
+
+      case "prompts/get":
+        return this.getPrompt(
+          String(params.name ?? ""),
+          (params.arguments as Record<string, unknown> | undefined) ?? {},
+          ctx
+        );
 
       default:
         throw new McpMethodNotFoundError(`Method not found: ${method}`);
@@ -1060,6 +1545,218 @@ export class SidecarMcpServer {
         ? scopedTenant
         : sanitizeTenant(args.tenantId ?? args.tenant);
 
+    // Human-in-the-Loop Write Approval Gate (Issue #38)
+    if (
+      this.deps.config.mcpRequireApprovalForWrites &&
+      WRITE_APPROVAL_MCP_TOOLS.has(name)
+    ) {
+      const callerIdentity =
+        ctx.callerIdentity ??
+        (isScopedNonAdmin && scopedTenant
+          ? `tenant:${scopedTenant}`
+          : ctx.isAdmin
+            ? "admin"
+            : "anonymous");
+      const rawApprovalId =
+        typeof args._approvalId === "string" ? args._approvalId.trim() : "";
+      const { canonicalJson, digest: argsDigest } = canonicalizeArgsForDigest(args);
+      const now = Date.now();
+
+      if (rawApprovalId) {
+        const existing = await this.deps.store.getMcpApproval(rawApprovalId);
+        if (!existing) {
+          await this.deps.store.insertMcpApprovalAudit({
+            approvalId: rawApprovalId,
+            tenantId,
+            toolName: name,
+            callerIdentity,
+            argsDigest,
+            event: "replay_blocked",
+            actor: callerIdentity,
+            outcome: "Unknown approvalId supplied on MCP replay.",
+            createdAt: now,
+          });
+          return errorResult(`Invalid approvalId '${rawApprovalId}': approval request not found.`);
+        }
+
+        if (existing.expiresAt <= now) {
+          if (existing.status === "pending" || existing.status === "approved") {
+            await this.deps.store.transitionMcpApproval({
+              id: existing.id,
+              fromStatuses: ["pending", "approved"],
+              toStatus: "expired",
+              decidedAt: now,
+            });
+            await this.deps.store.insertMcpApprovalAudit({
+              approvalId: existing.id,
+              tenantId: existing.tenantId,
+              toolName: existing.toolName,
+              callerIdentity,
+              argsDigest,
+              event: "expired",
+              actor: callerIdentity,
+              outcome: "Attempted MCP replay with expired approvalId.",
+              createdAt: now,
+            });
+          }
+          return errorResult(`Approval '${existing.id}' has expired.`);
+        }
+
+        if (
+          existing.tenantId !== tenantId ||
+          existing.toolName !== name ||
+          existing.argsDigest !== argsDigest
+        ) {
+          await this.deps.store.insertMcpApprovalAudit({
+            approvalId: existing.id,
+            tenantId,
+            toolName: name,
+            callerIdentity,
+            argsDigest,
+            event: "replay_blocked",
+            actor: callerIdentity,
+            outcome: "Replay blocked: tool, tenant, or argument digest does not match approved payload.",
+            createdAt: now,
+          });
+          return errorResult(
+            `Approval '${existing.id}' does not match this tool, tenant, or exact argument digest (modified replay blocked).`
+          );
+        }
+
+        if (existing.status !== "approved") {
+          await this.deps.store.insertMcpApprovalAudit({
+            approvalId: existing.id,
+            tenantId: existing.tenantId,
+            toolName: existing.toolName,
+            callerIdentity,
+            argsDigest,
+            event: "replay_blocked",
+            actor: callerIdentity,
+            outcome: `Replay blocked: approval is in status '${existing.status}' (expected 'approved').`,
+            createdAt: now,
+          });
+          return errorResult(
+            `Approval '${existing.id}' cannot be executed (current status: '${existing.status}').`
+          );
+        }
+
+        // Single-use atomic claim
+        const claimed = await this.deps.store.transitionMcpApproval({
+          id: existing.id,
+          fromStatuses: ["approved"],
+          toStatus: "executed",
+          executedAt: now,
+        });
+        if (!claimed) {
+          await this.deps.store.insertMcpApprovalAudit({
+            approvalId: existing.id,
+            tenantId: existing.tenantId,
+            toolName: existing.toolName,
+            callerIdentity,
+            argsDigest,
+            event: "replay_blocked",
+            actor: callerIdentity,
+            outcome: "Single-use approval token was already consumed.",
+            createdAt: now,
+          });
+          return errorResult(`Approval '${existing.id}' has already been consumed.`);
+        }
+
+        const replayArgs = stripInternalApprovalFields(args);
+        const result = await this.executeTool(name, replayArgs, tenantId);
+        await this.deps.store.updateMcpApprovalResult(existing.id, JSON.stringify(result));
+        await this.deps.store.insertMcpApprovalAudit({
+          approvalId: existing.id,
+          tenantId: existing.tenantId,
+          toolName: existing.toolName,
+          callerIdentity,
+          argsDigest,
+          event: result.isError ? "execution_failed" : "executed",
+          actor: callerIdentity,
+          outcome: result.isError
+            ? "Approved MCP replay returned a tool error."
+            : "Approved MCP replay executed successfully.",
+          createdAt: Date.now(),
+        });
+        return result;
+      }
+
+      const amountBrl = extractApprovalAmountBrl(name, args);
+      if (
+        this.deps.config.mcpApprovalMinBrl > 0 &&
+        amountBrl !== null &&
+        amountBrl < this.deps.config.mcpApprovalMinBrl
+      ) {
+        await this.deps.store.insertMcpApprovalAudit({
+          approvalId: "",
+          tenantId,
+          toolName: name,
+          callerIdentity,
+          argsDigest,
+          event: "auto_approved_below_threshold",
+          actor: "policy",
+          outcome: `Auto-approved monetary write (${amountBrl} BRL < ${this.deps.config.mcpApprovalMinBrl} BRL threshold).`,
+          createdAt: now,
+        });
+        return this.executeTool(name, args, tenantId);
+      }
+
+      const approvalId = `apr_${crypto.randomUUID()}`;
+      const expiresAt = now + this.deps.config.mcpApprovalTtlSec * 1000;
+      const sanitizedPreview = redactSensitiveArgs(stripInternalApprovalFields(args));
+      await this.deps.store.insertMcpApproval({
+        id: approvalId,
+        tenantId,
+        toolName: name,
+        argsDigest,
+        argsJson: canonicalJson,
+        argsPreviewJson: JSON.stringify(sanitizedPreview),
+        callerIdentity,
+        amountBrl,
+        status: "pending",
+        decisionBy: "",
+        decisionNote: "",
+        executionResultJson: "",
+        expiresAt,
+        createdAt: now,
+        decidedAt: null,
+        executedAt: null,
+      });
+      await this.deps.store.insertMcpApprovalAudit({
+        approvalId,
+        tenantId,
+        toolName: name,
+        callerIdentity,
+        argsDigest,
+        event: "requested",
+        actor: callerIdentity,
+        outcome: "Pending human-in-the-loop approval before execution.",
+        createdAt: now,
+      });
+
+      return textResult({
+        status: "pending_approval",
+        approvalId,
+        tool: name,
+        tenantId,
+        argsDigest,
+        amountBrl,
+        expiresAt: new Date(expiresAt).toISOString(),
+        approveEndpoint: `/_sidecar/mcp/approvals/${approvalId}/approve`,
+        rejectEndpoint: `/_sidecar/mcp/approvals/${approvalId}/reject`,
+        message:
+          "Write action paused by Human-in-the-Loop approval gate. Approve in /_sidecar/ui or via POST /_sidecar/mcp/approvals/:id/approve with SIDECAR_ADMIN_KEY.",
+      });
+    }
+
+    return this.executeTool(name, args, tenantId);
+  }
+
+  private async executeTool(
+    name: string,
+    args: Record<string, unknown>,
+    tenantId: string
+  ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
     try {
       switch (name) {
         case "erp_bi_summary": {
@@ -1870,9 +2567,253 @@ export class SidecarMcpServer {
 
     throw new Error(`Unknown MCP resource URI: ${uri}`);
   }
+
+  getPrompt(
+    name: string,
+    args: Record<string, unknown> = {},
+    ctx: McpRequestContext = {}
+  ): {
+    name: string;
+    version: string;
+    description: string;
+    messages: McpPromptMessage[];
+  } {
+    const promptDef = MCP_PROMPTS.find((p) => p.name === name.trim());
+    if (!promptDef) {
+      throw new Error(`Unknown MCP prompt: ${name}`);
+    }
+
+    const scopedTenant = ctx.scopedTenantId;
+    const isScopedNonAdmin = Boolean(scopedTenant) && ctx.isAdmin !== true;
+    const requestedRaw = args.tenantId ?? args.tenant;
+    if (
+      isScopedNonAdmin &&
+      requestedRaw !== undefined &&
+      requestedRaw !== null &&
+      String(requestedRaw).trim() !== ""
+    ) {
+      const requestedTenant = sanitizeTenant(requestedRaw);
+      if (requestedTenant !== scopedTenant) {
+        throw new Error(
+          `Tenant unauthorized: API key is scoped to tenant "${scopedTenant}" and cannot request prompt for tenant "${requestedTenant}".`
+        );
+      }
+    }
+
+    const tenantId =
+      isScopedNonAdmin && scopedTenant
+        ? scopedTenant
+        : sanitizeTenant(args.tenantId ?? args.tenant);
+
+    switch (promptDef.name) {
+      case "daily-ops-briefing": {
+        const days = clampInt(args.days, 7, 1, 90);
+        return {
+          name: promptDef.name,
+          version: promptDef.version,
+          description: promptDef.description,
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: [
+                  `Generate an executive daily operations briefing for ERP Sidecar tenant "${tenantId}" (zero upstream ERP API quota).`,
+                  "Follow this exact read-only sequence:",
+                  `1. Call erp_bi_summary({ tenantId: "${tenantId}" }) for revenue KPIs, order counts, and low-stock totals.`,
+                  `2. Call erp_bi_cashflow({ tenantId: "${tenantId}", limit: ${days} }) for the last ${days}-day inflows, outflows, and net balance.`,
+                  `3. Call erp_low_stock_products({ tenantId: "${tenantId}", threshold: 10, limit: 20 }) to list critical replenishment SKUs.`,
+                  `4. Call erp_ml_stock_drift({ tenantId: "${tenantId}", status: "OVERSELL_RISK", limit: 20 }) to detect Mercado Livre oversell exposure.`,
+                  "Output a concise Portuguese (PT-BR) executive summary with KPI highlights, top 3 urgent actions, and zero fabricated values.",
+                ].join("\n"),
+              },
+            },
+          ],
+        };
+      }
+
+      case "triage-ml-oversell": {
+        const sku = typeof args.sku === "string" ? args.sku.trim() : "";
+        return {
+          name: promptDef.name,
+          version: promptDef.version,
+          description: promptDef.description,
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: [
+                  `Triage Mercado Livre oversell risks for tenant "${tenantId}"${sku ? ` focusing on SKU "${sku}"` : ""}.`,
+                  "Follow this safe verification plan:",
+                  `1. Call erp_ml_stock_drift({ tenantId: "${tenantId}", status: "OVERSELL_RISK", limit: 50 }) from the local SQL mirror (zero API quota).`,
+                  sku
+                    ? `2. Call erp_lookup_product_stock({ tenantId: "${tenantId}", query: "${sku}" }) to verify exact ERP balance and active status.`
+                    : `2. For each flagged SKU, call erp_lookup_product_stock({ tenantId: "${tenantId}", query: "<sku>" }) to cross-check ERP balance.`,
+                  `3. Call erp_ml_unanswered_questions({ tenantId: "${tenantId}", limit: 20 }) to check if buyers are asking about affected listings.`,
+                  "4. Produce a prioritized ERP -> Mercado Livre stock correction table (SKU, ML ID, ERP stock, ML stock, delta, recommended action) without mutating external listings automatically.",
+                ].join("\n"),
+              },
+            },
+          ],
+        };
+      }
+
+      case "reconcile-payments": {
+        const provider =
+          typeof args.provider === "string" &&
+          ["all", "mercadopago", "bacen-pix"].includes(args.provider.trim().toLowerCase())
+            ? args.provider.trim().toLowerCase()
+            : "all";
+        return {
+          name: promptDef.name,
+          version: promptDef.version,
+          description: promptDef.description,
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: [
+                  `Run a payment reconciliation audit for tenant "${tenantId}" (provider filter: "${provider}") using local SQL/BI mirror tools first.`,
+                  "Execute in order:",
+                  `1. Call erp_mp_reconciliation({ tenantId: "${tenantId}", status: "AMOUNT_MISMATCH", limit: 50 }).`,
+                  `2. Call erp_mp_reconciliation({ tenantId: "${tenantId}", status: "UNPAID_IN_GATEWAY", limit: 50 }).`,
+                  `3. Call erp_mp_reconciliation({ tenantId: "${tenantId}", status: "REFUNDED_OR_CHARGEBACK", limit: 50 }).`,
+                  provider === "all" || provider === "bacen-pix"
+                    ? `4. Call erp_pix_status({ tenantId: "${tenantId}" }) to inspect Bacen Pix charge settlement totals.`
+                    : "4. Skip Bacen Pix status because provider filter is restricted to mercadopago.",
+                  "5. Summarize total discrepancy amount (BRL), group by root cause, and flag any refund or charge action that requires human approval before execution.",
+                ].join("\n"),
+              },
+            },
+          ],
+        };
+      }
+
+      case "tax-reform-readiness": {
+        const regime = args.regime === "simples" ? "simples" : "regular";
+        const year = clampInt(args.year, 2027, 2026, 2033);
+        return {
+          name: promptDef.name,
+          version: promptDef.version,
+          description: promptDef.description,
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: [
+                  `Run a Brazilian Tax Reform (IBS/CBS) readiness audit for tenant "${tenantId}" (regime: "${regime}", comparing 2026 vs ${year}).`,
+                  "Follow this deterministic RFB RTC sequence:",
+                  `1. Call erp_rtc_status({ tenantId: "${tenantId}" }) to verify whether the official Receita Federal RTC calculator is online or in fallback mode.`,
+                  `2. Call erp_rtc_audit_catalog({ tenantId: "${tenantId}", limit: 100 }) to detect products with missing/invalid 8-digit NCM codes.`,
+                  `3. Select up to 5 top-priced active products with valid NCMs and call erp_rtc_simulate({ tenantId: "${tenantId}", regime: "${regime}", dataFatoGerador: "2026-07-01", itens: [...] }) and again for "${year}-07-01".`,
+                  `4. Deliver a structured readiness report: % of catalog with valid NCM, exact IBS/CBS tax delta between 2026 and ${year}, and recommended fiscal remediation steps.`,
+                ].join("\n"),
+              },
+            },
+          ],
+        };
+      }
+
+      default:
+        throw new Error(`Unknown MCP prompt: ${name}`);
+    }
+  }
 }
 
 class McpMethodNotFoundError extends Error {}
+
+const SENSITIVE_ARG_KEY_RE =
+  /secret|token|password|passphrase|apikey|api_key|authorization|private|pfx|cert/i;
+
+function stripInternalApprovalFields(args: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (k === "_approvalId") continue;
+    cleaned[k] = v;
+  }
+  return cleaned;
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const val = (value as Record<string, unknown>)[key];
+    if (val === undefined) continue;
+    sorted[key] = canonicalizeValue(val);
+  }
+  return sorted;
+}
+
+export function canonicalizeArgsForDigest(args: Record<string, unknown>): {
+  canonicalJson: string;
+  digest: string;
+} {
+  const cleaned = stripInternalApprovalFields(args);
+  const canonicalJson = JSON.stringify(canonicalizeValue(cleaned));
+  const hex = crypto.createHash("sha256").update(canonicalJson).digest("hex");
+  return { canonicalJson, digest: `sha256:${hex}` };
+}
+
+function redactSensitiveArgs(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redactSensitiveArgs(item));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_ARG_KEY_RE.test(k)) {
+      out[k] = "[REDACTED]";
+    } else {
+      out[k] = redactSensitiveArgs(v);
+    }
+  }
+  return out;
+}
+
+function extractApprovalAmountBrl(
+  toolName: string,
+  args: Record<string, unknown>
+): number | null {
+  const parseAmount = (raw: unknown): number | null => {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+    if (typeof raw === "string" && raw.trim() !== "") {
+      const parsed = Number(raw.trim().replace(",", "."));
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+    return null;
+  };
+
+  switch (toolName) {
+    case "erp_mp_create_pix":
+    case "erp_whatsapp_send_pix":
+      return parseAmount(args.transactionAmount ?? args.amount);
+    case "erp_pix_create_cob":
+    case "erp_pix_create_cobv":
+    case "erp_pix_refund":
+      return parseAmount(args.valor ?? args.amount);
+    case "erp_ca_cobranca_create": {
+      const payload =
+        args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)
+          ? (args.payload as Record<string, unknown>)
+          : null;
+      return parseAmount(args.amount ?? payload?.valor ?? payload?.valor_total ?? payload?.amount);
+    }
+    default:
+      return null;
+  }
+}
+
+function sanitizeActor(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._:@-]/g, "");
+  return cleaned.length > 0 ? cleaned.slice(0, 64) : "admin";
+}
 
 function sanitizeTenant(raw: unknown): string {
   if (typeof raw !== "string") return "default";

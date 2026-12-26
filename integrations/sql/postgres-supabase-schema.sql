@@ -496,6 +496,45 @@ FROM (
 GROUP BY tenant_id, day
 ORDER BY day DESC;
 
+-- MCP Human-in-the-Loop Write Approval Gate & Immutable Audit Log (Issue #38)
+CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  args_digest TEXT NOT NULL,
+  args_json JSONB NOT NULL,
+  args_preview_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  caller_identity TEXT NOT NULL DEFAULT 'unknown',
+  amount_brl NUMERIC(14, 2),
+  status TEXT NOT NULL DEFAULT 'pending',
+  decision_by TEXT NOT NULL DEFAULT '',
+  decision_note TEXT NOT NULL DEFAULT '',
+  execution_result_json TEXT NOT NULL DEFAULT '',
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  decided_at TIMESTAMPTZ,
+  executed_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_pending_approvals (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mcp_approvals_tenant ON mcp_pending_approvals (tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_approval_audit_log (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  approval_id TEXT NOT NULL DEFAULT '',
+  tenant_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  caller_identity TEXT NOT NULL DEFAULT 'unknown',
+  args_digest TEXT NOT NULL,
+  event TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_approval_audit_log (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_mcp_audit_approval ON mcp_approval_audit_log (approval_id, created_at DESC);
+
 -- Supabase RLS Hardening:
 -- Enabling RLS without anon/authenticated policies blocks public PostgREST access
 -- while allowing backend/postgres/service_role connections used by ERP Sidecar.
@@ -518,4 +557,6 @@ ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE openbot_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agentes_chat_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pix_charges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mcp_pending_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mcp_approval_audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

@@ -6,6 +6,10 @@ import type {
   AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
+  McpApprovalAuditEvent,
+  McpApprovalAuditRecord,
+  McpApprovalStatus,
+  McpPendingApprovalRecord,
   OpenBotDeliveryRecord,
   PixChargeRecord,
   StorageAdapter,
@@ -396,6 +400,44 @@ export class SqliteStore implements StorageAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges(tenant_id, order_number);
       CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges(tenant_id, status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_digest TEXT NOT NULL,
+        args_json TEXT NOT NULL,
+        args_preview_json TEXT NOT NULL DEFAULT '{}',
+        caller_identity TEXT NOT NULL DEFAULT 'unknown',
+        amount_brl REAL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision_by TEXT NOT NULL DEFAULT '',
+        decision_note TEXT NOT NULL DEFAULT '',
+        execution_result_json TEXT NOT NULL DEFAULT '',
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        executed_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_pending_approvals(status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_mcp_approvals_tenant ON mcp_pending_approvals(tenant_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS mcp_approval_audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        approval_id TEXT NOT NULL DEFAULT '',
+        tenant_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        caller_identity TEXT NOT NULL DEFAULT 'unknown',
+        args_digest TEXT NOT NULL,
+        event TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT '',
+        outcome TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_approval_audit_log(created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_mcp_audit_approval ON mcp_approval_audit_log(approval_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2056,6 +2098,239 @@ export class SqliteStore implements StorageAdapter {
 
     return rows.map(mapSqlitePixCharge);
   }
+
+  // --- MCP Human-in-the-Loop Write Approval Gate & Audit Log ---
+
+  insertMcpApproval(record: McpPendingApprovalRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO mcp_pending_approvals (
+          id, tenant_id, tool_name, args_digest, args_json, args_preview_json,
+          caller_identity, amount_brl, status, decision_by, decision_note,
+          execution_result_json, expires_at, created_at, decided_at, executed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        record.id,
+        record.tenantId,
+        record.toolName,
+        record.argsDigest,
+        record.argsJson,
+        record.argsPreviewJson,
+        record.callerIdentity,
+        record.amountBrl,
+        record.status,
+        record.decisionBy,
+        record.decisionNote,
+        record.executionResultJson,
+        record.expiresAt,
+        record.createdAt,
+        record.decidedAt,
+        record.executedAt
+      );
+  }
+
+  getMcpApproval(id: string): McpPendingApprovalRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM mcp_pending_approvals WHERE id = ?`)
+      .get(id.trim()) as Record<string, unknown> | undefined;
+    return row ? mapSqliteMcpApproval(row) : null;
+  }
+
+  listMcpApprovals(
+    filters: {
+      tenantId?: string;
+      status?: McpApprovalStatus;
+      limit?: number;
+    } = {}
+  ): McpPendingApprovalRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filters.tenantId) {
+      clauses.push("tenant_id = ?");
+      params.push(filters.tenantId.trim());
+    }
+    if (filters.status) {
+      clauses.push("status = ?");
+      params.push(filters.status);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM mcp_pending_approvals
+        ${where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqliteMcpApproval);
+  }
+
+  transitionMcpApproval(params: {
+    id: string;
+    fromStatuses: McpApprovalStatus[];
+    toStatus: McpApprovalStatus;
+    decisionBy?: string;
+    decisionNote?: string;
+    executionResultJson?: string;
+    decidedAt?: number;
+    executedAt?: number;
+  }): boolean {
+    if (params.fromStatuses.length === 0) return false;
+    const setClauses: string[] = ["status = ?"];
+    const values: Array<string | number | null> = [params.toStatus];
+
+    if (params.decisionBy !== undefined) {
+      setClauses.push("decision_by = ?");
+      values.push(params.decisionBy);
+    }
+    if (params.decisionNote !== undefined) {
+      setClauses.push("decision_note = ?");
+      values.push(params.decisionNote);
+    }
+    if (params.executionResultJson !== undefined) {
+      setClauses.push("execution_result_json = ?");
+      values.push(params.executionResultJson);
+    }
+    if (params.decidedAt !== undefined) {
+      setClauses.push("decided_at = ?");
+      values.push(params.decidedAt);
+    }
+    if (params.executedAt !== undefined) {
+      setClauses.push("executed_at = ?");
+      values.push(params.executedAt);
+    }
+
+    const placeholders = params.fromStatuses.map(() => "?").join(", ");
+    values.push(params.id.trim(), ...params.fromStatuses);
+
+    const res = this.db
+      .prepare(`
+        UPDATE mcp_pending_approvals
+        SET ${setClauses.join(", ")}
+        WHERE id = ? AND status IN (${placeholders})
+      `)
+      .run(...values);
+
+    return Number(res.changes) > 0;
+  }
+
+  updateMcpApprovalResult(id: string, executionResultJson: string): void {
+    this.db
+      .prepare(`UPDATE mcp_pending_approvals SET execution_result_json = ? WHERE id = ?`)
+      .run(executionResultJson, id.trim());
+  }
+
+  insertMcpApprovalAudit(record: Omit<McpApprovalAuditRecord, "id">): void {
+    this.db
+      .prepare(`
+        INSERT INTO mcp_approval_audit_log (
+          approval_id, tenant_id, tool_name, caller_identity,
+          args_digest, event, actor, outcome, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        record.approvalId,
+        record.tenantId,
+        record.toolName,
+        record.callerIdentity,
+        record.argsDigest,
+        record.event,
+        record.actor,
+        record.outcome,
+        record.createdAt
+      );
+  }
+
+  listMcpApprovalAudit(
+    filters: {
+      tenantId?: string;
+      approvalId?: string;
+      toolName?: string;
+      limit?: number;
+    } = {}
+  ): McpApprovalAuditRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filters.tenantId) {
+      clauses.push("tenant_id = ?");
+      params.push(filters.tenantId.trim());
+    }
+    if (filters.approvalId) {
+      clauses.push("approval_id = ?");
+      params.push(filters.approvalId.trim());
+    }
+    if (filters.toolName) {
+      clauses.push("tool_name = ?");
+      params.push(filters.toolName.trim());
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM mcp_approval_audit_log
+        ${where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqliteMcpApprovalAudit);
+  }
+}
+
+function mapSqliteMcpApproval(r: Record<string, unknown>): McpPendingApprovalRecord {
+  const rawStatus = String(r.status);
+  const status: McpApprovalStatus =
+    rawStatus === "approved" ||
+    rawStatus === "rejected" ||
+    rawStatus === "executed" ||
+    rawStatus === "expired"
+      ? rawStatus
+      : "pending";
+  return {
+    id: String(r.id),
+    tenantId: String(r.tenant_id),
+    toolName: String(r.tool_name),
+    argsDigest: String(r.args_digest),
+    argsJson: String(r.args_json),
+    argsPreviewJson: String(r.args_preview_json ?? "{}"),
+    callerIdentity: String(r.caller_identity ?? "unknown"),
+    amountBrl: r.amount_brl === null || r.amount_brl === undefined ? null : Number(r.amount_brl),
+    status,
+    decisionBy: String(r.decision_by ?? ""),
+    decisionNote: String(r.decision_note ?? ""),
+    executionResultJson: String(r.execution_result_json ?? ""),
+    expiresAt: Number(r.expires_at),
+    createdAt: Number(r.created_at),
+    decidedAt: r.decided_at === null || r.decided_at === undefined ? null : Number(r.decided_at),
+    executedAt: r.executed_at === null || r.executed_at === undefined ? null : Number(r.executed_at),
+  };
+}
+
+function mapSqliteMcpApprovalAudit(r: Record<string, unknown>): McpApprovalAuditRecord {
+  return {
+    id: Number(r.id),
+    approvalId: String(r.approval_id ?? ""),
+    tenantId: String(r.tenant_id),
+    toolName: String(r.tool_name),
+    callerIdentity: String(r.caller_identity ?? "unknown"),
+    argsDigest: String(r.args_digest),
+    event: String(r.event) as McpApprovalAuditEvent,
+    actor: String(r.actor ?? ""),
+    outcome: String(r.outcome ?? ""),
+    createdAt: Number(r.created_at),
+  };
 }
 
 function mapSqlitePixCharge(r: Record<string, unknown>): PixChargeRecord {

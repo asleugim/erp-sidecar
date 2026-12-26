@@ -508,4 +508,80 @@ export interface StorageAdapter {
       limit?: number;
     }
   ): MaybePromise<PixChargeRecord[]>;
+
+  // MCP Human-in-the-Loop Write Approval Gate & Immutable Audit Log
+  insertMcpApproval(record: McpPendingApprovalRecord): MaybePromise<void>;
+  getMcpApproval(id: string): MaybePromise<McpPendingApprovalRecord | null>;
+  listMcpApprovals(filters?: {
+    tenantId?: string;
+    status?: McpApprovalStatus;
+    limit?: number;
+  }): MaybePromise<McpPendingApprovalRecord[]>;
+  transitionMcpApproval(params: {
+    id: string;
+    fromStatuses: McpApprovalStatus[];
+    toStatus: McpApprovalStatus;
+    decisionBy?: string;
+    decisionNote?: string;
+    executionResultJson?: string;
+    decidedAt?: number;
+    executedAt?: number;
+  }): MaybePromise<boolean>;
+  updateMcpApprovalResult(id: string, executionResultJson: string): MaybePromise<void>;
+  insertMcpApprovalAudit(record: Omit<McpApprovalAuditRecord, "id">): MaybePromise<void>;
+  listMcpApprovalAudit(filters?: {
+    tenantId?: string;
+    approvalId?: string;
+    toolName?: string;
+    limit?: number;
+  }): MaybePromise<McpApprovalAuditRecord[]>;
+}
+
+export type McpApprovalStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "executed"
+  | "expired";
+
+export interface McpPendingApprovalRecord {
+  id: string;
+  tenantId: string;
+  toolName: string;
+  argsDigest: string;
+  argsJson: string;
+  argsPreviewJson: string;
+  callerIdentity: string;
+  amountBrl: number | null;
+  status: McpApprovalStatus;
+  decisionBy: string;
+  decisionNote: string;
+  executionResultJson: string;
+  expiresAt: number;
+  createdAt: number;
+  decidedAt: number | null;
+  executedAt: number | null;
+}
+
+export type McpApprovalAuditEvent =
+  | "requested"
+  | "auto_approved_below_threshold"
+  | "approved"
+  | "rejected"
+  | "executed"
+  | "execution_failed"
+  | "expired"
+  | "replay_blocked";
+
+export interface McpApprovalAuditRecord {
+  id: number;
+  approvalId: string;
+  tenantId: string;
+  toolName: string;
+  callerIdentity: string;
+  argsDigest: string;
+  event: McpApprovalAuditEvent;
+  actor: string;
+  outcome: string;
+  createdAt: number;
 }

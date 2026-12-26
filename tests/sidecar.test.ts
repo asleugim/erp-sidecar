@@ -6368,4 +6368,406 @@ describe("Conta Azul API v2 Audit Compliance (P0 + P1 + P2)", () => {
   });
 });
 
+describe("MCP Prompts (prompts/list, prompts/get) & Human-in-the-Loop Write Approval Gate (#38)", () => {
+  it("exposes native MCP prompts over Streamable HTTP and stdio JSON-RPC with tenant isolation", async () => {
+    const adminKey = "admin-prompts-test-key";
+    const rt = createTestRuntime({
+      gatewayMode: "live",
+      adminKey,
+      tenantApiKeys: { "loja-a": "tenant-a-key" },
+    });
+    await rt.init();
+
+    const postMcp = async (key: string, tenant: string | null, body: Record<string, unknown>) => {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "x-sidecar-key": key,
+      };
+      if (tenant) headers["x-tenant-id"] = tenant;
+      const res = await rt.app.request("/_sidecar/mcp", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+
+    // 1. initialize advertises prompts capability + GET /_sidecar/mcp lists prompt count
+    const initHttp = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26" },
+    });
+    expect(initHttp.status).toBe(200);
+    expect(
+      (initHttp.json.result as { capabilities: { prompts?: unknown } }).capabilities.prompts
+    ).toBeDefined();
+
+    const metaRes = await rt.app.request("/_sidecar/mcp", {
+      headers: { "x-sidecar-key": adminKey },
+    });
+    const metaJson = (await metaRes.json()) as {
+      promptsCount: number;
+      prompts: Array<{ name: string }>;
+    };
+    expect(metaJson.promptsCount).toBe(4);
+    expect(metaJson.prompts.map((p) => p.name)).toEqual([
+      "daily-ops-briefing",
+      "triage-ml-oversell",
+      "reconcile-payments",
+      "tax-reform-readiness",
+    ]);
+
+    // 2. prompts/list over HTTP and stdio JSON-RPC handler
+    const listHttp = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "prompts/list",
+    });
+    const httpPrompts = (listHttp.json.result as { prompts: Array<{ name: string }> }).prompts;
+    expect(httpPrompts).toHaveLength(4);
+
+    const listStdio = await rt.mcp.handleJsonRpc(
+      { jsonrpc: "2.0", id: 2, method: "prompts/list" },
+      { isAdmin: true, callerIdentity: "stdio" }
+    );
+    expect(
+      ((listStdio?.result as { prompts: Array<{ name: string }> }).prompts).map((p) => p.name)
+    ).toEqual(httpPrompts.map((p) => p.name));
+
+    // 3. prompts/get renders each curated prompt with parameters
+    const briefing = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "prompts/get",
+      params: { name: "daily-ops-briefing", arguments: { tenantId: "loja-a", days: 14 } },
+    });
+    const briefingText = (
+      briefing.json.result as { messages: Array<{ content: { text: string } }> }
+    ).messages[0]!.content.text;
+    expect(briefingText).toContain('tenant "loja-a"');
+    expect(briefingText).toContain("limit: 14");
+    expect(briefingText).toContain("erp_bi_cashflow");
+
+    const taxPrompt = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "prompts/get",
+      params: { name: "tax-reform-readiness", arguments: { regime: "simples", year: 2028 } },
+    });
+    const taxText = (
+      taxPrompt.json.result as { messages: Array<{ content: { text: string } }> }
+    ).messages[0]!.content.text;
+    expect(taxText).toContain('regime: "simples"');
+    expect(taxText).toContain("2028-07-01");
+
+    // 4. Unknown prompt returns JSON-RPC -32602
+    const unknownPrompt = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "prompts/get",
+      params: { name: "does-not-exist" },
+    });
+    expect((unknownPrompt.json.error as { code: number }).code).toBe(-32602);
+
+    // 5. Tenant-scoped key cannot request another tenant's prompt
+    const crossTenantPrompt = await postMcp("tenant-a-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "prompts/get",
+      params: { name: "reconcile-payments", arguments: { tenantId: "loja-b" } },
+    });
+    expect((crossTenantPrompt.json.error as { code: number; message: string }).code).toBe(-32602);
+    expect((crossTenantPrompt.json.error as { message: string }).message).toContain(
+      "Tenant unauthorized"
+    );
+  });
+
+  it("enforces single-use, digest-bound, TTL-expiring Human-in-the-Loop write approvals with threshold & immutable audit log", async () => {
+    const adminKey = "admin-hitl-secret-key";
+    const rt = createTestRuntime({
+      gatewayMode: "sandbox",
+      adminKey,
+      tenantApiKeys: { "loja-a": "tenant-a-key" },
+      mcpRequireApprovalForWrites: true,
+      mcpApprovalTtlSec: 60,
+      mcpApprovalMinBrl: 500,
+    });
+    await rt.init();
+
+    const postMcp = async (key: string, tenant: string | null, body: Record<string, unknown>) => {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "x-sidecar-key": key,
+      };
+      if (tenant) headers["x-tenant-id"] = tenant;
+      const res = await rt.app.request("/_sidecar/mcp", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as {
+        result: { content: Array<{ text: string }>; isError?: boolean };
+      };
+    };
+
+    // 1. Read tool executes immediately even with approval gate enabled
+    const biRes = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "erp_bi_summary", arguments: {} },
+    });
+    expect(biRes.result.isError).not.toBe(true);
+    expect(biRes.result.content[0]!.text).toContain("revenueTotal");
+
+    // 2. Monetary write below SIDECAR_MCP_APPROVAL_MIN_BRL (120 < 500) auto-executes and logs audit entry
+    const lowValuePix = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: {
+        name: "erp_pix_create_cob",
+        arguments: { orderNumber: "PED-LOW-1", valor: 120 },
+      },
+    });
+    expect(lowValuePix.result.isError).not.toBe(true);
+    const lowValuePayload = JSON.parse(lowValuePix.result.content[0]!.text) as {
+      status?: string;
+      txid?: string;
+    };
+    expect(lowValuePayload.status).not.toBe("pending_approval");
+    expect(lowValuePayload.txid).toBeTruthy();
+
+    // 3. Monetary write >= minBrl (750 >= 500) pauses and persists pending approval
+    const highValuePix = await postMcp("tenant-a-key", "loja-a", {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: {
+        name: "erp_pix_create_cob",
+        arguments: { orderNumber: "PED-HIGH-1", valor: 750 },
+      },
+    });
+    expect(highValuePix.result.isError).not.toBe(true);
+    const pending1 = JSON.parse(highValuePix.result.content[0]!.text) as {
+      status: string;
+      approvalId: string;
+      argsDigest: string;
+      amountBrl: number;
+      approveEndpoint: string;
+      rejectEndpoint: string;
+    };
+    expect(pending1.status).toBe("pending_approval");
+    expect(pending1.approvalId).toMatch(/^apr_/);
+    expect(pending1.argsDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(pending1.amountBrl).toBe(750);
+
+    // 4. Tenant-scoped key is forbidden (403) from approving or listing approvals
+    const tenantApproveAttempt = await rt.app.request(pending1.approveEndpoint, {
+      method: "POST",
+      headers: { "x-sidecar-key": "tenant-a-key", "x-tenant-id": "loja-a" },
+    });
+    expect(tenantApproveAttempt.status).toBe(403);
+
+    // 5. Digest mismatch on operator approval is rejected with 409 Conflict
+    const wrongDigestRes = await rt.app.request(pending1.approveEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({ expectedDigest: "sha256:0000000000000000" }),
+    });
+    expect(wrongDigestRes.status).toBe(409);
+
+    // 6. Operator approves & executes once (200), then second approve attempt fails (409 single-use)
+    const approveRes = await rt.app.request(pending1.approveEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({
+        actor: "finance-ops",
+        note: "Verified invoice",
+        expectedDigest: pending1.argsDigest,
+      }),
+    });
+    expect(approveRes.status).toBe(200);
+    const approveJson = (await approveRes.json()) as {
+      status: string;
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(approveJson.status).toBe("executed");
+    expect(approveJson.result.isError).not.toBe(true);
+    expect(approveJson.result.content[0]!.text).toContain("pixCopiaECola");
+
+    const secondApprove = await rt.app.request(pending1.approveEndpoint, {
+      method: "POST",
+      headers: { "x-sidecar-key": adminKey },
+    });
+    expect(secondApprove.status).toBe(409);
+
+    // 7. Pre-approval (execute: false) + agent replay: modified args blocked, exact digest executes once, second replay blocked
+    const waPendingResp = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: {
+        name: "erp_whatsapp_send_text",
+        arguments: { number: "5511999990001", text: "Pedido confirmado #10042" },
+      },
+    });
+    const pending2 = JSON.parse(waPendingResp.result.content[0]!.text) as {
+      status: string;
+      approvalId: string;
+      approveEndpoint: string;
+    };
+    expect(pending2.status).toBe("pending_approval");
+
+    const preApproveRes = await rt.app.request(pending2.approveEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({ actor: "supervisor", execute: false }),
+    });
+    expect(preApproveRes.status).toBe(200);
+    expect(((await preApproveRes.json()) as { status: string }).status).toBe("approved");
+
+    // Modified arguments replay must be rejected
+    const tamperedReplay = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 14,
+      method: "tools/call",
+      params: {
+        name: "erp_whatsapp_send_text",
+        arguments: {
+          number: "5511999990001",
+          text: "TAMPERED MESSAGE",
+          _approvalId: pending2.approvalId,
+        },
+      },
+    });
+    expect(tamperedReplay.result.isError).toBe(true);
+    expect(tamperedReplay.result.content[0]!.text).toContain("modified replay blocked");
+
+    // Exact arguments replay succeeds once
+    const validReplay = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 15,
+      method: "tools/call",
+      params: {
+        name: "erp_whatsapp_send_text",
+        arguments: {
+          text: "Pedido confirmado #10042",
+          number: "5511999990001",
+          _approvalId: pending2.approvalId,
+        },
+      },
+    });
+    expect(validReplay.result.isError).not.toBe(true);
+
+    // Second replay of same approvalId must be blocked (single-use)
+    const duplicateReplay = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 16,
+      method: "tools/call",
+      params: {
+        name: "erp_whatsapp_send_text",
+        arguments: {
+          number: "5511999990001",
+          text: "Pedido confirmado #10042",
+          _approvalId: pending2.approvalId,
+        },
+      },
+    });
+    expect(duplicateReplay.result.isError).toBe(true);
+    expect(duplicateReplay.result.content[0]!.text).toContain("executed");
+
+    // 8. Rejection flow blocks execution
+    const rejPendingResp = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 17,
+      method: "tools/call",
+      params: {
+        name: "erp_whatsapp_send_text",
+        arguments: { number: "5511999990002", text: "Mensagem rejeitada" },
+      },
+    });
+    const pending3 = JSON.parse(rejPendingResp.result.content[0]!.text) as {
+      approvalId: string;
+      rejectEndpoint: string;
+    };
+    const rejectRes = await rt.app.request(pending3.rejectEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({ actor: "ops", note: "Do not send" }),
+    });
+    expect(rejectRes.status).toBe(200);
+    expect(((await rejectRes.json()) as { status: string }).status).toBe("rejected");
+
+    const rejectedReplay = await postMcp(adminKey, null, {
+      jsonrpc: "2.0",
+      id: 18,
+      method: "tools/call",
+      params: {
+        name: "erp_whatsapp_send_text",
+        arguments: {
+          number: "5511999990002",
+          text: "Mensagem rejeitada",
+          _approvalId: pending3.approvalId,
+        },
+      },
+    });
+    expect(rejectedReplay.result.isError).toBe(true);
+
+    // 9. Automatic TTL expiration returns 410 Gone
+    const expRt = createTestRuntime({
+      gatewayMode: "sandbox",
+      adminKey,
+      mcpRequireApprovalForWrites: true,
+      mcpApprovalTtlSec: 1,
+    });
+    await expRt.init();
+    const expReq = (await (
+      await expRt.app.request("/_sidecar/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 19,
+          method: "tools/call",
+          params: {
+            name: "erp_whatsapp_send_text",
+            arguments: { number: "5511999990003", text: "Expira em 1s" },
+          },
+        }),
+      })
+    ).json()) as { result: { content: Array<{ text: string }> } };
+    const pendingExp = JSON.parse(expReq.result.content[0]!.text) as {
+      approvalId: string;
+      approveEndpoint: string;
+    };
+    await new Promise((r) => setTimeout(r, 1100));
+    const expiredApprove = await expRt.app.request(pendingExp.approveEndpoint, {
+      method: "POST",
+      headers: { "x-sidecar-key": adminKey },
+    });
+    expect(expiredApprove.status).toBe(410);
+
+    // 10. Immutable audit log contains requested, auto_approved_below_threshold, approved, executed, replay_blocked & rejected
+    const auditRes = await rt.app.request("/_sidecar/mcp/approvals/audit?limit=100", {
+      headers: { "x-sidecar-key": adminKey },
+    });
+    expect(auditRes.status).toBe(200);
+    const auditJson = (await auditRes.json()) as {
+      entries: Array<{ event: string; argsDigest: string; callerIdentity: string }>;
+    };
+    const events = new Set(auditJson.entries.map((e) => e.event));
+    expect(events.has("auto_approved_below_threshold")).toBe(true);
+    expect(events.has("requested")).toBe(true);
+    expect(events.has("approved")).toBe(true);
+    expect(events.has("executed")).toBe(true);
+    expect(events.has("replay_blocked")).toBe(true);
+    expect(events.has("rejected")).toBe(true);
+    expect(auditJson.entries.every((e) => e.argsDigest.startsWith("sha256:"))).toBe(true);
+  });
+});
+
+
 
