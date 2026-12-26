@@ -2,16 +2,31 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { decryptSecret, encryptSecret } from "./crypto.js";
+import {
+  expandBrazilPhoneVariants,
+  LGPD_REDACTED_MARKER,
+  normalizeDocumentDigits,
+  normalizeEmail,
+  normalizeLgpdTarget,
+  scrubRawJsonForLgpd,
+} from "../modules/privacy.js";
 import type {
   AgentesChatDeliveryRecord,
   BiSummaryResult,
   CashflowDailyRow,
+  LgpdAnonymizeCounts,
+  LgpdAnonymizeInput,
+  LgpdAnonymizeResult,
   McpApprovalAuditEvent,
   McpApprovalAuditRecord,
   McpApprovalStatus,
   McpPendingApprovalRecord,
   OpenBotDeliveryRecord,
   PixChargeRecord,
+  PrivacyAuditAction,
+  PrivacyAuditRecord,
+  RetentionPruneInput,
+  RetentionPruneResult,
   StorageAdapter,
   StorageHealthResult,
   StoredOAuthToken,
@@ -438,6 +453,19 @@ export class SqliteStore implements StorageAdapter {
 
       CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_approval_audit_log(created_at DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_mcp_audit_approval ON mcp_approval_audit_log(approval_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS privacy_audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT 'admin',
+        subject_digest TEXT NOT NULL DEFAULT '',
+        summary_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_privacy_audit_created ON privacy_audit_log(created_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_privacy_audit_tenant ON privacy_audit_log(tenant_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS sync_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2287,6 +2315,438 @@ export class SqliteStore implements StorageAdapter {
 
     return rows.map(mapSqliteMcpApprovalAudit);
   }
+
+  anonymizeCustomerPii(input: LgpdAnonymizeInput): LgpdAnonymizeResult {
+    const target = normalizeLgpdTarget(input);
+    const tenantId = target.tenantId;
+    const actor = (input.actor ?? "admin").trim().slice(0, 64) || "admin";
+    const reason = (input.reason ?? "lgpd_dsar").trim().slice(0, 120) || "lgpd_dsar";
+    const executedAt = Date.now();
+
+    const docDigitsSet = new Set<string>(target.documentoDigits ? [target.documentoDigits] : []);
+    const emailSet = new Set<string>(target.emailNormalized ? [target.emailNormalized] : []);
+    const phoneSet = new Set<string>(target.phoneVariants);
+    const matchedContactIds = new Set<number>();
+    const matchedOrderNumbers = new Set<string>();
+    const matchedNames = new Set<string>();
+
+    const matchesPhone = (raw: string | null | undefined): boolean => {
+      if (phoneSet.size === 0 || !raw) return false;
+      for (const variant of expandBrazilPhoneVariants(raw)) {
+        if (phoneSet.has(variant)) return true;
+      }
+      return false;
+    };
+
+    const counts: LgpdAnonymizeCounts = {
+      syncContacts: 0,
+      syncOrders: 0,
+      syncPayments: 0,
+      pixCharges: 0,
+      whatsappMessages: 0,
+      accountsPayable: 0,
+      accountsReceivable: 0,
+    };
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      // 1. sync_contacts
+      const contacts = this.db
+        .prepare(
+          `SELECT id, nome, numero_documento, email, telefone, raw_json
+           FROM sync_contacts WHERE tenant_id = ?`
+        )
+        .all(tenantId) as Array<Record<string, unknown>>;
+
+      const matchedContacts: Array<Record<string, unknown>> = [];
+      for (const row of contacts) {
+        const rowDoc = normalizeDocumentDigits(String(row.numero_documento ?? ""));
+        const rowEmail = normalizeEmail(String(row.email ?? ""));
+        const rowPhone = String(row.telefone ?? "");
+        const matched =
+          (rowDoc !== "" && docDigitsSet.has(rowDoc)) ||
+          (rowEmail !== "" && emailSet.has(rowEmail)) ||
+          matchesPhone(rowPhone);
+        if (matched) {
+          matchedContacts.push(row);
+          matchedContactIds.add(Number(row.id));
+          const rowName = String(row.nome ?? "").trim();
+          if (rowName) matchedNames.add(rowName);
+          if (rowDoc) docDigitsSet.add(rowDoc);
+          if (rowEmail) emailSet.add(rowEmail);
+          for (const v of expandBrazilPhoneVariants(rowPhone)) phoneSet.add(v);
+        }
+      }
+
+      const expandedTarget = {
+        ...target,
+        documentoDigits: target.documentoDigits || Array.from(docDigitsSet)[0] || "",
+        emailNormalized: target.emailNormalized || Array.from(emailSet)[0] || "",
+        phoneVariants: Array.from(phoneSet),
+      };
+      const namesArray = (): string[] => Array.from(matchedNames);
+
+      const updateContactStmt = this.db.prepare(
+        `UPDATE sync_contacts
+         SET nome = ?, numero_documento = '', email = '', telefone = '', raw_json = ?
+         WHERE tenant_id = ? AND id = ?`
+      );
+      for (const row of matchedContacts) {
+        const scrubbed = scrubRawJsonForLgpd(
+          String(row.raw_json ?? "{}"),
+          expandedTarget,
+          namesArray()
+        );
+        updateContactStmt.run(target.anonymizedLabel, scrubbed, tenantId, Number(row.id));
+        counts.syncContacts++;
+      }
+
+      // 2. sync_orders (preserves total, data_pedido, situacao_valor, numero for BI views)
+      const orders = this.db
+        .prepare(
+          `SELECT id, numero, contato_id, contato_nome, contato_documento, raw_json
+           FROM sync_orders WHERE tenant_id = ?`
+        )
+        .all(tenantId) as Array<Record<string, unknown>>;
+
+      const updateOrderStmt = this.db.prepare(
+        `UPDATE sync_orders
+         SET contato_nome = ?, contato_documento = '', raw_json = ?
+         WHERE tenant_id = ? AND id = ?`
+      );
+      for (const row of orders) {
+        const cId = row.contato_id === null || row.contato_id === undefined ? null : Number(row.contato_id);
+        const rowDoc = normalizeDocumentDigits(String(row.contato_documento ?? ""));
+        const rawText = String(row.raw_json ?? "{}");
+        const rawLower = rawText.toLowerCase();
+        const rawEmailHit =
+          emailSet.size > 0 && Array.from(emailSet).some((em) => rawLower.includes(em));
+        const matched =
+          (cId !== null && matchedContactIds.has(cId)) ||
+          (rowDoc !== "" && docDigitsSet.has(rowDoc)) ||
+          rawEmailHit;
+        if (matched) {
+          const orderNum = String(row.numero ?? "").trim();
+          if (orderNum) matchedOrderNumbers.add(orderNum);
+          const orderName = String(row.contato_nome ?? "").trim();
+          if (orderName) matchedNames.add(orderName);
+          const scrubbed = scrubRawJsonForLgpd(rawText, expandedTarget, namesArray());
+          updateOrderStmt.run(target.anonymizedLabel, scrubbed, tenantId, Number(row.id));
+          counts.syncOrders++;
+        }
+      }
+
+      // 3. sync_payments (preserves transaction_amount, net_received_amount, fee_amount, status, external_reference)
+      const payments = this.db
+        .prepare(
+          `SELECT id, external_reference, payer_email, payer_document, raw_json
+           FROM sync_payments WHERE tenant_id = ?`
+        )
+        .all(tenantId) as Array<Record<string, unknown>>;
+
+      const updatePaymentStmt = this.db.prepare(
+        `UPDATE sync_payments
+         SET payer_email = '', payer_document = '', raw_json = ?
+         WHERE tenant_id = ? AND id = ?`
+      );
+      for (const row of payments) {
+        const rowDoc = normalizeDocumentDigits(String(row.payer_document ?? ""));
+        const rowEmail = normalizeEmail(String(row.payer_email ?? ""));
+        const extRef = String(row.external_reference ?? "").trim();
+        const matched =
+          (rowDoc !== "" && docDigitsSet.has(rowDoc)) ||
+          (rowEmail !== "" && emailSet.has(rowEmail)) ||
+          (extRef !== "" && matchedOrderNumbers.has(extRef));
+        if (matched) {
+          const scrubbed = scrubRawJsonForLgpd(
+            String(row.raw_json ?? "{}"),
+            expandedTarget,
+            namesArray()
+          );
+          updatePaymentStmt.run(scrubbed, tenantId, String(row.id));
+          counts.syncPayments++;
+        }
+      }
+
+      // 4. pix_charges (preserves amount, cbs_amount, ibs_amount, estimated_net_amount, status, order_number)
+      const pixRows = this.db
+        .prepare(
+          `SELECT txid, order_number, debtor_document, debtor_name, raw_json
+           FROM pix_charges WHERE tenant_id = ?`
+        )
+        .all(tenantId) as Array<Record<string, unknown>>;
+
+      const updatePixStmt = this.db.prepare(
+        `UPDATE pix_charges
+         SET debtor_document = '', debtor_name = ?, raw_json = ?
+         WHERE tenant_id = ? AND txid = ?`
+      );
+      for (const row of pixRows) {
+        const rowDoc = normalizeDocumentDigits(String(row.debtor_document ?? ""));
+        const orderNum = String(row.order_number ?? "").trim();
+        const matched =
+          (rowDoc !== "" && docDigitsSet.has(rowDoc)) ||
+          (orderNum !== "" && matchedOrderNumbers.has(orderNum));
+        if (matched) {
+          const debtorName = String(row.debtor_name ?? "").trim();
+          if (debtorName) matchedNames.add(debtorName);
+          const scrubbed = scrubRawJsonForLgpd(
+            String(row.raw_json ?? "{}"),
+            expandedTarget,
+            namesArray()
+          );
+          updatePixStmt.run(target.anonymizedLabel, scrubbed, tenantId, String(row.txid));
+          counts.pixCharges++;
+        }
+      }
+
+      // 5. whatsapp_messages
+      const waRows = this.db
+        .prepare(
+          `SELECT id, remote_jid, phone, order_number, raw_json
+           FROM whatsapp_messages WHERE tenant_id = ?`
+        )
+        .all(tenantId) as Array<Record<string, unknown>>;
+
+      const updateWaStmt = this.db.prepare(
+        `UPDATE whatsapp_messages
+         SET remote_jid = '', phone = '', message_text = ?, raw_json = ?
+         WHERE tenant_id = ? AND id = ?`
+      );
+      for (const row of waRows) {
+        const orderNum = String(row.order_number ?? "").trim();
+        const matched =
+          matchesPhone(String(row.phone ?? "")) ||
+          matchesPhone(String(row.remote_jid ?? "")) ||
+          (orderNum !== "" && matchedOrderNumbers.has(orderNum));
+        if (matched) {
+          const scrubbed = scrubRawJsonForLgpd(
+            String(row.raw_json ?? "{}"),
+            expandedTarget,
+            namesArray()
+          );
+          updateWaStmt.run(LGPD_REDACTED_MARKER, scrubbed, tenantId, String(row.id));
+          counts.whatsappMessages++;
+        }
+      }
+
+      // 6. sync_accounts_payable & sync_accounts_receivable (preserves valor, saldo, vencimento for vw_cashflow_daily)
+      const scrubFinancialTable = (table: "sync_accounts_payable" | "sync_accounts_receivable"): number => {
+        const rows = this.db
+          .prepare(
+            `SELECT id, contato_id, contato_nome, raw_json FROM ${table} WHERE tenant_id = ?`
+          )
+          .all(tenantId) as Array<Record<string, unknown>>;
+        const stmt = this.db.prepare(
+          `UPDATE ${table} SET contato_nome = ?, raw_json = ? WHERE tenant_id = ? AND id = ?`
+        );
+        let updated = 0;
+        for (const row of rows) {
+          const cId =
+            row.contato_id === null || row.contato_id === undefined ? null : Number(row.contato_id);
+          const cName = String(row.contato_nome ?? "").trim();
+          const matched =
+            (cId !== null && matchedContactIds.has(cId)) ||
+            (cName !== "" && matchedNames.has(cName));
+          if (matched) {
+            const scrubbed = scrubRawJsonForLgpd(
+              String(row.raw_json ?? "{}"),
+              expandedTarget,
+              namesArray()
+            );
+            stmt.run(target.anonymizedLabel, scrubbed, tenantId, Number(row.id));
+            updated++;
+          }
+        }
+        return updated;
+      };
+
+      counts.accountsPayable = scrubFinancialTable("sync_accounts_payable");
+      counts.accountsReceivable = scrubFinancialTable("sync_accounts_receivable");
+
+      const totalAffected =
+        counts.syncContacts +
+        counts.syncOrders +
+        counts.syncPayments +
+        counts.pixCharges +
+        counts.whatsappMessages +
+        counts.accountsPayable +
+        counts.accountsReceivable;
+
+      // Immutable LGPD audit entry — stores ONLY SHA-256 subject digest & counts, NEVER erased PII
+      this.db
+        .prepare(
+          `INSERT INTO privacy_audit_log (
+             tenant_id, action, actor, subject_digest, summary_json, created_at
+           ) VALUES (?, 'anonymize', ?, ?, ?, ?)`
+        )
+        .run(
+          tenantId,
+          actor,
+          target.subjectDigest,
+          JSON.stringify({
+            anonymizedLabel: target.anonymizedLabel,
+            reason,
+            counts,
+            totalAffected,
+          }),
+          executedAt
+        );
+
+      this.db.exec("COMMIT");
+
+      return {
+        tenantId,
+        subjectDigest: target.subjectDigest,
+        anonymizedLabel: target.anonymizedLabel,
+        actor,
+        counts,
+        totalAffected,
+        executedAt,
+      };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  pruneRetentionData(input: RetentionPruneInput): RetentionPruneResult {
+    const nowMs = input.nowMs ?? Date.now();
+    const tenantId = input.tenantId?.trim() || null;
+    const dryRun = input.dryRun === true;
+    const actor = (input.actor ?? "admin").trim().slice(0, 64) || "admin";
+    const webhooksDays = Math.max(0, Math.trunc(input.retentionDaysWebhooks ?? 0));
+    const whatsappDays = Math.max(0, Math.trunc(input.retentionDaysWhatsapp ?? 0));
+    const openbotDays = Math.max(0, Math.trunc(input.retentionDaysOpenbot ?? 0));
+
+    const DAY_MS = 86_400_000;
+    const deleted = {
+      webhookEvents: 0,
+      webhookDlq: 0,
+      whatsappMessages: 0,
+      openbotDeliveries: 0,
+      agentesChatDeliveries: 0,
+    };
+
+    const countOrDelete = (table: string, tsCol: string, cutoffMs: number): number => {
+      const where = tenantId ? `WHERE tenant_id = ? AND ${tsCol} < ?` : `WHERE ${tsCol} < ?`;
+      const params = tenantId ? [tenantId, cutoffMs] : [cutoffMs];
+      if (dryRun) {
+        const row = this.db
+          .prepare(`SELECT COUNT(*) AS cnt FROM ${table} ${where}`)
+          .get(...params) as { cnt?: number } | undefined;
+        return Number(row?.cnt ?? 0);
+      }
+      const res = this.db.prepare(`DELETE FROM ${table} ${where}`).run(...params);
+      return Number(res.changes);
+    };
+
+    if (webhooksDays > 0) {
+      const cutoff = nowMs - webhooksDays * DAY_MS;
+      deleted.webhookEvents = countOrDelete("webhook_events", "received_at", cutoff);
+      deleted.webhookDlq = countOrDelete("webhook_dlq", "updated_at", cutoff);
+    }
+    if (whatsappDays > 0) {
+      const cutoff = nowMs - whatsappDays * DAY_MS;
+      deleted.whatsappMessages = countOrDelete("whatsapp_messages", "created_at", cutoff);
+    }
+    if (openbotDays > 0) {
+      const cutoff = nowMs - openbotDays * DAY_MS;
+      deleted.openbotDeliveries = countOrDelete("openbot_deliveries", "created_at", cutoff);
+      deleted.agentesChatDeliveries = countOrDelete("agentes_chat_deliveries", "created_at", cutoff);
+    }
+
+    const totalDeleted =
+      deleted.webhookEvents +
+      deleted.webhookDlq +
+      deleted.whatsappMessages +
+      deleted.openbotDeliveries +
+      deleted.agentesChatDeliveries;
+
+    const result: RetentionPruneResult = {
+      tenantId,
+      dryRun,
+      actor,
+      retentionDays: {
+        webhooks: webhooksDays,
+        whatsapp: whatsappDays,
+        openbot: openbotDays,
+      },
+      deleted,
+      totalDeleted,
+      executedAt: nowMs,
+    };
+
+    if (!dryRun) {
+      this.db
+        .prepare(
+          `INSERT INTO privacy_audit_log (
+             tenant_id, action, actor, subject_digest, summary_json, created_at
+           ) VALUES (?, 'retention_prune', ?, '', ?, ?)`
+        )
+        .run(
+          tenantId ?? "*",
+          actor,
+          JSON.stringify({
+            retentionDays: result.retentionDays,
+            deleted,
+            totalDeleted,
+          }),
+          nowMs
+        );
+    }
+
+    return result;
+  }
+
+  listPrivacyAudit(
+    filters: {
+      tenantId?: string;
+      action?: PrivacyAuditAction;
+      limit?: number;
+    } = {}
+  ): PrivacyAuditRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filters.tenantId) {
+      clauses.push("tenant_id = ?");
+      params.push(filters.tenantId.trim());
+    }
+    if (filters.action) {
+      clauses.push("action = ?");
+      params.push(filters.action);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM privacy_audit_log
+        ${where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+      `)
+      .all(...params) as Array<Record<string, unknown>>;
+
+    return rows.map(mapSqlitePrivacyAudit);
+  }
+}
+
+function mapSqlitePrivacyAudit(r: Record<string, unknown>): PrivacyAuditRecord {
+  const action: PrivacyAuditAction =
+    String(r.action) === "retention_prune" ? "retention_prune" : "anonymize";
+  return {
+    id: Number(r.id),
+    tenantId: String(r.tenant_id),
+    action,
+    actor: String(r.actor ?? "admin"),
+    subjectDigest: String(r.subject_digest ?? ""),
+    summaryJson: String(r.summary_json ?? "{}"),
+    createdAt: Number(r.created_at),
+  };
 }
 
 function mapSqliteMcpApproval(r: Record<string, unknown>): McpPendingApprovalRecord {

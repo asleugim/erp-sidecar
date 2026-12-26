@@ -535,6 +535,20 @@ CREATE TABLE IF NOT EXISTS mcp_approval_audit_log (
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_approval_audit_log (created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_approval ON mcp_approval_audit_log (approval_id, created_at DESC);
 
+-- Compliance / LGPD Immutable Privacy Audit Log (Issue #33)
+CREATE TABLE IF NOT EXISTS privacy_audit_log (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'admin',
+  subject_digest TEXT NOT NULL DEFAULT '',
+  summary_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_privacy_audit_created ON privacy_audit_log (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_privacy_audit_tenant ON privacy_audit_log (tenant_id, created_at DESC);
+
 -- Supabase RLS Hardening:
 -- Enabling RLS without anon/authenticated policies blocks public PostgREST access
 -- while allowing backend/postgres/service_role connections used by ERP Sidecar.
@@ -559,4 +573,5 @@ ALTER TABLE agentes_chat_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pix_charges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mcp_pending_approvals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mcp_approval_audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE privacy_audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs ENABLE ROW LEVEL SECURITY;

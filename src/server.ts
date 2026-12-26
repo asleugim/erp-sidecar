@@ -547,6 +547,20 @@ export function createSidecarApp(
       return;
     }
 
+    // 0. Strict fail-closed protection for LGPD / Privacy endpoints (ALWAYS requires SIDECAR_ADMIN_KEY)
+    const isPrivacyRoute =
+      path === "/_sidecar/privacy" || path.startsWith("/_sidecar/privacy/");
+    if (isPrivacyRoute && !config.adminKey) {
+      return c.json(
+        {
+          error: "admin_key_required",
+          message:
+            "LGPD / Privacy endpoints are strictly protected behind SIDECAR_ADMIN_KEY and cannot be accessed when SIDECAR_ADMIN_KEY is not configured.",
+        },
+        403
+      );
+    }
+
     // 1. Fail-closed in live mode unless SIDECAR_ADMIN_KEY or SIDECAR_TENANT_KEYS is configured
     if (
       config.gatewayMode === "live" &&
@@ -619,7 +633,8 @@ export function createSidecarApp(
           ADMIN_ONLY_PATHS.has(path) ||
           path.startsWith("/_sidecar/webhooks/dlq/") ||
           path === "/_sidecar/mcp/approvals" ||
-          path.startsWith("/_sidecar/mcp/approvals/")
+          path.startsWith("/_sidecar/mcp/approvals/") ||
+          isPrivacyRoute
         ) {
           return c.json(
             {
@@ -667,6 +682,9 @@ export function createSidecarApp(
         mcpHttp: "/_sidecar/mcp",
         mcpApprovals: "/_sidecar/mcp/approvals",
         mcpApprovalAudit: "/_sidecar/mcp/approvals/audit",
+        privacyAnonymize: "/_sidecar/privacy/anonymize",
+        privacyPrune: "/_sidecar/privacy/prune",
+        privacyAudit: "/_sidecar/privacy/audit",
         health: "/_sidecar/health",
         ready: "/_sidecar/ready",
         metrics: "/_sidecar/metrics",
@@ -2970,6 +2988,111 @@ export function createSidecarApp(
     }
   });
 
+  // --- Compliance / LGPD Privacy Endpoints (Strictly Admin-Only: SIDECAR_ADMIN_KEY) ---
+  app.post("/_sidecar/privacy/anonymize", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as {
+      tenantId?: string;
+      documento?: string;
+      email?: string;
+      phone?: string;
+      actor?: string;
+      reason?: string;
+    } | null;
+
+    if (!body || typeof body !== "object") {
+      return c.json(
+        {
+          error: "invalid_request",
+          message: "Provide a JSON body with at least one of 'documento', 'email', or 'phone'.",
+        },
+        400
+      );
+    }
+
+    const tenantId = sanitizeTenant(body.tenantId ?? resolveTenantId(c));
+    try {
+      const result = await store.anonymizeCustomerPii({
+        tenantId,
+        documento: typeof body.documento === "string" ? body.documento : undefined,
+        email: typeof body.email === "string" ? body.email : undefined,
+        phone: typeof body.phone === "string" ? body.phone : undefined,
+        actor: typeof body.actor === "string" ? body.actor : "admin",
+        reason: typeof body.reason === "string" ? body.reason : "lgpd_dsar",
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json(
+        { error: "privacy_anonymize_invalid", message: errorMessage(err) },
+        400
+      );
+    }
+  });
+
+  app.post("/_sidecar/privacy/prune", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      tenantId?: string;
+      retentionDaysWebhooks?: number;
+      retentionDaysWhatsapp?: number;
+      retentionDaysOpenbot?: number;
+      dryRun?: boolean;
+      actor?: string;
+    };
+
+    const webhooksDays =
+      typeof body.retentionDaysWebhooks === "number" && Number.isFinite(body.retentionDaysWebhooks)
+        ? Math.max(0, Math.trunc(body.retentionDaysWebhooks))
+        : config.retentionDaysWebhooks;
+    const whatsappDays =
+      typeof body.retentionDaysWhatsapp === "number" && Number.isFinite(body.retentionDaysWhatsapp)
+        ? Math.max(0, Math.trunc(body.retentionDaysWhatsapp))
+        : config.retentionDaysWhatsapp;
+    const openbotDays =
+      typeof body.retentionDaysOpenbot === "number" && Number.isFinite(body.retentionDaysOpenbot)
+        ? Math.max(0, Math.trunc(body.retentionDaysOpenbot))
+        : config.retentionDaysOpenbot;
+
+    const result = await store.pruneRetentionData({
+      tenantId: typeof body.tenantId === "string" && body.tenantId.trim() ? sanitizeTenant(body.tenantId) : undefined,
+      retentionDaysWebhooks: webhooksDays,
+      retentionDaysWhatsapp: whatsappDays,
+      retentionDaysOpenbot: openbotDays,
+      dryRun: body.dryRun === true,
+      actor: typeof body.actor === "string" ? body.actor : "admin",
+    });
+    return c.json(result, 200);
+  });
+
+  app.get("/_sidecar/privacy/audit", async (c) => {
+    const tenantQuery = c.req.query("tenant");
+    const actionQuery = c.req.query("action");
+    const action =
+      actionQuery === "anonymize" || actionQuery === "retention_prune"
+        ? actionQuery
+        : undefined;
+    const limit = clampInt(c.req.query("limit"), 100, 1, 500);
+    const entries = await store.listPrivacyAudit({
+      tenantId: tenantQuery ? sanitizeTenant(tenantQuery) : undefined,
+      action,
+      limit,
+    });
+    return c.json(
+      {
+        mcpMaskPii: config.mcpMaskPii,
+        retentionDays: {
+          webhooks: config.retentionDaysWebhooks,
+          whatsapp: config.retentionDaysWhatsapp,
+          openbot: config.retentionDaysOpenbot,
+        },
+        count: entries.length,
+        entries: entries.map((e) => ({
+          ...e,
+          summary: safeJsonParse(e.summaryJson, {}),
+        })),
+      },
+      200
+    );
+  });
+
   // --- Automated Homologation Endpoint ---
   app.post("/_sidecar/homologate/run", async (c) => {
     const tenantId = resolveTenantId(c);
@@ -3185,6 +3308,26 @@ export function createSidecarApp(
   app.all("/Api/v3/*", handleProxy);
   app.all("/public-api/v3/*", handleProxy);
 
+  let retentionTimer: NodeJS.Timeout | null = null;
+  const hasRetentionPolicy =
+    config.retentionDaysWebhooks > 0 ||
+    config.retentionDaysWhatsapp > 0 ||
+    config.retentionDaysOpenbot > 0;
+  if (config.retentionPruneIntervalHours > 0 && hasRetentionPolicy) {
+    const intervalMs = config.retentionPruneIntervalHours * 3_600_000;
+    retentionTimer = setInterval(() => {
+      void Promise.resolve(
+        store.pruneRetentionData({
+          retentionDaysWebhooks: config.retentionDaysWebhooks,
+          retentionDaysWhatsapp: config.retentionDaysWhatsapp,
+          retentionDaysOpenbot: config.retentionDaysOpenbot,
+          actor: "scheduler",
+        })
+      ).catch(() => {});
+    }, intervalMs);
+    retentionTimer.unref();
+  }
+
   return {
     app,
     config,
@@ -3221,6 +3364,10 @@ export function createSidecarApp(
     },
     async close() {
       draining = true;
+      if (retentionTimer) {
+        clearInterval(retentionTimer);
+        retentionTimer = null;
+      }
       syncEngine.stopSchedule();
       oauth.stopKeepAlive();
       await webhookHub.flushPendingFanouts();

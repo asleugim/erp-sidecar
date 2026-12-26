@@ -6769,5 +6769,651 @@ describe("MCP Prompts (prompts/list, prompts/get) & Human-in-the-Loop Write Appr
   });
 });
 
+describe("Compliance / LGPD — DSAR Anonymization, Retention TTL Pruning & MCP PII Masking (#33)", () => {
+  it("strictly protects /_sidecar/privacy/* behind SIDECAR_ADMIN_KEY (403 without adminKey, 401 unauth, 403 tenant key)", async () => {
+    // 1. Even in sandbox mode without SIDECAR_ADMIN_KEY, privacy endpoints fail closed (403)
+    const noAdminRt = createTestRuntime({ gatewayMode: "sandbox" });
+    await noAdminRt.init();
+    const noAdminRes = await noAdminRt.app.request("/_sidecar/privacy/anonymize", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tenantId: "default", documento: "12345678901" }),
+    });
+    expect(noAdminRes.status).toBe(403);
+
+    // 2. With SIDECAR_ADMIN_KEY + tenant key configured: unauth -> 401, tenant -> 403, admin -> 200
+    const adminKey = "lgpd-admin-key-2026";
+    const rt = createTestRuntime({
+      gatewayMode: "sandbox",
+      adminKey,
+      tenantApiKeys: { "loja-a": "tenant-only-key" },
+    });
+    await rt.init();
+
+    const unauth = await rt.app.request("/_sidecar/privacy/audit");
+    expect(unauth.status).toBe(401);
+
+    const tenantAttempt = await rt.app.request("/_sidecar/privacy/anonymize", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sidecar-key": "tenant-only-key",
+        "x-tenant-id": "loja-a",
+      },
+      body: JSON.stringify({ tenantId: "loja-a", email: "user@example.com" }),
+    });
+    expect(tenantAttempt.status).toBe(403);
+
+    const tenantPrune = await rt.app.request("/_sidecar/privacy/prune", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sidecar-key": "tenant-only-key",
+        "x-tenant-id": "loja-a",
+      },
+      body: JSON.stringify({ retentionDaysWebhooks: 30 }),
+    });
+    expect(tenantPrune.status).toBe(403);
+
+    const missingIdentifier = await rt.app.request("/_sidecar/privacy/anonymize", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({ tenantId: "default" }),
+    });
+    expect(missingIdentifier.status).toBe(400);
+
+    const adminAudit = await rt.app.request("/_sidecar/privacy/audit", {
+      headers: { "x-sidecar-key": adminKey },
+    });
+    expect(adminAudit.status).toBe(200);
+  });
+
+  it("anonymizes customer PII across all tables & raw_json while preserving exact vw_sales_daily, vw_cashflow_daily & vw_payment_reconciliation totals", async () => {
+    const adminKey = "lgpd-dsar-admin-key";
+    const rt = createTestRuntime({
+      gatewayMode: "sandbox",
+      adminKey,
+      mcpMaskPii: true,
+    });
+    await rt.init();
+
+    const now = Date.now();
+    const cpfFormatted = "123.456.789-01";
+    const cpfDigits = "12345678901";
+    const email = "maria.ferreira@cliente.com.br";
+    const phone = "5511988887777";
+    const customerName = "Maria Clara Ferreira";
+
+    // Seed target customer across all tables
+    await rt.store.upsertContact({
+      tenantId: "default",
+      id: 501,
+      nome: customerName,
+      numeroDocumento: cpfFormatted,
+      email,
+      telefone: "(11) 98888-7777",
+      situacao: "A",
+      rawJson: JSON.stringify({
+        id: 501,
+        nome: customerName,
+        numeroDocumento: cpfFormatted,
+        email,
+        telefone: "(11) 98888-7777",
+        endereco: { logradouro: "Rua das Flores 120", cep: "01310-100" },
+      }),
+      syncedAt: now,
+    });
+
+    // Seed unrelated customer to confirm strict subject isolation
+    await rt.store.upsertContact({
+      tenantId: "default",
+      id: 502,
+      nome: "Carlos Eduardo Souza",
+      numeroDocumento: "987.654.321-00",
+      email: "carlos@outraempresa.com.br",
+      telefone: "5521977776666",
+      situacao: "A",
+      rawJson: JSON.stringify({ id: 502, nome: "Carlos Eduardo Souza", email: "carlos@outraempresa.com.br" }),
+      syncedAt: now,
+    });
+
+    await rt.store.upsertOrder({
+      tenantId: "default",
+      id: 9001,
+      numero: "PED-LGPD-01",
+      dataPedido: "2026-12-20",
+      contatoId: 501,
+      contatoNome: customerName,
+      contatoDocumento: cpfDigits,
+      situacaoId: 9,
+      situacaoValor: "Atendido",
+      total: 425.5,
+      codigoRastreamento: "BR123456789BR",
+      nfeChave: "",
+      nfeNumero: "",
+      rawJson: JSON.stringify({
+        id: 9001,
+        numero: "PED-LGPD-01",
+        total: 425.5,
+        contato: { id: 501, nome: customerName, numeroDocumento: cpfFormatted, email },
+      }),
+      syncedAt: now,
+    });
+
+    await rt.store.upsertOrder({
+      tenantId: "default",
+      id: 9002,
+      numero: "PED-OTHER-02",
+      dataPedido: "2026-12-20",
+      contatoId: 502,
+      contatoNome: "Carlos Eduardo Souza",
+      contatoDocumento: "98765432100",
+      situacaoId: 9,
+      situacaoValor: "Atendido",
+      total: 174.5,
+      codigoRastreamento: "",
+      nfeChave: "",
+      nfeNumero: "",
+      rawJson: JSON.stringify({ id: 9002, numero: "PED-OTHER-02", total: 174.5 }),
+      syncedAt: now,
+    });
+
+    await rt.store.upsertPayment({
+      tenantId: "default",
+      id: "mp-lgpd-1",
+      provider: "mercadopago",
+      externalReference: "PED-LGPD-01",
+      status: "approved",
+      statusDetail: "accredited",
+      paymentMethodId: "pix",
+      paymentTypeId: "bank_transfer",
+      transactionAmount: 425.5,
+      netReceivedAmount: 421.25,
+      feeAmount: 4.25,
+      currencyId: "BRL",
+      payerEmail: email,
+      payerDocument: cpfDigits,
+      dateApproved: "2026-12-20T12:00:00Z",
+      rawJson: JSON.stringify({
+        id: "mp-lgpd-1",
+        transaction_amount: 425.5,
+        payer: { email, first_name: "Maria", identification: { type: "CPF", number: cpfDigits } },
+      }),
+      syncedAt: now,
+    });
+
+    await rt.store.upsertPixCharge({
+      tenantId: "default",
+      txid: "txidlgpd000000000000000001",
+      kind: "cob",
+      psp: "generic-bacen",
+      status: "CONCLUIDA",
+      orderNumber: "PED-LGPD-01",
+      pixKey: "financeiro@loja.com.br",
+      amount: 425.5,
+      cbsAmount: 3.83,
+      ibsAmount: 0.43,
+      estimatedNetAmount: 421.24,
+      fiscalAccessKey: "",
+      dueDate: "",
+      expirationSeconds: 3600,
+      debtorDocument: cpfDigits,
+      debtorName: customerName,
+      locationUrl: "https://pix.example/qr/1",
+      pixCopiaECola: "000201...",
+      endToEndId: "E0000000020261220120000000000001",
+      rawJson: JSON.stringify({
+        txid: "txidlgpd000000000000000001",
+        valor: { original: "425.50" },
+        devedor: { cpf: cpfDigits, nome: customerName },
+      }),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await rt.store.insertWhatsAppMessage({
+      tenantId: "default",
+      id: "wa-lgpd-1",
+      instanceName: "erp-sidecar",
+      direction: "outbound",
+      remoteJid: `${phone}@s.whatsapp.net`,
+      phone,
+      eventType: "order.created",
+      orderNumber: "PED-LGPD-01",
+      messageText: `Ola ${customerName}, seu pedido PED-LGPD-01 (CPF ${cpfFormatted}) foi confirmado!`,
+      status: "sent",
+      rawJson: JSON.stringify({
+        remoteJid: `${phone}@s.whatsapp.net`,
+        phone,
+        text: `Confirmacao para ${email}`,
+      }),
+      createdAt: now,
+    });
+
+    await rt.store.upsertAccountReceivable({
+      tenantId: "default",
+      id: 7001,
+      contatoId: 501,
+      contatoNome: customerName,
+      situacao: "aberto",
+      vencimento: "2026-12-25",
+      dataEmissao: "2026-12-20",
+      valor: 425.5,
+      saldo: 425.5,
+      historico: "Venda PED-LGPD-01",
+      formaPagamentoId: null,
+      categoriaId: null,
+      rawJson: JSON.stringify({ id: 7001, valor: 425.5, contato: { nome: customerName, cpf: cpfDigits } }),
+      syncedAt: now,
+    });
+
+    // 1. Verify MCP PII Masking Mode (SIDECAR_MCP_MASK_PII=true) BEFORE anonymization
+    const mcpOrderRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "erp_lookup_order_status", arguments: { numero: "PED-LGPD-01" } },
+      }),
+    });
+    const mcpOrderJson = (await mcpOrderRes.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(mcpOrderJson.result.isError).not.toBe(true);
+    const mcpOrderText = mcpOrderJson.result.content[0]!.text;
+    expect(mcpOrderText).not.toContain(cpfDigits);
+    expect(mcpOrderText).not.toContain(cpfFormatted);
+    expect(mcpOrderText).not.toContain(customerName);
+    expect(mcpOrderText).toContain("Ma***");
+    expect(mcpOrderText).toContain("425.5");
+
+    const mcpPixRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "erp_pix_status", arguments: { txid: "txidlgpd000000000000000001" } },
+      }),
+    });
+    const mcpPixJson = (await mcpPixRes.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(mcpPixJson.result.isError).not.toBe(true);
+    const mcpPixText = mcpPixJson.result.content[0]!.text;
+    expect(mcpPixText).not.toContain(cpfDigits);
+    expect(mcpPixText).not.toContain(customerName);
+    expect(mcpPixText).toContain("txidlgpd000000000000000001");
+
+    // Verify WhatsApp MCP tool masks CPF, email, phone, and WhatsApp JID in MCP output
+    const mcpWaRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "erp_whatsapp_send_text",
+          arguments: {
+            number: phone,
+            text: `CPF ${cpfFormatted} / email ${email}`,
+            orderNumber: "PED-LGPD-01",
+          },
+        },
+      }),
+    });
+    const mcpWaJson = (await mcpWaRes.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(mcpWaJson.result.isError).not.toBe(true);
+    const mcpWaText = mcpWaJson.result.content[0]!.text;
+    expect(mcpWaText).not.toContain(cpfFormatted);
+    expect(mcpWaText).not.toContain(email);
+    expect(mcpWaText).not.toContain(phone);
+    expect(mcpWaText).toContain("***.456.789-**");
+    expect(mcpWaText).toContain("m***@cliente.com.br");
+    expect(mcpWaText).toContain("5511*****7777");
+
+    const mcpReconRes = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "erp_mp_reconciliation", arguments: {} },
+      }),
+    });
+    const mcpReconJson = (await mcpReconRes.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(mcpReconJson.result.isError).not.toBe(true);
+    expect(mcpReconJson.result.content[0]!.text).not.toContain(customerName);
+    expect(mcpReconJson.result.content[0]!.text).toContain("425.5");
+
+    // 2. Capture BI views BEFORE LGPD anonymization
+    const salesBefore = await rt.store.getSalesDaily("default", 30);
+    const cashflowBefore = await rt.store.getCashflowDaily("default", { limit: 30 });
+    const reconBefore = await rt.store.getPaymentReconciliation("default", { limit: 30 });
+
+    // 3. Execute Right-to-Erasure / Anonymization (DSAR) via admin-only REST API
+    const anonRes = await rt.app.request("/_sidecar/privacy/anonymize", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({
+        tenantId: "default",
+        documento: cpfFormatted,
+        actor: "dpo@empresa.com.br",
+        reason: "lgpd_art18_erasure",
+      }),
+    });
+    expect(anonRes.status).toBe(200);
+    const anonJson = (await anonRes.json()) as {
+      subjectDigest: string;
+      anonymizedLabel: string;
+      counts: {
+        syncContacts: number;
+        syncOrders: number;
+        syncPayments: number;
+        pixCharges: number;
+        whatsappMessages: number;
+        accountsReceivable: number;
+      };
+      totalAffected: number;
+    };
+    expect(anonJson.subjectDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(anonJson.anonymizedLabel).toMatch(/^ANON-[0-9a-f]{10}$/);
+    expect(anonJson.counts.syncContacts).toBe(1);
+    expect(anonJson.counts.syncOrders).toBe(1);
+    expect(anonJson.counts.syncPayments).toBe(1);
+    expect(anonJson.counts.pixCharges).toBe(1);
+    expect(anonJson.counts.whatsappMessages).toBe(2);
+    expect(anonJson.counts.accountsReceivable).toBe(1);
+    expect(anonJson.totalAffected).toBe(7);
+
+    // 4. Verify ZERO residual PII across all 6 tables (columns AND raw_json)
+    const contactAfter = await rt.store.findContactByIdOrDocument("default", { contactId: 501 });
+    const otherContactAfter = await rt.store.findContactByIdOrDocument("default", { contactId: 502 });
+    const ordersAfter = await rt.store.searchOrders("default", { numero: "PED-LGPD-01" });
+    const paymentAfter = await rt.store.getPaymentById("default", "mp-lgpd-1");
+    const pixAfter = await rt.store.getPixCharge("default", "txidlgpd000000000000000001");
+    const waAfter = await rt.store.listWhatsAppMessages("default", { orderNumber: "PED-LGPD-01" });
+    const arAfter = await rt.store.listAccountsReceivable("default");
+
+    const combinedDump = JSON.stringify({
+      contactAfter,
+      ordersAfter,
+      paymentAfter,
+      pixAfter,
+      waAfter,
+      arAfter,
+    });
+    for (const leaked of [cpfDigits, cpfFormatted, email, phone, "98888-7777", customerName, "Rua das Flores"]) {
+      expect(combinedDump).not.toContain(leaked);
+    }
+    // Unrelated customer remains intact
+    expect(otherContactAfter?.nome).toBe("Carlos Eduardo Souza");
+    expect(otherContactAfter?.email).toBe("carlos@outraempresa.com.br");
+
+    // 5. Verify vw_sales_daily, vw_cashflow_daily & vw_payment_reconciliation remain mathematically identical!
+    const salesAfter = await rt.store.getSalesDaily("default", 30);
+    const cashflowAfter = await rt.store.getCashflowDaily("default", { limit: 30 });
+    const reconAfter = await rt.store.getPaymentReconciliation("default", { limit: 30 });
+    expect(salesAfter).toEqual(salesBefore);
+    expect(cashflowAfter).toEqual(cashflowBefore);
+    expect(
+      reconAfter.map((r) => ({
+        order_number: r.order_number,
+        order_total: r.order_total,
+        paid_amount: r.paid_amount,
+        net_received_amount: r.net_received_amount,
+        reconciliation_status: r.reconciliation_status,
+      }))
+    ).toEqual(
+      reconBefore.map((r) => ({
+        order_number: r.order_number,
+        order_total: r.order_total,
+        paid_amount: r.paid_amount,
+        net_received_amount: r.net_received_amount,
+        reconciliation_status: r.reconciliation_status,
+      }))
+    );
+
+    // 6. Verify immutable privacy_audit_log entry contains digest & counts, NEVER erased PII
+    const auditRes = await rt.app.request("/_sidecar/privacy/audit", {
+      headers: { "x-sidecar-key": adminKey },
+    });
+    expect(auditRes.status).toBe(200);
+    const auditText = await auditRes.text();
+    for (const leaked of [cpfDigits, cpfFormatted, email, phone, customerName]) {
+      expect(auditText).not.toContain(leaked);
+    }
+    const auditJson = JSON.parse(auditText) as {
+      mcpMaskPii: boolean;
+      entries: Array<{ action: string; subjectDigest: string; actor: string }>;
+    };
+    expect(auditJson.mcpMaskPii).toBe(true);
+    expect(auditJson.entries.length).toBeGreaterThanOrEqual(1);
+    expect(auditJson.entries[0]!.action).toBe("anonymize");
+    expect(auditJson.entries[0]!.subjectDigest).toBe(anonJson.subjectDigest);
+    expect(auditJson.entries[0]!.actor).toBe("dpo@empresa.com.br");
+  });
+
+  it("prunes expired webhooks, WhatsApp & OpenBot deliveries by retention TTL (dryRun + live) and maintains PostgreSQL/Supabase parity & RLS", async () => {
+    const adminKey = "lgpd-prune-admin-key";
+    const rt = createTestRuntime({
+      gatewayMode: "sandbox",
+      adminKey,
+      retentionDaysWebhooks: 30,
+      retentionDaysWhatsapp: 30,
+      retentionDaysOpenbot: 30,
+    });
+    await rt.init();
+
+    const now = Date.now();
+    const oldTs = now - 60 * 86_400_000;
+    const recentTs = now - 2 * 86_400_000;
+
+    await rt.store.recordWebhookEventIfNew({
+      eventId: "wh-old-1",
+      tenantId: "default",
+      event: "order.created",
+      companyId: "1",
+      payloadJson: "{}",
+      receivedAt: oldTs,
+    });
+    await rt.store.recordWebhookEventIfNew({
+      eventId: "wh-new-1",
+      tenantId: "default",
+      event: "order.created",
+      companyId: "1",
+      payloadJson: "{}",
+      receivedAt: recentTs,
+    });
+    await rt.store.insertWhatsAppMessage({
+      tenantId: "default",
+      id: "wa-old-1",
+      instanceName: "erp-sidecar",
+      direction: "outbound",
+      remoteJid: "5511999990001@s.whatsapp.net",
+      phone: "5511999990001",
+      eventType: "order.created",
+      orderNumber: "1",
+      messageText: "old",
+      status: "sent",
+      rawJson: "{}",
+      createdAt: oldTs,
+    });
+    await rt.store.insertWhatsAppMessage({
+      tenantId: "default",
+      id: "wa-new-1",
+      instanceName: "erp-sidecar",
+      direction: "outbound",
+      remoteJid: "5511999990001@s.whatsapp.net",
+      phone: "5511999990001",
+      eventType: "order.created",
+      orderNumber: "2",
+      messageText: "recent",
+      status: "sent",
+      rawJson: "{}",
+      createdAt: recentTs,
+    });
+    await rt.store.upsertOpenBotDelivery({
+      tenantId: "default",
+      deliveryId: "ob-old-1",
+      eventType: "stock.low",
+      mode: "sandbox",
+      authMode: "hmac",
+      targetOrigin: "https://openbot.example",
+      httpStatus: 200,
+      status: "simulated",
+      attempts: 1,
+      payloadJson: "{}",
+      responseSnippet: "",
+      lastError: "",
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    await rt.store.upsertOpenBotDelivery({
+      tenantId: "default",
+      deliveryId: "ob-new-1",
+      eventType: "stock.low",
+      mode: "sandbox",
+      authMode: "hmac",
+      targetOrigin: "https://openbot.example",
+      httpStatus: 200,
+      status: "simulated",
+      attempts: 1,
+      payloadJson: "{}",
+      responseSnippet: "",
+      lastError: "",
+      createdAt: recentTs,
+      updatedAt: recentTs,
+    });
+
+    // 1. Dry-run reports exact counts without deleting
+    const dryRes = await rt.app.request("/_sidecar/privacy/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({ dryRun: true }),
+    });
+    expect(dryRes.status).toBe(200);
+    const dryJson = (await dryRes.json()) as {
+      dryRun: boolean;
+      deleted: { webhookEvents: number; whatsappMessages: number; openbotDeliveries: number };
+      totalDeleted: number;
+    };
+    expect(dryJson.dryRun).toBe(true);
+    expect(dryJson.deleted.webhookEvents).toBe(1);
+    expect(dryJson.deleted.whatsappMessages).toBe(1);
+    expect(dryJson.deleted.openbotDeliveries).toBe(1);
+    expect(dryJson.totalDeleted).toBe(3);
+
+    // Confirm nothing was deleted by dry-run
+    expect((await rt.store.listRecentWebhooks(10)).length).toBe(2);
+
+    // 2. Real prune deletes ONLY expired rows and logs immutable audit entry
+    const pruneRes = await rt.app.request("/_sidecar/privacy/prune", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-sidecar-key": adminKey },
+      body: JSON.stringify({ actor: "cron-ops" }),
+    });
+    expect(pruneRes.status).toBe(200);
+    const pruneJson = (await pruneRes.json()) as { totalDeleted: number };
+    expect(pruneJson.totalDeleted).toBe(3);
+
+    const remainingWebhooks = await rt.store.listRecentWebhooks(10);
+    const remainingWa = await rt.store.listWhatsAppMessages("default", { limit: 10 });
+    const remainingOb = await rt.store.listOpenBotDeliveries("default", { limit: 10 });
+    expect(remainingWebhooks.map((w) => w.eventId)).toEqual(["wh-new-1"]);
+    expect(remainingWa.map((w) => w.id)).toEqual(["wa-new-1"]);
+    expect(remainingOb.map((o) => o.deliveryId)).toEqual(["ob-new-1"]);
+
+    // 3. PostgreSQL / Supabase schema parity (table + indexes + RLS + mocked PostgresStore execution)
+    const schemaSql = readFileSync("integrations/sql/postgres-supabase-schema.sql", "utf8");
+    expect(schemaSql).toContain("CREATE TABLE IF NOT EXISTS privacy_audit_log");
+    expect(schemaSql).toContain("idx_privacy_audit_created");
+    expect(schemaSql).toContain("ALTER TABLE privacy_audit_log ENABLE ROW LEVEL SECURITY;");
+
+    const executed: Array<{ sql: string; params?: unknown[] }> = [];
+    const mockExecutor: PgQueryExecutor = {
+      async query(sql, params) {
+        executed.push({ sql, params });
+        if (sql.includes("FROM sync_contacts WHERE tenant_id = $1")) {
+          return {
+            rows: [
+              {
+                id: 10,
+                nome: "Joao LGPD",
+                numero_documento: "111.222.333-44",
+                email: "joao@lgpd.br",
+                telefone: "5511912345678",
+                raw_json_text: JSON.stringify({ nome: "Joao LGPD", cpf: "11122233344", email: "joao@lgpd.br" }),
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("FROM privacy_audit_log")) {
+          return {
+            rows: [
+              {
+                id: 1,
+                tenant_id: "default",
+                action: "anonymize",
+                actor: "admin",
+                subject_digest: "sha256:abc",
+                summary_json_text: "{}",
+                created_at: new Date().toISOString(),
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: sql.startsWith("DELETE FROM") ? 2 : 0 };
+      },
+      async end() {},
+    };
+
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://postgres:test@localhost:5432/erp",
+      executor: mockExecutor,
+    });
+    await pgStore.init();
+    expect(executed.some((e) => e.sql.includes("CREATE TABLE IF NOT EXISTS privacy_audit_log"))).toBe(true);
+
+    const pgAnon = await pgStore.anonymizeCustomerPii({
+      tenantId: "default",
+      documento: "111.222.333-44",
+    });
+    expect(pgAnon.counts.syncContacts).toBe(1);
+    const contactUpdate = executed.find((e) => e.sql.includes("UPDATE sync_contacts"));
+    expect(contactUpdate).toBeDefined();
+    expect(JSON.stringify(contactUpdate!.params)).not.toContain("11122233344");
+    expect(JSON.stringify(contactUpdate!.params)).not.toContain("joao@lgpd.br");
+
+    const auditInsert = executed.find((e) => e.sql.includes("INSERT INTO privacy_audit_log"));
+    expect(auditInsert).toBeDefined();
+    expect(JSON.stringify(auditInsert!.params)).not.toContain("11122233344");
+    expect(JSON.stringify(auditInsert!.params)).not.toContain("Joao LGPD");
+
+    const pgPrune = await pgStore.pruneRetentionData({
+      retentionDaysWebhooks: 30,
+      retentionDaysWhatsapp: 30,
+      retentionDaysOpenbot: 30,
+    });
+    expect(pgPrune.totalDeleted).toBe(10); // 5 DELETE statements * mocked rowCount 2
+
+    const pgAudit = await pgStore.listPrivacyAudit({ tenantId: "default" });
+    expect(pgAudit.length).toBe(1);
+    expect(pgAudit[0]!.action).toBe("anonymize");
+  });
+});
+
+
 
 

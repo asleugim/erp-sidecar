@@ -175,6 +175,13 @@ const configSchema = z.object({
   mcpApprovalTtlSec: numberFromEnv(900).pipe(z.number().int().min(1).max(86400)),
   mcpApprovalMinBrl: numberFromEnv(0).pipe(z.number().min(0)),
 
+  // LGPD / Privacy (retention TTLs & MCP PII minimization mode)
+  retentionDaysWebhooks: numberFromEnv(0).pipe(z.number().int().min(0).max(3650)),
+  retentionDaysWhatsapp: numberFromEnv(0).pipe(z.number().int().min(0).max(3650)),
+  retentionDaysOpenbot: numberFromEnv(0).pipe(z.number().int().min(0).max(3650)),
+  retentionPruneIntervalHours: numberFromEnv(0).pipe(z.number().int().min(0).max(720)),
+  mcpMaskPii: z.boolean().default(false),
+
   rateLimitRps: numberFromEnv(2.5).pipe(z.number().positive().max(100)),
   rateLimitDaily: numberFromEnv(120000).pipe(z.number().int().positive()),
   rateLimitAuthPerMin: numberFromEnv(10).pipe(z.number().int().positive().max(60)),
@@ -621,6 +628,18 @@ export function loadConfig(
       overrides.mcpApprovalTtlSec ?? env.SIDECAR_MCP_APPROVAL_TTL_SEC,
     mcpApprovalMinBrl:
       overrides.mcpApprovalMinBrl ?? env.SIDECAR_MCP_APPROVAL_MIN_BRL,
+
+    retentionDaysWebhooks:
+      overrides.retentionDaysWebhooks ?? env.SIDECAR_RETENTION_DAYS_WEBHOOKS,
+    retentionDaysWhatsapp:
+      overrides.retentionDaysWhatsapp ?? env.SIDECAR_RETENTION_DAYS_WHATSAPP,
+    retentionDaysOpenbot:
+      overrides.retentionDaysOpenbot ?? env.SIDECAR_RETENTION_DAYS_OPENBOT,
+    retentionPruneIntervalHours:
+      overrides.retentionPruneIntervalHours ?? env.SIDECAR_RETENTION_PRUNE_INTERVAL_HOURS,
+    mcpMaskPii:
+      overrides.mcpMaskPii ??
+      (env.SIDECAR_MCP_MASK_PII === "true" || env.SIDECAR_MCP_MASK_PII === "1"),
 
     rateLimitRps: overrides.rateLimitRps ?? env.RATE_LIMIT_RPS ?? preset.rateLimits.recommendedSafeRps,
     rateLimitDaily: overrides.rateLimitDaily ?? env.RATE_LIMIT_DAILY ?? preset.rateLimits.dailyLimit,

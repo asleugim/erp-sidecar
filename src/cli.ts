@@ -38,14 +38,21 @@ function loadDotEnvIfPresent(): void {
 
 function parseCliArgs(argv: string[]): {
   command: string;
+  subcommand: string;
   overrides: Partial<SidecarConfig>;
   tenantId: string;
+  tenantSpecified: boolean;
+  dryRun: boolean;
   json: boolean;
   help: boolean;
 } {
   const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "start";
+  const subcommand =
+    argv[0] && !argv[0].startsWith("-") && argv[1] && !argv[1].startsWith("-") ? argv[1] : "";
   const overrides: Partial<SidecarConfig> = {};
   let tenantId = "default";
+  let tenantSpecified = false;
+  let dryRun = false;
   let json = false;
   let help = false;
 
@@ -56,6 +63,8 @@ function parseCliArgs(argv: string[]): {
       help = true;
     } else if (arg === "--json") {
       json = true;
+    } else if (arg === "--dry-run") {
+      dryRun = true;
     } else if (arg === "--mode" && (next === "sandbox" || next === "live")) {
       overrides.gatewayMode = next;
       i++;
@@ -83,11 +92,21 @@ function parseCliArgs(argv: string[]): {
       i++;
     } else if (arg === "--tenant" && next) {
       tenantId = next;
+      tenantSpecified = true;
+      i++;
+    } else if (arg === "--webhooks-days" && next) {
+      overrides.retentionDaysWebhooks = Number(next);
+      i++;
+    } else if (arg === "--whatsapp-days" && next) {
+      overrides.retentionDaysWhatsapp = Number(next);
+      i++;
+    } else if (arg === "--openbot-days" && next) {
+      overrides.retentionDaysOpenbot = Number(next);
       i++;
     }
   }
 
-  return { command, overrides, tenantId, json, help };
+  return { command, subcommand, overrides, tenantId, tenantSpecified, dryRun, json, help };
 }
 
 function printBanner(config: SidecarConfig): void {
@@ -127,7 +146,8 @@ function printBanner(config: SidecarConfig): void {
 
 async function main(): Promise<void> {
   loadDotEnvIfPresent();
-  const { command, overrides, tenantId, json, help } = parseCliArgs(process.argv.slice(2));
+  const { command, subcommand, overrides, tenantId, tenantSpecified, dryRun, json, help } =
+    parseCliArgs(process.argv.slice(2));
 
   if (command === "help" || help) {
     console.log(`Usage: erp-sidecar <command> [options]
@@ -138,6 +158,7 @@ Commands:
   homologate     Run the 5-step x-bling-homologacao chain (GET->POST->PUT->PATCH->DELETE)
   sync           Run one-shot incremental sync into SQLite or PostgreSQL/Supabase
   doctor         Run non-destructive health & security diagnostics (env, storage, OAuth2, integrations)
+  privacy prune  Prune expired webhooks, WhatsApp & OpenBot records per LGPD retention TTL
   openbot-config Print ready-to-use OpenBot MCP, Agent Skill & Webhook Routine configuration
   agentes-chat-config Print ready-to-use agentes.chat Custom MCP Connector, Skill URL & Routine Hook config
   codex-config   Print ready-to-use Codex CLI (~/.codex/config.toml) & codex mcp add snippets
@@ -151,7 +172,11 @@ Options:
   --port <number>             Override PORT (default 8080)
   --host <address>            Override HOST (default 0.0.0.0)
   --tenant <id>               Tenant identifier (default "default")
-  --json                      Output machine-readable JSON (doctor command)
+  --webhooks-days <n>         Override SIDECAR_RETENTION_DAYS_WEBHOOKS (privacy prune)
+  --whatsapp-days <n>         Override SIDECAR_RETENTION_DAYS_WHATSAPP (privacy prune)
+  --openbot-days <n>          Override SIDECAR_RETENTION_DAYS_OPENBOT (privacy prune)
+  --dry-run                   Preview retention prune counts without deleting (privacy prune)
+  --json                      Output machine-readable JSON (doctor / privacy prune)
   --help, -h                  Show this help message`);
     return;
   }
@@ -313,6 +338,38 @@ Options:
     if (report.errors.length > 0) {
       process.exitCode = 1;
     }
+    return;
+  }
+
+  if (command === "privacy") {
+    if (subcommand !== "prune") {
+      console.error(
+        `[erp-sidecar] Unknown privacy subcommand "${subcommand || "(none)"}". Supported: erp-sidecar privacy prune`
+      );
+      await runtime.close();
+      process.exitCode = 1;
+      return;
+    }
+    const result = await runtime.store.pruneRetentionData({
+      tenantId: tenantSpecified ? tenantId : undefined,
+      retentionDaysWebhooks: config.retentionDaysWebhooks,
+      retentionDaysWhatsapp: config.retentionDaysWhatsapp,
+      retentionDaysOpenbot: config.retentionDaysOpenbot,
+      dryRun,
+      actor: "cli",
+    });
+    if (json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      const modeLabel = dryRun ? "DRY-RUN" : "PRUNED";
+      console.log(
+        `[erp-sidecar] LGPD retention ${modeLabel} (storage=${runtime.store.driver}, tenant=${result.tenantId ?? "ALL"}): total=${result.totalDeleted}`
+      );
+      console.log(
+        `  webhooks=${result.deleted.webhookEvents} (dlq=${result.deleted.webhookDlq}), whatsapp=${result.deleted.whatsappMessages}, openbot=${result.deleted.openbotDeliveries}, agentes-chat=${result.deleted.agentesChatDeliveries}`
+      );
+    }
+    await runtime.close();
     return;
   }
 

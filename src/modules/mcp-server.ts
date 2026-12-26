@@ -22,6 +22,7 @@ import type { MercadoPagoService } from "./mercadopago-service.js";
 import type { AgentesChatService } from "./agentes-chat-service.js";
 import type { OlistService } from "./olist-service.js";
 import type { OpenBotAuthMode, OpenBotService } from "./openbot-service.js";
+import { maskMcpToolTextOutput } from "./privacy.js";
 import type { RtcBridgeService, RtcRegime, RtcSimulationItemInput } from "./rtc-bridge.js";
 import type {
   BlingSyncEngine,
@@ -1753,6 +1754,24 @@ export class SidecarMcpServer {
   }
 
   private async executeTool(
+    name: string,
+    args: Record<string, unknown>,
+    tenantId: string
+  ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+    const result = await this.executeToolInner(name, args, tenantId);
+    if (!this.deps.config.mcpMaskPii) {
+      return result;
+    }
+    return {
+      ...result,
+      content: result.content.map((item) => ({
+        ...item,
+        text: maskMcpToolTextOutput(item.text),
+      })),
+    };
+  }
+
+  private async executeToolInner(
     name: string,
     args: Record<string, unknown>,
     tenantId: string

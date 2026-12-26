@@ -535,6 +535,86 @@ export interface StorageAdapter {
     toolName?: string;
     limit?: number;
   }): MaybePromise<McpApprovalAuditRecord[]>;
+
+  // Compliance / LGPD (DSAR Anonymization, Retention Pruning & Immutable Audit Log)
+  anonymizeCustomerPii(input: LgpdAnonymizeInput): MaybePromise<LgpdAnonymizeResult>;
+  pruneRetentionData(input: RetentionPruneInput): MaybePromise<RetentionPruneResult>;
+  listPrivacyAudit(filters?: {
+    tenantId?: string;
+    action?: PrivacyAuditAction;
+    limit?: number;
+  }): MaybePromise<PrivacyAuditRecord[]>;
+}
+
+export type PrivacyAuditAction = "anonymize" | "retention_prune";
+
+export interface LgpdAnonymizeInput {
+  tenantId: string;
+  documento?: string;
+  email?: string;
+  phone?: string;
+  actor?: string;
+  reason?: string;
+}
+
+export interface LgpdAnonymizeCounts {
+  syncContacts: number;
+  syncOrders: number;
+  syncPayments: number;
+  pixCharges: number;
+  whatsappMessages: number;
+  accountsPayable: number;
+  accountsReceivable: number;
+}
+
+export interface LgpdAnonymizeResult {
+  tenantId: string;
+  subjectDigest: string;
+  anonymizedLabel: string;
+  actor: string;
+  counts: LgpdAnonymizeCounts;
+  totalAffected: number;
+  executedAt: number;
+}
+
+export interface RetentionPruneInput {
+  tenantId?: string;
+  retentionDaysWebhooks?: number;
+  retentionDaysWhatsapp?: number;
+  retentionDaysOpenbot?: number;
+  dryRun?: boolean;
+  actor?: string;
+  nowMs?: number;
+}
+
+export interface RetentionPruneResult {
+  tenantId: string | null;
+  dryRun: boolean;
+  actor: string;
+  retentionDays: {
+    webhooks: number;
+    whatsapp: number;
+    openbot: number;
+  };
+  deleted: {
+    webhookEvents: number;
+    webhookDlq: number;
+    whatsappMessages: number;
+    openbotDeliveries: number;
+    agentesChatDeliveries: number;
+  };
+  totalDeleted: number;
+  executedAt: number;
+}
+
+export interface PrivacyAuditRecord {
+  id: number;
+  tenantId: string;
+  action: PrivacyAuditAction;
+  actor: string;
+  subjectDigest: string;
+  summaryJson: string;
+  createdAt: number;
 }
 
 export type McpApprovalStatus =
