@@ -155,6 +155,7 @@ const res = await sidecar.proxy.forward({
 | **Evolution API v2 (WhatsApp)** | Resolução `@lid -> remoteJidAlt`, normalização DDI `55`, fila anti-ban (`EVOLUTION_MIN_DELAY_MS`), alertas deduplicados de pedido, cobrança PIX via WhatsApp e bot pós-venda zero-cota | `/_sidecar/webhooks/evolution`, `/_sidecar/evolution/notify-order`, `/_sidecar/evolution/send-pix` |
 | **OpenBot Bridge** | Encaminhamento assinado de Webhook Routines (`X-OpenBot-Signature` HMAC-SHA256 & Standard Webhooks), retry idempotente em `429`/`503`/`504`, digests operacionais filtráveis por JSON Pointer e Agent Skill compartilhada | `/_sidecar/openbot/status`, `/_sidecar/openbot/config`, `/_sidecar/openbot/dispatch-digest` |
 | **agentes.chat Bridge** | Routine Hooks (ADR 0106: `Idempotency-Key` 24h, `X-Event-Type`/`X-Event-Key`, `groupBy` por `tenantId`/`groupKey`, `X-Agentes-Signature` HMAC-SHA256 opcional, limite 256 KiB), Custom MCP Connector (ADR 0186) com mapa de aprovações e importação de `SKILL.md` por URL | `/_sidecar/agentes-chat/status`, `/_sidecar/agentes-chat/config`, `/_sidecar/agentes-chat/digest` |
+| **Governança IA & LGPD** | **MCP Prompts** (4 playbooks), **Human-in-the-Loop Write Approval Gate** (SHA-256, uso único, TTL, threshold R$), anonimização **LGPD DSAR** preservando views BI, poda por retenção TTL e mascaramento **PII no MCP** (`SIDECAR_MCP_MASK_PII=true`) | `/_sidecar/mcp/approvals`, `/_sidecar/privacy/anonymize`, `/_sidecar/privacy/prune`, `/_sidecar/privacy/audit` |
 | **Observabilidade & CLI** | Console Web offline (`/_sidecar/ui`, paleta `Ctrl+K`, tema claro/escuro), `doctor` com inspeção X.509 mTLS, métricas JSON/Prometheus e replay de Dead-Letter Queue (DLQ) | `/_sidecar/ui`, `/_sidecar/metrics?format=prometheus`, `/_sidecar/webhooks/dlq` |
 
 ---
@@ -164,8 +165,9 @@ const res = await sidecar.proxy.forward({
 | Comando | Descrição |
 | :--- | :--- |
 | `erp-sidecar start` | Sobe o gateway HTTP, proxy ERP, Webhooks, Console Web (`/_sidecar/ui`) e MCP Streamable HTTP (`/_sidecar/mcp`) |
-| `erp-sidecar mcp` | Inicia o servidor MCP nativo sobre `stdio` (44 tools + 3 resources) |
+| `erp-sidecar mcp` | Inicia o servidor MCP nativo sobre `stdio` (44 tools + 3 resources + 4 prompts) |
 | `erp-sidecar doctor` | Diagnóstico não-destrutivo de config, segurança, banco, validade OAuth2 e expiração de certificado mTLS (suporta `--json` e `--tenant`) |
+| `erp-sidecar privacy prune` | Remove webhooks, mensagens WhatsApp e entregas OpenBot/agentes.chat expirados conforme TTL LGPD (`--dry-run`, `--tenant`, `--json`) |
 | `erp-sidecar sync` | Executa sincronização incremental ou completa para SQLite / PostgreSQL |
 | `erp-sidecar homologate` | Executa a cadeia oficial de 5 passos do Bling v3 (`GET -> POST -> PUT -> PATCH -> DELETE`) |
 | `erp-sidecar openbot-config` | Imprime configuração pronta para OpenBot (MCP `stdio`/HTTP, Agent Skill e filtros de Webhook Routine; suporta `--json`) |
@@ -176,7 +178,7 @@ const res = await sidecar.proxy.forward({
 
 ## Servidor MCP Nativo
 
-O ERP Sidecar embute um servidor **Model Context Protocol (MCP)** completo em **`stdio`** e **Streamable HTTP (`POST /_sidecar/mcp`)**, registrado no **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, com **44 ferramentas** projetadas para priorizar consultas no espelho SQL local (zero consumo de cota upstream) e **3 resources**.
+O ERP Sidecar embute um servidor **Model Context Protocol (MCP)** completo em **`stdio`** e **Streamable HTTP (`POST /_sidecar/mcp`)**, registrado no **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, com **44 ferramentas** projetadas para priorizar consultas no espelho SQL local (zero consumo de cota upstream), **3 resources**, **4 MCP Prompts** (`prompts/list`, `prompts/get`), **Human-in-the-Loop Write Approval Gate** (`SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES=true`) e **mascaramento de PII** (`SIDECAR_MCP_MASK_PII=true`).
 
 Compatível com **Claude Desktop**, **Claude Code**, **Codex CLI**, **Grok Build** *(antigo Cursor)*, **OpenBot**, **agentes.chat** e **Antigravity**.
 
@@ -223,8 +225,9 @@ Para Streamable HTTP com autenticação via variável de ambiente (`bearer_token
 
 - **Modo `live` Fail-Closed:** exige `SIDECAR_ADMIN_KEY` ou chaves por tenant (`SIDECAR_TENANT_KEYS`) e suporta allowlist (`SIDECAR_ALLOWED_TENANTS`), bloqueando acesso cross-tenant e endpoints administrativos (`403`).
 - **Segredos protegidos em trânsito e em repouso:** tokens OAuth2 criptografados com **AES-256-GCM + `scrypt`** (`SIDECAR_ENCRYPTION_KEY`); tokens de webhook aceitos **exclusivamente via cabeçalho HTTP** (rejeita `?token=` na URL com `400`); mTLS estrito (`rejectUnauthorized: true`) com redação completa de credenciais em logs e no `doctor`.
-- **PostgreSQL / Supabase com RLS:** esquema pronto em [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) com `ENABLE ROW LEVEL SECURITY` em todas as 21 tabelas e compatibilidade com Supavisor Transaction Pooler (porta `6543`).
-- **Cadeia de suprimentos verificável:** publicação npm via **OIDC Trusted Publishing + SLSA Provenance** (sem tokens estáticos), artefatos assinados com **Sigstore Cosign**, imagem Docker fixada por digest `sha256`, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, fuzzing baseado em propriedades (`fast-check`) e **73 testes automatizados**.
+- **PostgreSQL / Supabase com RLS:** esquema pronto em [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) com `ENABLE ROW LEVEL SECURITY` em todas as 24 tabelas e compatibilidade com Supavisor Transaction Pooler (porta `6543`).
+- **Compliance LGPD (Lei nº 13.709/2018):** anonimização determinística DSAR (`POST /_sidecar/privacy/anonymize`, estritamente atrás de `SIDECAR_ADMIN_KEY`), retenção configurável (`erp-sidecar privacy prune`), log de auditoria imutável (apenas digest SHA-256, zero PII) e mascaramento de CPF/CNPJ/e-mail/telefone antes de chegar aos LLMs (`SIDECAR_MCP_MASK_PII=true`).
+- **Cadeia de suprimentos verificável:** publicação npm via **OIDC Trusted Publishing + SLSA Provenance** (sem tokens estáticos), artefatos assinados com **Sigstore Cosign**, imagem Docker fixada por digest `sha256`, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, fuzzing baseado em propriedades (`fast-check`) e **78 testes automatizados**.
 
 Para reportar vulnerabilidades com divulgação responsável, consulte [SECURITY.md](./SECURITY.md).
 

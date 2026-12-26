@@ -5,6 +5,18 @@ All notable changes to **ERP Sidecar** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **Native MCP Prompts & Human-in-the-Loop Write Approval Gate (#38)** (`src/modules/mcp-server.ts`, `src/server.ts`, `src/modules/dashboard-ui.ts`, `src/storage/sqlite-store.ts`, `src/storage/postgres-store.ts`, `integrations/sql/postgres-supabase-schema.sql`):
+  - Full JSON-RPC 2.0 `prompts/list` and `prompts/get` over both `stdio` and Streamable HTTP (`/_sidecar/mcp`) with 4 curated, zero-quota-first operational playbooks (`daily-ops-briefing`, `triage-ml-oversell`, `reconcile-payments`, `tax-reform-readiness`) and strict multi-tenant isolation.
+  - Configurable Human-in-the-Loop approval gate (`SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES`, `SIDECAR_MCP_APPROVAL_TTL_SEC`, `SIDECAR_MCP_APPROVAL_MIN_BRL`) covering all 13 write/financial MCP tools with canonical SHA-256 argument digests, secret-redacted previews, single-use atomic consumption, automatic TTL expiration (`410 Gone`), BRL auto-approval thresholds, admin-only REST endpoints (`/_sidecar/mcp/approvals`, `/_sidecar/mcp/approvals/audit`, `/:id/approve`, `/:id/reject`), interactive controls in `/_sidecar/ui`, and immutable SQLite/PostgreSQL audit logging (`mcp_pending_approvals`, `mcp_approval_audit_log`).
+- **Compliance / LGPD (Lei nº 13.709/2018) — DSAR Anonymization, Retention TTL Pruning & MCP PII Masking Mode (#33)** (`src/modules/privacy.ts`, `src/storage/sqlite-store.ts`, `src/storage/postgres-store.ts`, `src/modules/mcp-server.ts`, `src/server.ts`, `src/cli.ts`, `integrations/sql/postgres-supabase-schema.sql`):
+  - Strictly admin-only (`SIDECAR_ADMIN_KEY`, fail-closed `403` when unset or called by tenant keys) Right-to-Erasure API (`POST /_sidecar/privacy/anonymize`) that deterministically scrubs customer PII across `sync_contacts`, `sync_orders`, `sync_payments`, `pix_charges`, `whatsapp_messages`, `sync_accounts_payable`, and `sync_accounts_receivable` (columns + `raw_json`) while preserving exact numeric totals and dates in `vw_sales_daily`, `vw_cashflow_daily`, and `vw_payment_reconciliation`.
+  - Configurable retention TTL pruning (`SIDECAR_RETENTION_DAYS_WEBHOOKS`, `SIDECAR_RETENTION_DAYS_WHATSAPP`, `SIDECAR_RETENTION_DAYS_OPENBOT`, `SIDECAR_RETENTION_PRUNE_INTERVAL_HOURS`), `POST /_sidecar/privacy/prune` (with `dryRun`), CLI command `erp-sidecar privacy prune`, and immutable `privacy_audit_log` (SHA-256 subject digest only, never storing erased PII; **24 tables with RLS** in `postgres-supabase-schema.sql`).
+  - MCP PII minimization mode (`SIDECAR_MCP_MASK_PII=true`) masking CPF/CNPJ (`***.456.789-**`), emails, phone numbers, WhatsApp JIDs, and customer/debtor names in MCP tool outputs before data reaches external LLM providers.
+- **Expanded Verification Suite:** grew from 73 to **78 automated Vitest tests** covering MCP Prompts, Human-in-the-Loop write approvals, LGPD DSAR anonymization, BI view preservation, retention TTL pruning, MCP PII masking, and PostgreSQL/Supabase RLS parity.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

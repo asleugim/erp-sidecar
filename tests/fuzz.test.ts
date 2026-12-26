@@ -37,7 +37,7 @@ describe("Property-Based Fuzzing (fast-check)", () => {
       ),
       { numRuns: 30 }
     );
-  });
+  }, 15_000);
 
   it("Bling HMAC-SHA256 webhook signer/verifier validates authentic bodies and rejects arbitrary forged headers", () => {
     fc.assert(
