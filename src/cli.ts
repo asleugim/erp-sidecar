@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, type SidecarConfig } from "./config.js";
+import { logErrorKind } from "./core/log-route.js";
 import { LEGAL_NOTICE_PT_BANNER_LINES } from "./legal.js";
 import { AgentesChatService } from "./modules/agentes-chat-service.js";
 import { buildCodexIntegrationBundle } from "./modules/codex-config.js";
@@ -432,7 +433,7 @@ Options:
       })
       .catch((err) => {
         clearTimeout(forceTimer);
-        console.error("[erp-sidecar] Error during graceful shutdown:", err);
+        console.error("[erp-sidecar] Error during graceful shutdown:", logErrorKind(err));
         process.exit(1);
       });
   };
@@ -442,6 +443,6 @@ Options:
 }
 
 main().catch((err) => {
-  console.error("[erp-sidecar] Fatal error:", err);
+  console.error("[erp-sidecar] Fatal error:", logErrorKind(err));
   process.exit(1);
 });

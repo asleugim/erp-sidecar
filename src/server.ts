@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { accessLogRoute, logErrorKind } from "./core/log-route.js";
+import { redactLogValue } from "./core/log-redaction.js";
 import { requestLogContext, shouldLog } from "./core/request-log-context.js";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -431,6 +432,7 @@ export function createSidecarApp(
   let draining = false;
 
   const emitAccessLog = (entry: AccessLogEntry): void => {
+    entry = redactLogValue(entry) as AccessLogEntry;
     if (options.onAccessLog) {
       options.onAccessLog(entry);
       return;
@@ -529,7 +531,7 @@ export function createSidecarApp(
     const requestId = c.get("requestId") || resolveRequestId(c.req.header("x-request-id"));
     if (config.logFormat !== "silent" && shouldLog("error", config.logLevel)) {
       console.error(
-        JSON.stringify({
+        JSON.stringify(redactLogValue({
           ts: new Date().toISOString(),
           level: "error",
           msg: "unhandled_http_error",
@@ -539,7 +541,7 @@ export function createSidecarApp(
           method: c.req.method,
           path: accessLogRoute(c),
           error: logErrorKind(err),
-        })
+        }))
       );
     }
     const res = c.json(

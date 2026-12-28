@@ -1,4 +1,5 @@
 import pg from "pg";
+import { logErrorKind } from "../core/log-route.js";
 import { decryptSecret, encryptSecret } from "./crypto.js";
 import {
   expandBrazilPhoneVariants,
@@ -124,7 +125,7 @@ export class PostgresStore implements StorageAdapter {
 
       // Prevent unhandled 'error' events on dropped idle connections from crashing the process
       pgPool.on("error", (err) => {
-        console.error(`[erp-sidecar] Postgres idle client error: ${err.message}`);
+        console.error(`[erp-sidecar] Postgres idle client error: ${logErrorKind(err)}`);
       });
 
       this.pool = pgPool as unknown as PgQueryExecutor;
