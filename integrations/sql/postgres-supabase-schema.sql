@@ -348,6 +348,85 @@ CREATE TABLE IF NOT EXISTS pix_charges (
 CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges (tenant_id, order_number);
 CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges (tenant_id, status, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS pix_recurrences (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  id_rec TEXT NOT NULL,
+  psp TEXT NOT NULL DEFAULT 'generic-bacen',
+  status TEXT NOT NULL DEFAULT 'CRIADA',
+  contract_id TEXT NOT NULL DEFAULT '',
+  contract_object TEXT NOT NULL DEFAULT '',
+  convenio TEXT NOT NULL DEFAULT '',
+  periodicidade TEXT NOT NULL DEFAULT 'MENSAL',
+  start_date TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  fixed_amount NUMERIC(14, 2),
+  min_amount NUMERIC(14, 2),
+  retry_policy TEXT NOT NULL DEFAULT 'NAO_PERMITE',
+  debtor_document TEXT NOT NULL DEFAULT '',
+  debtor_name TEXT NOT NULL DEFAULT '',
+  payer_ispb TEXT NOT NULL DEFAULT '',
+  loc_id BIGINT,
+  location_url TEXT NOT NULL DEFAULT '',
+  solic_rec_id TEXT NOT NULL DEFAULT '',
+  solic_rec_status TEXT NOT NULL DEFAULT '',
+  rejection_code TEXT NOT NULL DEFAULT '',
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  raw_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, id_rec)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pix_recurrences_status ON pix_recurrences (tenant_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pix_recurrences_contract ON pix_recurrences (tenant_id, contract_id);
+CREATE INDEX IF NOT EXISTS idx_pix_recurrences_solic ON pix_recurrences (tenant_id, solic_rec_id);
+
+CREATE TABLE IF NOT EXISTS pix_recurring_charges (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  txid TEXT NOT NULL,
+  id_rec TEXT NOT NULL,
+  psp TEXT NOT NULL DEFAULT 'generic-bacen',
+  status TEXT NOT NULL DEFAULT 'CRIADA',
+  order_number TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL DEFAULT '',
+  adjust_business_day BOOLEAN NOT NULL DEFAULT TRUE,
+  amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  cbs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  ibs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  estimated_net_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  fiscal_access_key TEXT NOT NULL DEFAULT '',
+  attempts_count INTEGER NOT NULL DEFAULT 0,
+  last_attempt_status TEXT NOT NULL DEFAULT '',
+  last_rejection_code TEXT NOT NULL DEFAULT '',
+  last_rejection_desc TEXT NOT NULL DEFAULT '',
+  last_settlement_date TEXT NOT NULL DEFAULT '',
+  end_to_end_id TEXT NOT NULL DEFAULT '',
+  raw_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, txid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pix_recurring_charges_rec ON pix_recurring_charges (tenant_id, id_rec, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pix_recurring_charges_status ON pix_recurring_charges (tenant_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS pix_cobv_batches (
+  tenant_id TEXT NOT NULL DEFAULT 'default',
+  batch_id TEXT NOT NULL,
+  psp TEXT NOT NULL DEFAULT 'generic-bacen',
+  description TEXT NOT NULL DEFAULT '',
+  total_items INTEGER NOT NULL DEFAULT 0,
+  created_items INTEGER NOT NULL DEFAULT 0,
+  processing_items INTEGER NOT NULL DEFAULT 0,
+  denied_items INTEGER NOT NULL DEFAULT 0,
+  raw_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, batch_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pix_cobv_batches_updated ON pix_cobv_batches (tenant_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -571,6 +650,9 @@ ALTER TABLE whatsapp_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE openbot_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agentes_chat_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pix_charges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pix_recurrences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pix_recurring_charges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pix_cobv_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mcp_pending_approvals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mcp_approval_audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE privacy_audit_log ENABLE ROW LEVEL SECURITY;

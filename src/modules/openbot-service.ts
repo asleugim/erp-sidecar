@@ -600,6 +600,14 @@ export class OpenBotService {
             suggestedInstruction:
               "Summarize revenue, 7-day cashflow, unpaid Mercado Pago orders (erp_mp_reconciliation), and unanswered Mercado Livre questions (erp_ml_unanswered_questions) in concise Portuguese.",
           },
+          {
+            id: "pix-med-alert",
+            title: "Bacen Pix MED Dispute / Fraud Alert",
+            eventType: `${prefix}.pix.med_alert`,
+            filters: [{ pointer: "/erpEvent", value: "pix.med_alert" }],
+            suggestedInstruction:
+              "Inspect the MED dispute (endToEndId, rtrId, natureza, valor, motivo), cross-check the related ERP order with erp_lookup_order_status and erp_pix_status, and escalate immediately to Finance/Fraud operations.",
+          },
         ],
       },
       marketplacePluginTemplate: "integrations/openbot/plugin.template.json",

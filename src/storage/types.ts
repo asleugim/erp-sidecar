@@ -263,6 +263,73 @@ export interface PixChargeRecord {
   updatedAt: number;
 }
 
+export interface PixRecurrenceRecord {
+  tenantId: string;
+  idRec: string;
+  psp: string;
+  status: string; // CRIADA | APROVADA | REJEITADA | EXPIRADA | CANCELADA
+  contractId: string;
+  contractObject: string;
+  convenio: string;
+  periodicidade: string; // SEMANAL | MENSAL | TRIMESTRAL | SEMESTRAL | ANUAL
+  startDate: string;
+  endDate: string;
+  fixedAmount: number | null;
+  minAmount: number | null;
+  retryPolicy: string; // NAO_PERMITE | PERMITE_3R_7D
+  debtorDocument: string;
+  debtorName: string;
+  payerIspb: string;
+  locId: number | null;
+  locationUrl: string;
+  solicRecId: string;
+  solicRecStatus: string;
+  rejectionCode: string; // e.g. AP13 | AP14 | AP15
+  rejectionReason: string; // e.g. DADOS_BANCARIOS_INVALIDOS or descricao
+  rawJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PixRecurringChargeRecord {
+  tenantId: string;
+  txid: string;
+  idRec: string;
+  psp: string;
+  status: string; // CRIADA | ATIVA | CONCLUIDA | EXPIRADA | REJEITADA | CANCELADA
+  orderNumber: string;
+  dueDate: string;
+  adjustBusinessDay: boolean;
+  amount: number;
+  cbsAmount: number;
+  ibsAmount: number;
+  estimatedNetAmount: number;
+  fiscalAccessKey: string;
+  attemptsCount: number;
+  lastAttemptStatus: string;
+  lastRejectionCode: string;
+  lastRejectionDesc: string;
+  lastSettlementDate: string;
+  endToEndId: string;
+  rawJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PixCobVBatchRecord {
+  tenantId: string;
+  batchId: string;
+  psp: string;
+  description: string;
+  totalItems: number;
+  createdItems: number;
+  processingItems: number;
+  deniedItems: number;
+  rawJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SyncRunRecord {
   id: number;
   tenantId: string;
@@ -508,6 +575,41 @@ export interface StorageAdapter {
       limit?: number;
     }
   ): MaybePromise<PixChargeRecord[]>;
+
+  // Bacen Pix API v2.11.0 Phase 2 — Pix Automático (/rec, /solicrec, /cobr) & Batch /lotecobv
+  upsertPixRecurrence(record: PixRecurrenceRecord): MaybePromise<void>;
+  getPixRecurrence(tenantId: string, idRec: string): MaybePromise<PixRecurrenceRecord | null>;
+  getPixRecurrenceBySolicRecId(
+    tenantId: string,
+    solicRecId: string
+  ): MaybePromise<PixRecurrenceRecord | null>;
+  listPixRecurrences(
+    tenantId: string,
+    filters?: {
+      status?: string;
+      contractId?: string;
+      convenio?: string;
+      limit?: number;
+    }
+  ): MaybePromise<PixRecurrenceRecord[]>;
+
+  upsertPixRecurringCharge(record: PixRecurringChargeRecord): MaybePromise<void>;
+  getPixRecurringCharge(
+    tenantId: string,
+    txid: string
+  ): MaybePromise<PixRecurringChargeRecord | null>;
+  listPixRecurringCharges(
+    tenantId: string,
+    filters?: {
+      idRec?: string;
+      status?: string;
+      limit?: number;
+    }
+  ): MaybePromise<PixRecurringChargeRecord[]>;
+
+  upsertPixCobVBatch(record: PixCobVBatchRecord): MaybePromise<void>;
+  getPixCobVBatch(tenantId: string, batchId: string): MaybePromise<PixCobVBatchRecord | null>;
+  listPixCobVBatches(tenantId: string, limit?: number): MaybePromise<PixCobVBatchRecord[]>;
 
   // MCP Human-in-the-Loop Write Approval Gate & Immutable Audit Log
   insertMcpApproval(record: McpPendingApprovalRecord): MaybePromise<void>;

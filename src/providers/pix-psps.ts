@@ -1,6 +1,20 @@
 import crypto from "node:crypto";
 
-export type PixPspId = "generic-bacen" | "efi" | "inter" | "bb" | "sicoob" | "itau" | (string & {});
+export type PixPspId =
+  | "generic-bacen"
+  | "efi"
+  | "inter"
+  | "bb"
+  | "sicoob"
+  | "itau"
+  | "sicredi"
+  | "bradesco"
+  | "santander"
+  | "btg"
+  | "c6"
+  | "pagbank"
+  | "cora"
+  | (string & {});
 
 export interface PixPspPreset {
   readonly id: string;
@@ -21,11 +35,27 @@ const DEFAULT_BACEN_SCOPES = [
   "cob.read",
   "cobv.write",
   "cobv.read",
+  "lotecobv.write",
+  "lotecobv.read",
   "pix.read",
   "pix.write",
   "webhook.read",
   "webhook.write",
+  "rec.write",
+  "rec.read",
+  "solicrec.write",
+  "solicrec.read",
+  "cobr.write",
+  "cobr.read",
+  "webhookrec.read",
+  "webhookrec.write",
+  "webhookcobr.read",
+  "webhookcobr.write",
+  "payloadlocationrec.read",
+  "payloadlocationrec.write",
 ] as const;
+
+export const BACEN_PIX_V211_SCOPES = DEFAULT_BACEN_SCOPES;
 
 export const genericBacenPixPreset: PixPspPreset = {
   id: "generic-bacen",
@@ -111,6 +141,104 @@ export const itauPixPreset: PixPspPreset = {
   docsUrl: "https://devportal.itau.com.br/",
 };
 
+export const sicrediPixPreset: PixPspPreset = {
+  id: "sicredi",
+  displayName: "Sicredi (API Pix v2)",
+  specVersion: "2.11.0",
+  baseUrl: "https://api-pix.sicredi.com.br/api/v2",
+  oauthTokenUrl: "https://api-pix.sicredi.com.br/oauth/token",
+  oauthAuthStyle: "basic-form",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developer.sicredi.com.br/",
+};
+
+export const bradescoPixPreset: PixPspPreset = {
+  id: "bradesco",
+  displayName: "Bradesco (API Pix v2)",
+  specVersion: "2.11.0",
+  baseUrl: "https://qrpix.bradesco.com.br/v2",
+  oauthTokenUrl: "https://qrpix.bradesco.com.br/auth/server/oauth/token",
+  oauthAuthStyle: "basic-form",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developers.bradesco.com.br/",
+};
+
+export const santanderPixPreset: PixPspPreset = {
+  id: "santander",
+  displayName: "Santander Brasil (API Pix v2)",
+  specVersion: "2.11.0",
+  baseUrl: "https://trust-open.api.santander.com.br/api/v1/pix",
+  oauthTokenUrl: "https://trust-open.api.santander.com.br/auth/oauth/v2/token",
+  oauthAuthStyle: "body-form",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developer.santander.com.br/",
+};
+
+export const btgPixPreset: PixPspPreset = {
+  id: "btg",
+  displayName: "BTG Pactual Empresas (API Pix)",
+  specVersion: "2.11.0",
+  baseUrl: "https://api.empresas.btgpactual.com/v1/pix",
+  oauthTokenUrl: "https://id.btgpactual.com/oauth2/token",
+  oauthAuthStyle: "basic-form",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developers.empresas.btgpactual.com/",
+};
+
+export const c6PixPreset: PixPspPreset = {
+  id: "c6",
+  displayName: "C6 Bank (API Pix v2)",
+  specVersion: "2.11.0",
+  baseUrl: "https://baas-api.c6bank.info/v2/pix",
+  oauthTokenUrl: "https://baas-api.c6bank.info/v1/auth",
+  oauthAuthStyle: "body-form",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developers.c6bank.com.br/",
+};
+
+export const pagbankPixPreset: PixPspPreset = {
+  id: "pagbank",
+  displayName: "PagBank (API Pix v2)",
+  specVersion: "2.11.0",
+  baseUrl: "https://secure.api.pagseguro.com/instant-payments",
+  oauthTokenUrl: "https://secure.api.pagseguro.com/pix/oauth2",
+  oauthAuthStyle: "basic-json",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developer.pagbank.com.br/",
+};
+
+export const coraPixPreset: PixPspPreset = {
+  id: "cora",
+  displayName: "Cora (API Pix Direta mTLS)",
+  specVersion: "2.11.0",
+  baseUrl: "https://matls-clients.api.cora.com.br/pix/v2",
+  oauthTokenUrl: "https://matls-clients.api.cora.com.br/token",
+  oauthAuthStyle: "body-form",
+  defaultScopes: DEFAULT_BACEN_SCOPES,
+  requiresMtls: true,
+  supportsSkipMtlsWebhookHeader: false,
+  requiresDeveloperAppKey: false,
+  docsUrl: "https://developers.cora.com.br/",
+};
+
 const PIX_PSP_REGISTRY = new Map<string, PixPspPreset>([
   [genericBacenPixPreset.id, genericBacenPixPreset],
   [efiPixPreset.id, efiPixPreset],
@@ -118,6 +246,13 @@ const PIX_PSP_REGISTRY = new Map<string, PixPspPreset>([
   [bbPixPreset.id, bbPixPreset],
   [sicoobPixPreset.id, sicoobPixPreset],
   [itauPixPreset.id, itauPixPreset],
+  [sicrediPixPreset.id, sicrediPixPreset],
+  [bradescoPixPreset.id, bradescoPixPreset],
+  [santanderPixPreset.id, santanderPixPreset],
+  [btgPixPreset.id, btgPixPreset],
+  [c6PixPreset.id, c6PixPreset],
+  [pagbankPixPreset.id, pagbankPixPreset],
+  [coraPixPreset.id, coraPixPreset],
 ]);
 
 export function registerPixPspPreset(preset: PixPspPreset): void {
@@ -141,6 +276,11 @@ const PIX_CPF_RE = /^\d{11}$/;
 // IN RFB 2229/2024 + Bacen Pix API v2.9.0+: Alphanumeric CNPJ (14 uppercase alphanumeric chars)
 const PIX_ALPHANUMERIC_CNPJ_RE = /^[0-9A-Z]{14}$/;
 const PIX_FISCAL_ACCESS_KEY_RE = /^[a-zA-Z0-9]{44,50}$/;
+// Bacen Pix API v2.11.0 — Pix Automático identifiers & alphanumeric ISPB
+const PIX_REC_ID_RE = /^R[RN][0-9A-Z]{8}\d{8}[a-zA-Z0-9]{11}$/;
+const PIX_SOLIC_REC_ID_RE = /^SC[0-9A-Z]{8}\d{8}[a-zA-Z0-9]{11}$/;
+const PIX_ISPB_RE = /^[0-9A-Z]{8}$/;
+const PIX_BATCH_ID_RE = /^\d{1,19}$/;
 
 export function isValidPixTxId(txid: string): boolean {
   return PIX_TXID_RE.test(txid);
@@ -152,6 +292,23 @@ export function isValidPixReceivedTxId(txid: string): boolean {
 
 export function isValidPixEndToEndId(e2eid: string): boolean {
   return PIX_E2EID_RE.test(e2eid);
+}
+
+export function isValidPixRecId(idRec: string): boolean {
+  return PIX_REC_ID_RE.test(idRec);
+}
+
+export function isValidPixSolicRecId(idSolicRec: string): boolean {
+  return PIX_SOLIC_REC_ID_RE.test(idSolicRec);
+}
+
+export function isValidPixIspb(ispb: string): boolean {
+  return PIX_ISPB_RE.test(ispb.trim().toUpperCase());
+}
+
+export function isValidPixBatchId(batchId: string | number): boolean {
+  const s = String(batchId).trim();
+  return PIX_BATCH_ID_RE.test(s) && s !== "0";
 }
 
 export function isValidCpf(value: string): boolean {
@@ -211,6 +368,34 @@ export function generateSandboxEndToEndId(ispb = "00000000", now = new Date()): 
   ].join("");
   const suffix = crypto.randomBytes(8).toString("hex").slice(0, 11);
   return `E${cleanIspb}${stamp}${suffix}`;
+}
+
+/**
+ * Generates a Bacen Pix Automático `idRec` (`R[R|N]<8-char ISPB><YYYYMMDD><11-char alnum>` = 29 chars).
+ * Uses `RR` when `politicaRetentativa` allows post-due retries (`PERMITE_3R_7D`), otherwise `RN`.
+ */
+export function generateSandboxRecId(
+  politicaRetentativa: "NAO_PERMITE" | "PERMITE_3R_7D" = "PERMITE_3R_7D",
+  ispb = "00000000",
+  now = new Date()
+): string {
+  const prefix = politicaRetentativa === "PERMITE_3R_7D" ? "RR" : "RN";
+  const cleanIspb = ispb.toUpperCase().replace(/[^0-9A-Z]/g, "").padEnd(8, "0").slice(0, 8);
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const datePart = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}`;
+  const suffix = crypto.randomBytes(8).toString("hex").slice(0, 11);
+  return `${prefix}${cleanIspb}${datePart}${suffix}`;
+}
+
+/**
+ * Generates a Bacen Pix Automático `idSolicRec` (`SC<8-char ISPB><YYYYMMDD><11-char alnum>` = 29 chars).
+ */
+export function generateSandboxSolicRecId(ispb = "00000000", now = new Date()): string {
+  const cleanIspb = ispb.toUpperCase().replace(/[^0-9A-Z]/g, "").padEnd(8, "0").slice(0, 8);
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const datePart = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}`;
+  const suffix = crypto.randomBytes(8).toString("hex").slice(0, 11);
+  return `SC${cleanIspb}${datePart}${suffix}`;
 }
 
 // --- EMVCo BR Code (Pix Copia e Cola) + CRC16-CCITT (0x1021 / 0xFFFF) ---

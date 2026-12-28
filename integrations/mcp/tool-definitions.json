@@ -947,6 +947,129 @@
       }
     },
     {
+      "name": "erp_pix_create_rec",
+      "description": "Creates a Bacen Pix v2.11.0 Pix Automático recurrence mandate (POST /rec) with alphanumeric CNPJ validation (IN RFB 2229/2024), optional recebedor.convenio, periodicidade, and retry policy (NAO_PERMITE | PERMITE_3R_7D).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "contrato",
+          "devedor",
+          "dataInicial",
+          "periodicidade"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "contrato": {
+            "type": "string",
+            "description": "Contract or subscription identifier (1..35 chars)."
+          },
+          "objeto": {
+            "type": "string",
+            "description": "Optional human-readable recurrence description (max 35 chars)."
+          },
+          "devedor": {
+            "type": "object",
+            "description": "Required debtor { nome, cpf | cnpj (supports alphanumeric CNPJ) }."
+          },
+          "dataInicial": {
+            "type": "string",
+            "description": "Estimated first payment date (YYYY-MM-DD)."
+          },
+          "dataFinal": {
+            "type": "string",
+            "description": "Optional end date (YYYY-MM-DD)."
+          },
+          "periodicidade": {
+            "type": "string",
+            "enum": [
+              "SEMANAL",
+              "MENSAL",
+              "TRIMESTRAL",
+              "SEMESTRAL",
+              "ANUAL"
+            ],
+            "description": "Recurrence billing frequency."
+          },
+          "valorRec": {
+            "type": "number",
+            "description": "Optional fixed recurring amount in BRL (mutually exclusive with valorMinimoRecebedor)."
+          },
+          "valorMinimoRecebedor": {
+            "type": "number",
+            "description": "Optional minimum amount floor in BRL (mutually exclusive with valorRec)."
+          },
+          "convenio": {
+            "type": "string",
+            "description": "Optional recebedor.convenio agreement code (max 60 chars)."
+          },
+          "politicaRetentativa": {
+            "type": "string",
+            "enum": [
+              "NAO_PERMITE",
+              "PERMITE_3R_7D"
+            ],
+            "description": "Post-due retry policy (default: NAO_PERMITE)."
+          }
+        }
+      }
+    },
+    {
+      "name": "erp_pix_schedule_cobr",
+      "description": "Schedules a Bacen Pix v2.11.0 Pix Automático recurring charge (PUT /cobr/{txid}) linked to an idRec, with ajusteDiaUtil, optional v2.11.0 Split Tributário (CBS + IBS via RTC), and valorLiquidoEstimado.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "idRec",
+          "valor",
+          "dataDeVencimento",
+          "recebedor"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "idRec": {
+            "type": "string",
+            "description": "29-character Bacen Pix Automático idRec (R[R|N]...)."
+          },
+          "txid": {
+            "type": "string",
+            "description": "Optional 26..35 alphanumeric txid."
+          },
+          "orderNumber": {
+            "type": "string",
+            "description": "Optional ERP order/contract reference for reconciliation."
+          },
+          "valor": {
+            "type": "number",
+            "description": "Recurring charge amount in BRL."
+          },
+          "dataDeVencimento": {
+            "type": "string",
+            "description": "Due date (YYYY-MM-DD)."
+          },
+          "ajusteDiaUtil": {
+            "type": "boolean",
+            "description": "Shift settlement date to next business day when due date is non-business (default: true)."
+          },
+          "infoAdicional": {
+            "type": "string",
+            "description": "Optional invoice note (max 140 chars)."
+          },
+          "recebedor": {
+            "type": "object",
+            "description": "Required receiver account { agencia?, conta, tipoConta: 'CORRENTE' | 'POUPANCA' | 'PAGAMENTO' }."
+          },
+          "autoTaxSplit": {
+            "type": "boolean",
+            "description": "Auto-populate v2.11.0 Split Tributario (CBS + IBS) via RTC bridge."
+          }
+        }
+      }
+    },
+    {
       "name": "erp_bling_situacoes",
       "description": "Discovers and caches account-specific Bling v3 module status IDs and names via GET /situacoes/modulos (essential because Bling order status IDs are customizable per account).",
       "inputSchema": {

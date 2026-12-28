@@ -699,6 +699,8 @@ export class AgentesChatService {
             "erp_mp_create_pix",
             "erp_pix_create_cob",
             "erp_pix_create_cobv",
+            "erp_pix_create_rec",
+            "erp_pix_schedule_cobr",
             "erp_pix_refund",
             "erp_whatsapp_send_text",
             "erp_whatsapp_notify_order",
@@ -777,6 +779,14 @@ export class AgentesChatService {
             groupBy: "groupKey",
             suggestedPrompt:
               "List unanswered Mercado Livre buyer questions using erp_ml_unanswered_questions, verify real SKU stock via erp_lookup_product_stock, draft accurate replies, and ask for human approval before calling erp_ml_answer_question.",
+          },
+          {
+            id: "pix-med-alert",
+            title: "Bacen Pix MED Dispute Alert (#financeiro)",
+            eventType: `${prefix}.pix.med_alert`,
+            groupBy: "tenantId",
+            suggestedPrompt:
+              "When an erp.pix.med_alert event arrives, inspect endToEndId, natureza (MED_FRAUDE/MED_OPERACIONAL), valor, and order reconciliation using erp_pix_status and erp_lookup_order_status, then post an urgent MED triage checklist in Portuguese.",
           },
         ],
       },

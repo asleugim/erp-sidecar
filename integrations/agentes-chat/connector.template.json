@@ -62,6 +62,8 @@
       "erp_mp_create_pix",
       "erp_pix_create_cob",
       "erp_pix_create_cobv",
+      "erp_pix_create_rec",
+      "erp_pix_schedule_cobr",
       "erp_pix_refund",
       "erp_whatsapp_send_text",
       "erp_whatsapp_notify_order",
