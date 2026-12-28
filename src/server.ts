@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { accessLogRoute, logErrorKind } from "./core/log-route.js";
+import { requestLogContext, shouldLog } from "./core/request-log-context.js";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SidecarConfig } from "./config.js";
@@ -107,6 +108,8 @@ export interface AccessLogEntry {
   level: "info" | "warn" | "error";
   msg: "http_request";
   requestId: string;
+  traceId: string;
+  spanId: string;
   method: string;
   path: string;
   status: number;
@@ -117,6 +120,8 @@ export interface AccessLogEntry {
 export type SidecarAppEnv = {
   Variables: {
     requestId: string;
+    traceId: string;
+    spanId: string;
     scopedTenantId?: string;
     isAdmin: boolean;
   };
@@ -430,11 +435,11 @@ export function createSidecarApp(
       options.onAccessLog(entry);
       return;
     }
-    if (config.logFormat === "silent") return;
+    if (config.logFormat === "silent" || !shouldLog(entry.level, config.logLevel)) return;
     if (config.logFormat === "pretty") {
       const tenantTag = entry.tenantId ? ` tenant=${entry.tenantId}` : "";
       console.log(
-        `[${entry.ts}] ${entry.method} ${entry.path} ${entry.status} ${entry.durationMs}ms req=${entry.requestId}${tenantTag}`
+        `[${entry.ts}] ${entry.method} ${entry.path} ${entry.status} ${entry.durationMs}ms req=${entry.requestId} trace=${entry.traceId} span=${entry.spanId}${tenantTag}`
       );
       return;
     }
@@ -446,9 +451,12 @@ export function createSidecarApp(
   app.use("*", async (c, next) => {
     const startMs = Date.now();
     const requestId = resolveRequestId(c.req.header("x-request-id"));
+    const logContext = requestLogContext(c.req.header("traceparent"));
     const method = c.req.method.toUpperCase();
     const path = c.req.path;
     c.set("requestId", requestId);
+    c.set("traceId", logContext.traceId);
+    c.set("spanId", logContext.spanId);
 
     if (method === "POST" || method === "PUT" || method === "PATCH") {
       const contentLengthHeader = c.req.header("content-length");
@@ -473,6 +481,7 @@ export function createSidecarApp(
             level: "warn",
             msg: "http_request",
             requestId,
+            ...logContext,
             method,
             path: accessLogRoute(c),
             status: 413,
@@ -507,6 +516,7 @@ export function createSidecarApp(
       level,
       msg: "http_request",
       requestId,
+      ...logContext,
       method,
       path: accessLogRoute(c),
       status,
@@ -517,13 +527,15 @@ export function createSidecarApp(
 
   app.onError((err, c) => {
     const requestId = c.get("requestId") || resolveRequestId(c.req.header("x-request-id"));
-    if (config.logFormat !== "silent") {
+    if (config.logFormat !== "silent" && shouldLog("error", config.logLevel)) {
       console.error(
         JSON.stringify({
           ts: new Date().toISOString(),
           level: "error",
           msg: "unhandled_http_error",
           requestId,
+          traceId: c.get("traceId"),
+          spanId: c.get("spanId"),
           method: c.req.method,
           path: accessLogRoute(c),
           error: logErrorKind(err),
