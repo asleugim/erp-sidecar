@@ -5,11 +5,21 @@ All notable changes to **ERP Sidecar** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [0.10.0] - 2026-12-28
+
+### Added
+- **Bacen Pix API v2.11.0 — Phase 2: Pix Automático, `/lotecobv`, MED Alerts & 7 Additional Brazilian PSP Presets (#42, closes #30)** (`src/providers/pix-psps.ts`, `src/modules/bacen-pix-service.ts`, `src/server.ts`, `src/modules/mcp-server.ts`, `src/modules/dashboard-ui.ts`, `src/storage/sqlite-store.ts`, `src/storage/postgres-store.ts`, `integrations/sql/postgres-supabase-schema.sql`, `NOTICE.md`):
+  - **Pix Automático (`/locrec`, `/rec`, `/solicrec`, `/cobr`):** full support for recurrence locations (`POST /locrec`, `GET /locrec/{id}`, `DELETE /locrec/{id}/idRec`), recurring mandates (`POST /rec`, `GET /rec`, `GET/PATCH /rec/{idRec}` with `recebedor.convenio`, mutually exclusive `valorRec`/`valorMinimoRecebedor`, `politicaRetentativa`, and IN RFB 2229/2024 alphanumeric CNPJ), consent requests (`POST /solicrec`, `GET/PATCH /solicrec/{idSolicRec}` with alphanumeric ISPB `^[0-9A-Z]{8}$` and `encerramento.rejeicao.codigo` incl. `AP15` / `motivo`), recurring charges (`POST/PUT/GET/PATCH /cobr` with `ajusteDiaUtil`, v2.11.0 Split Tributário via `RtcBridgeService`, and `POST /cobr/{txid}/retentativa/{data}` enforcing `PERMITE_3R_7D`), and official recurrence webhooks (`PUT /webhookrec`, `PUT /webhookcobr`, `POST /_sidecar/webhooks/pix/rec`, `POST /_sidecar/webhooks/pix/cobr`).
+  - **Batch Due-Date Charges (`/lotecobv`):** `PUT /lotecobv/{id}`, `PATCH /lotecobv/{id}`, `GET /lotecobv/{id}`, and `GET /lotecobv` with per-item `CRIADA`/`EM_PROCESSAMENTO`/`NEGADA` status tracking, automatic mirroring of valid items into `pix_charges`, and RFC 7807 `problema.violacoes[]` reporting.
+  - **7 New Brazilian PSP Presets (13 total):** **Sicredi** (`sicredi`), **Bradesco** (`bradesco`), **Santander** (`santander`), **BTG Pactual** (`btg`), **C6 Bank** (`c6`), **PagBank** (`pagbank`), and **Cora** (`cora`) with verified official docs URLs, OAuth2 auth styles, and expanded Bacen v2.11.0 scopes (zero proprietary bank SDKs bundled).
+  - **MED Alerts, MCP Tools & Web Console Sub-View:** `GET /pix?finalidadeMED=true` filtering (`/_sidecar/pix/received?finalidadeMED=true`, `/_sidecar/pix/med`, and sandbox simulator) with deduplicated MED alert forwarding to **OpenBot** (`erp.pix.med_alert`), **agentes.chat** (`erp.pix.med_alert`), and **Evolution API** (`EVOLUTION_ALERT_NUMBER`); 2 new MCP tools (`erp_pix_create_rec`, `erp_pix_schedule_cobr` — **46 total MCP tools**, covered by the Human-in-the-Loop Write Approval Gate); SQLite + PostgreSQL/Supabase parity (`pix_recurrences`, `pix_recurring_charges`, `pix_cobv_batches` — **26 tables with RLS**); and a **Pix Automático** sub-view in `/_sidecar/ui`.
+- **Expanded Verification Suite:** grew from 78 to **84 automated Vitest tests** covering Pix Automático, `/lotecobv`, live mocked Sicredi OAuth2/mTLS HTTP, MED alert deduplication, MCP lockstep, and PostgreSQL/Supabase RLS parity.
 
 ### Security
+- **Protected dynamic route values & exception messages in access/error logs (#41, part of #32 — thanks `@freezweb`):** access and unhandled-error logs now emit registered route templates instead of caller-controlled raw path segments and omit raw exception messages (`src/core/log-route.ts`, `src/server.ts`).
 
-- Access and unhandled-error logs use registered route templates instead of raw path values; exception messages are omitted from the error log.
+### Dependencies
+- Bumped `hono` from `5.0.3` to `5.0.5` in `package-lock.json` (#40).
 
 ## [0.9.0] - 2026-12-26
 

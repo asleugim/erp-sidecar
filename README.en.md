@@ -1,6 +1,6 @@
 # ERP Sidecar
 
-**Open-source (MIT) multi-ERP smart proxy, Banco Central do Brasil Pix API (`v2.11.0`) mTLS gateway, single-flight OAuth 2.0 (+ PKCE) token manager, zero-quota SQL/BI mirror, and native MCP server (44 tools) for Brazilian commerce, payments, and tax compliance infrastructure.**
+**Open-source (MIT) multi-ERP smart proxy, Banco Central do Brasil Pix API (`v2.11.0`) mTLS gateway, single-flight OAuth 2.0 (+ PKCE) token manager, zero-quota SQL/BI mirror, and native MCP server (46 tools) for Brazilian commerce, payments, and tax compliance infrastructure.**
 
 [![CI](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml/badge.svg)](https://github.com/asleugim/erp-sidecar/actions/workflows/codeql.yml)
@@ -125,7 +125,7 @@ const res = await sidecar.proxy.forward({
 │                                                                                          │
 │  Multi-ERP Presets   • Bling ERP v3 · Olist ERP v3 (formerly Tiny) · Conta Azul API v2   │
 │                                                                                          │
-│  Payments & Tax      • Bacen Pix API v2.11.0 (native mTLS, 6 PSPs, EMVCo, RTC Tax Split) │
+│  Payments & Tax      • Bacen Pix API v2.11.0 (native mTLS, 13 PSPs, Pix Automático)  │
 │                      • Mercado Pago (HMAC x-signature, idempotent PIX, reconciliation)   │
 │                      • Receita Federal RTC (NCM audit, 2026–2027 IBS/CBS, XSD, DANFSe)   │
 │                                                                                          │
@@ -147,7 +147,7 @@ const res = await sidecar.proxy.forward({
 | :--- | :--- | :--- |
 | **Multi-ERP Proxy & OAuth2** | Drop-in proxy (`/v3/*`, `/v1/*`, `/Api/v3/*`, `/public-api/v3/*`) for **Bling v3**, **Olist/Tiny v3**, and **Conta Azul v2**; single-flight refresh lock; per-tenant pacing; 5-step Bling homologation runner (`x-bling-homologacao`) | `/v3/*`, `/v1/*`, `/_sidecar/oauth/authorize`, `/_sidecar/oauth/revoke` |
 | **Conta Azul API v2** | SPA hash OAuth (`#/oauth/authorize`), raw-byte `X-CA-Signature-256` webhooks (24h `dual-v1` rotation + `±5m` replay guard), bank reconciliation summary (`conciliacoes_pendentes`), sync `201` entries, and auto-chunked `<= 15d` NFS-e | `/_sidecar/webhooks/conta-azul`, `/_sidecar/conta-azul/financial-summary`, `/_sidecar/conta-azul/nfse` |
-| **Bacen Pix API (`v2.11.0`)** | Multi-PSP proxy (`generic-bacen`, `efi`, `inter`, `bb`, `sicoob`, `itau`) with native `node:https` mTLS, OAuth2 lock, RFC 7807 errors, EMVCo BR Code (CRC16-CCITT), **alphanumeric CNPJ** (`IN RFB 2229/2024`), **RTC Tax Split (`cob.tributo`)**, and `pix[]`/`cobs[]`/`cobsv[]` webhooks | `/_sidecar/pix/cob`, `/_sidecar/pix/cobv`, `/_sidecar/pix/received`, `/_sidecar/webhooks/pix` |
+| **Bacen Pix API (`v2.11.0`)** | Multi-PSP proxy (13 presets: `generic-bacen`, `efi`, `inter`, `bb`, `sicoob`, `itau`, `sicredi`, `bradesco`, `santander`, `btg`, `c6`, `pagbank`, `cora`) with native `node:https` mTLS, OAuth2 lock, RFC 7807 errors, EMVCo BR Code (CRC16-CCITT), **alphanumeric CNPJ** (`IN RFB 2229/2024`), **RTC Tax Split (`cob.tributo`)**, **Pix Automático** (`/rec`, `/solicrec`, `/cobr`, `/locrec`), `/lotecobv` batch invoicing, **MED** alerts (`finalidadeMED`), and `pix[]`/`cobs[]`/`cobsv[]`/`recs[]`/`cobsr[]` webhooks | `/_sidecar/pix/cob`, `/_sidecar/pix/cobv`, `/_sidecar/pix/rec`, `/_sidecar/pix/cobr`, `/_sidecar/pix/lotecobv`, `/_sidecar/pix/med`, `/_sidecar/webhooks/pix` |
 | **Zero-Quota SQL / BI Mirror** | Incremental sync (`dataAlteracaoInicial` with `<= 360d` chunking), Accounts Payable/Receivable (`vw_cashflow_daily`), Daily Sales (`vw_sales_daily`), Low Stock, and Payment Reconciliation (`vw_payment_reconciliation`) on **SQLite** or **PostgreSQL / Supabase (RLS)** | `/_sidecar/sync/run`, `/_sidecar/bi/summary`, `/_sidecar/bi/cashflow`, `/_sidecar/bi/low-stock` |
 | **Tax Reform (RFB RTC)** | Optional HTTP bridge to Receita Federal's MIT calculators (`github.com/ReceitaFederal`): NCM catalog audit, 2026/2027 IBS/CBS simulator, Unified Tax Base, XML/XSD validation, and DANFSe PDF generation | `/_sidecar/rtc/audit-catalog`, `/_sidecar/rtc/simulate`, `/_sidecar/rtc/danfse` |
 | **Mercado Pago** | Official HMAC `x-signature` manifest verification, automatic `X-Idempotency-Key` PIX & refunds, `429 Retry-After` retries, and ERP order reconciliation | `/_sidecar/webhooks/mercadopago`, `/_sidecar/mercadopago/reconciliation`, `/_sidecar/mercadopago/pix` |
@@ -165,7 +165,7 @@ const res = await sidecar.proxy.forward({
 | Command | Description |
 | :--- | :--- |
 | `erp-sidecar start` | Starts the HTTP gateway, ERP reverse proxy, webhooks, Web Console (`/_sidecar/ui`), and Streamable HTTP MCP (`/_sidecar/mcp`) |
-| `erp-sidecar mcp` | Runs the native MCP server over `stdio` (44 tools + 3 resources + 4 prompts) |
+| `erp-sidecar mcp` | Runs the native MCP server over `stdio` (46 tools + 3 resources + 4 prompts) |
 | `erp-sidecar doctor` | Non-destructive diagnostics for config, security hardening, DB schema, OAuth2 token lifetimes, and mTLS cert expiry (`--json`, `--tenant`) |
 | `erp-sidecar privacy prune` | Prunes expired webhooks, WhatsApp messages, and OpenBot/agentes.chat deliveries per LGPD retention TTL (`--dry-run`, `--tenant`, `--json`) |
 | `erp-sidecar sync` | Runs one-shot full or incremental sync into SQLite or PostgreSQL/Supabase |
@@ -178,7 +178,7 @@ const res = await sidecar.proxy.forward({
 
 ## Native MCP Server
 
-ERP Sidecar includes a built-in **Model Context Protocol (MCP)** server supporting both **`stdio`** and **Streamable HTTP (`POST /_sidecar/mcp`)**, published in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, exposing **44 rate-safe tools** (designed to query the local SQL mirror first), **3 resources**, **4 MCP Prompts** (`prompts/list`, `prompts/get`), a **Human-in-the-Loop Write Approval Gate** (`SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES=true`), and **MCP PII Masking Mode** (`SIDECAR_MCP_MASK_PII=true`).
+ERP Sidecar includes a built-in **Model Context Protocol (MCP)** server supporting both **`stdio`** and **Streamable HTTP (`POST /_sidecar/mcp`)**, published in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)**, exposing **46 rate-safe tools** (designed to query the local SQL mirror first), **3 resources**, **4 MCP Prompts** (`prompts/list`, `prompts/get`), a **Human-in-the-Loop Write Approval Gate** (`SIDECAR_MCP_REQUIRE_APPROVAL_FOR_WRITES=true`), and **MCP PII Masking Mode** (`SIDECAR_MCP_MASK_PII=true`).
 
 Works out of the box with **Claude Desktop**, **Claude Code**, **Codex CLI**, **Grok Build** *(formerly Cursor)*, **OpenBot**, **agentes.chat**, and **Antigravity**.
 
@@ -225,9 +225,9 @@ For Streamable HTTP with environment-backed authentication (`bearer_token_env_va
 
 - **Fail-Closed `live` Mode:** enforces `SIDECAR_ADMIN_KEY` or tenant-scoped keys (`SIDECAR_TENANT_KEYS`) plus optional tenant allowlists (`SIDECAR_ALLOWED_TENANTS`), preventing cross-tenant access and protecting global operational routes (`403`).
 - **Secrets Protection in Transit & at Rest:** OAuth2 tokens encrypted with **AES-256-GCM + `scrypt`** (`SIDECAR_ENCRYPTION_KEY`); webhook tokens accepted **strictly via HTTP headers** (`?token=` query strings rejected with `400`); strict mTLS (`rejectUnauthorized: true`) with secret redaction across logs and `doctor`.
-- **PostgreSQL / Supabase RLS:** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) enables `ROW LEVEL SECURITY` across all 24 tables and supports Supavisor Transaction Pooler (`6543`).
+- **PostgreSQL / Supabase RLS:** [integrations/sql/postgres-supabase-schema.sql](./integrations/sql/postgres-supabase-schema.sql) enables `ROW LEVEL SECURITY` across all 26 tables and supports Supavisor Transaction Pooler (`6543`).
 - **LGPD Compliance (Brazil Law 13.709/2018):** deterministic DSAR anonymization (`POST /_sidecar/privacy/anonymize`, strictly behind `SIDECAR_ADMIN_KEY`), configurable retention TTL pruning (`erp-sidecar privacy prune`), immutable audit logging (SHA-256 subject digest only, zero erased PII), and LLM-safe PII masking (`SIDECAR_MCP_MASK_PII=true`).
-- **Verifiable Release Pipeline:** keyless npm **OIDC Trusted Publishing + SLSA Provenance**, **Sigstore Cosign** signed release artifacts, `sha256`-pinned Docker base image, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, property-based fuzzing (`fast-check`), and **78 automated tests**.
+- **Verifiable Release Pipeline:** keyless npm **OIDC Trusted Publishing + SLSA Provenance**, **Sigstore Cosign** signed release artifacts, `sha256`-pinned Docker base image, **CodeQL**, **OpenSSF Scorecard**, **OpenSSF Best Practices**, **Socket Security**, property-based fuzzing (`fast-check`), and **84 automated tests**.
 
 For vulnerability disclosures, see [SECURITY.md](./SECURITY.md).
 
@@ -249,7 +249,7 @@ For vulnerability disclosures, see [SECURITY.md](./SECURITY.md).
 Contributions are welcome! Read [CONTRIBUTING.md](./CONTRIBUTING.md), [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), and [CHANGELOG.md](./CHANGELOG.md).
 
 Active roadmap areas (see [open issues](https://github.com/asleugim/erp-sidecar/issues)):
-- **Bacen Pix API — Phase 2 ([#30](https://github.com/asleugim/erp-sidecar/issues/30)):** Pix Automático (`/rec`, `/solicrec`, `/cobr`), `/lotecobv` batch invoicing, MED alerts (`finalidadeMED`), and additional PSP presets (Sicredi, Bradesco, Santander, BTG, C6/PagBank/Cora).
+- **OpenTelemetry Observability ([#32](https://github.com/asleugim/erp-sidecar/issues/32)):** opt-in OTLP/HTTP distributed tracing (`traceparent`), trace-correlated structured JSON logs, and centralized secret/PII redaction.
 - **Additional ERP presets:** Omie, Sankhya, Totvs/Protheus, ERPNext.
 - **Distributed adapters:** Redis/Valkey rate-limiting and multi-replica cache backends.
 
