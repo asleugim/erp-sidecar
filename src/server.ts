@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { accessLogRoute, logErrorKind } from "./core/log-route.js";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SidecarConfig } from "./config.js";
@@ -432,7 +433,7 @@ export function createSidecarApp(
             msg: "http_request",
             requestId,
             method,
-            path,
+            path: accessLogRoute(c),
             status: 413,
             durationMs,
             tenantId: c.req.header("x-tenant-id") ? resolveTenantId(c) : undefined,
@@ -466,7 +467,7 @@ export function createSidecarApp(
       msg: "http_request",
       requestId,
       method,
-      path,
+      path: accessLogRoute(c),
       status,
       durationMs,
       ...(resolvedTenant ? { tenantId: resolvedTenant } : {}),
@@ -483,8 +484,8 @@ export function createSidecarApp(
           msg: "unhandled_http_error",
           requestId,
           method: c.req.method,
-          path: c.req.path,
-          error: errorMessage(err),
+          path: accessLogRoute(c),
+          error: logErrorKind(err),
         })
       );
     }

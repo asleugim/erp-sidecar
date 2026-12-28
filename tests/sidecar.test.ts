@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs, { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APP_MINOR_LABEL,
   APP_VERSION,
@@ -4670,6 +4670,28 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
       expect(erpCheck?.details?.otherStoredTokensCount).toBe(0);
     } finally {
       store.close();
+    }
+  });
+
+  it("keeps dynamic path values and exception messages out of access and error logs", async () => {
+    const logs: AccessLogEntry[] = [];
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const rt = await createTestRuntime({ logFormat: "json" }, { onAccessLog: entry => logs.push(entry) });
+      rt.app.get("/test/:token", () => { throw new Error("sensitive-error-value"); });
+      const response = await rt.app.request("/test/sensitive-path-value?token=sensitive-query-value");
+      expect(response.status).toBe(500);
+      expect(logs.at(-1)?.path).toBe("/test/:token");
+      expect(JSON.stringify(logs)).not.toContain("sensitive-path-value");
+      expect(JSON.stringify(errors.mock.calls)).not.toContain("sensitive-error-value");
+      expect(JSON.stringify(errors.mock.calls)).not.toContain("sensitive-path-value");
+      await rt.app.request("/v3/pedidos/sensitive-proxy-id");
+      expect(logs.at(-1)?.path).toBe("/v3/*");
+      expect(JSON.stringify(logs)).not.toContain("sensitive-proxy-id");
+      await rt.app.request("/unknown/sensitive-unmatched-value");
+      expect(logs.at(-1)?.path).toBe("[unmatched]");
+    } finally {
+      errors.mockRestore();
     }
   });
 
