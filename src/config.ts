@@ -212,6 +212,7 @@ const configSchema = z.object({
   ),
   shutdownTimeoutMs: numberFromEnv(15000).pipe(z.number().int().min(1000).max(120000)),
   logFormat: z.enum(["json", "pretty", "silent"]).default("json"),
+  logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
 });
 
 export type SidecarConfig = z.infer<typeof configSchema>;
@@ -692,6 +693,7 @@ export function loadConfig(
       (env.NODE_ENV === "test" || env.VITEST || process.env.VITEST
         ? "silent"
         : "json"),
+    logLevel: overrides.logLevel ?? env.LOG_LEVEL ?? "info",
   };
 
   return configSchema.parse(raw);
