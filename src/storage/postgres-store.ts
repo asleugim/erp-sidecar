@@ -21,6 +21,9 @@ import type {
   McpPendingApprovalRecord,
   OpenBotDeliveryRecord,
   PixChargeRecord,
+  PixCobVBatchRecord,
+  PixRecurrenceRecord,
+  PixRecurringChargeRecord,
   PrivacyAuditAction,
   PrivacyAuditRecord,
   RetentionPruneInput,
@@ -421,6 +424,79 @@ export class PostgresStore implements StorageAdapter {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_pix_charges_order ON pix_charges (tenant_id, order_number)`,
       `CREATE INDEX IF NOT EXISTS idx_pix_charges_status ON pix_charges (tenant_id, status, updated_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS pix_recurrences (
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        id_rec TEXT NOT NULL,
+        psp TEXT NOT NULL DEFAULT 'generic-bacen',
+        status TEXT NOT NULL DEFAULT 'CRIADA',
+        contract_id TEXT NOT NULL DEFAULT '',
+        contract_object TEXT NOT NULL DEFAULT '',
+        convenio TEXT NOT NULL DEFAULT '',
+        periodicidade TEXT NOT NULL DEFAULT 'MENSAL',
+        start_date TEXT NOT NULL DEFAULT '',
+        end_date TEXT NOT NULL DEFAULT '',
+        fixed_amount NUMERIC(14, 2),
+        min_amount NUMERIC(14, 2),
+        retry_policy TEXT NOT NULL DEFAULT 'NAO_PERMITE',
+        debtor_document TEXT NOT NULL DEFAULT '',
+        debtor_name TEXT NOT NULL DEFAULT '',
+        payer_ispb TEXT NOT NULL DEFAULT '',
+        loc_id BIGINT,
+        location_url TEXT NOT NULL DEFAULT '',
+        solic_rec_id TEXT NOT NULL DEFAULT '',
+        solic_rec_status TEXT NOT NULL DEFAULT '',
+        rejection_code TEXT NOT NULL DEFAULT '',
+        rejection_reason TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, id_rec)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_recurrences_status ON pix_recurrences (tenant_id, status, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_recurrences_contract ON pix_recurrences (tenant_id, contract_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_recurrences_solic ON pix_recurrences (tenant_id, solic_rec_id)`,
+      `CREATE TABLE IF NOT EXISTS pix_recurring_charges (
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        txid TEXT NOT NULL,
+        id_rec TEXT NOT NULL,
+        psp TEXT NOT NULL DEFAULT 'generic-bacen',
+        status TEXT NOT NULL DEFAULT 'CRIADA',
+        order_number TEXT NOT NULL DEFAULT '',
+        due_date TEXT NOT NULL DEFAULT '',
+        adjust_business_day BOOLEAN NOT NULL DEFAULT TRUE,
+        amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        cbs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        ibs_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        estimated_net_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        fiscal_access_key TEXT NOT NULL DEFAULT '',
+        attempts_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_status TEXT NOT NULL DEFAULT '',
+        last_rejection_code TEXT NOT NULL DEFAULT '',
+        last_rejection_desc TEXT NOT NULL DEFAULT '',
+        last_settlement_date TEXT NOT NULL DEFAULT '',
+        end_to_end_id TEXT NOT NULL DEFAULT '',
+        raw_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, txid)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_recurring_charges_rec ON pix_recurring_charges (tenant_id, id_rec, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_recurring_charges_status ON pix_recurring_charges (tenant_id, status, updated_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS pix_cobv_batches (
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        batch_id TEXT NOT NULL,
+        psp TEXT NOT NULL DEFAULT 'generic-bacen',
+        description TEXT NOT NULL DEFAULT '',
+        total_items INTEGER NOT NULL DEFAULT 0,
+        created_items INTEGER NOT NULL DEFAULT 0,
+        processing_items INTEGER NOT NULL DEFAULT 0,
+        denied_items INTEGER NOT NULL DEFAULT 0,
+        raw_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (tenant_id, batch_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_pix_cobv_batches_updated ON pix_cobv_batches (tenant_id, updated_at DESC)`,
       `CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
         id TEXT PRIMARY KEY,
         tenant_id TEXT NOT NULL,
@@ -2164,6 +2240,290 @@ export class PostgresStore implements StorageAdapter {
     return res.rows.map(mapPgPixCharge);
   }
 
+  // --- Bacen Pix API v2.11.0 Phase 2 (Pix Automático & Batch /lotecobv) ---
+
+  async upsertPixRecurrence(record: PixRecurrenceRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO pix_recurrences (
+         tenant_id, id_rec, psp, status, contract_id, contract_object, convenio,
+         periodicidade, start_date, end_date, fixed_amount, min_amount, retry_policy,
+         debtor_document, debtor_name, payer_ispb, loc_id, location_url,
+         solic_rec_id, solic_rec_status, rejection_code, rejection_reason,
+         raw_json, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25)
+       ON CONFLICT (tenant_id, id_rec) DO UPDATE SET
+         psp = EXCLUDED.psp,
+         status = EXCLUDED.status,
+         contract_id = CASE WHEN EXCLUDED.contract_id <> '' THEN EXCLUDED.contract_id ELSE pix_recurrences.contract_id END,
+         contract_object = CASE WHEN EXCLUDED.contract_object <> '' THEN EXCLUDED.contract_object ELSE pix_recurrences.contract_object END,
+         convenio = CASE WHEN EXCLUDED.convenio <> '' THEN EXCLUDED.convenio ELSE pix_recurrences.convenio END,
+         periodicidade = CASE WHEN EXCLUDED.periodicidade <> '' THEN EXCLUDED.periodicidade ELSE pix_recurrences.periodicidade END,
+         start_date = CASE WHEN EXCLUDED.start_date <> '' THEN EXCLUDED.start_date ELSE pix_recurrences.start_date END,
+         end_date = CASE WHEN EXCLUDED.end_date <> '' THEN EXCLUDED.end_date ELSE pix_recurrences.end_date END,
+         fixed_amount = COALESCE(EXCLUDED.fixed_amount, pix_recurrences.fixed_amount),
+         min_amount = COALESCE(EXCLUDED.min_amount, pix_recurrences.min_amount),
+         retry_policy = CASE WHEN EXCLUDED.retry_policy <> '' THEN EXCLUDED.retry_policy ELSE pix_recurrences.retry_policy END,
+         debtor_document = CASE WHEN EXCLUDED.debtor_document <> '' THEN EXCLUDED.debtor_document ELSE pix_recurrences.debtor_document END,
+         debtor_name = CASE WHEN EXCLUDED.debtor_name <> '' THEN EXCLUDED.debtor_name ELSE pix_recurrences.debtor_name END,
+         payer_ispb = CASE WHEN EXCLUDED.payer_ispb <> '' THEN EXCLUDED.payer_ispb ELSE pix_recurrences.payer_ispb END,
+         loc_id = COALESCE(EXCLUDED.loc_id, pix_recurrences.loc_id),
+         location_url = CASE WHEN EXCLUDED.location_url <> '' THEN EXCLUDED.location_url ELSE pix_recurrences.location_url END,
+         solic_rec_id = CASE WHEN EXCLUDED.solic_rec_id <> '' THEN EXCLUDED.solic_rec_id ELSE pix_recurrences.solic_rec_id END,
+         solic_rec_status = CASE WHEN EXCLUDED.solic_rec_status <> '' THEN EXCLUDED.solic_rec_status ELSE pix_recurrences.solic_rec_status END,
+         rejection_code = CASE WHEN EXCLUDED.rejection_code <> '' THEN EXCLUDED.rejection_code ELSE pix_recurrences.rejection_code END,
+         rejection_reason = CASE WHEN EXCLUDED.rejection_reason <> '' THEN EXCLUDED.rejection_reason ELSE pix_recurrences.rejection_reason END,
+         raw_json = EXCLUDED.raw_json,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        record.tenantId,
+        record.idRec,
+        record.psp,
+        record.status,
+        record.contractId,
+        record.contractObject,
+        record.convenio,
+        record.periodicidade,
+        record.startDate,
+        record.endDate,
+        record.fixedAmount,
+        record.minAmount,
+        record.retryPolicy,
+        record.debtorDocument,
+        record.debtorName,
+        record.payerIspb,
+        record.locId,
+        record.locationUrl,
+        record.solicRecId,
+        record.solicRecStatus,
+        record.rejectionCode,
+        record.rejectionReason,
+        record.rawJson,
+        new Date(record.createdAt).toISOString(),
+        new Date(record.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getPixRecurrence(tenantId: string, idRec: string): Promise<PixRecurrenceRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_recurrences WHERE tenant_id = $1 AND id_rec = $2`,
+      [tenantId, idRec.trim()]
+    );
+    const row = res.rows[0];
+    return row ? mapPgPixRecurrence(row) : null;
+  }
+
+  async getPixRecurrenceBySolicRecId(
+    tenantId: string,
+    solicRecId: string
+  ): Promise<PixRecurrenceRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_recurrences WHERE tenant_id = $1 AND solic_rec_id = $2 LIMIT 1`,
+      [tenantId, solicRecId.trim()]
+    );
+    const row = res.rows[0];
+    return row ? mapPgPixRecurrence(row) : null;
+  }
+
+  async listPixRecurrences(
+    tenantId: string,
+    filters: {
+      status?: string;
+      contractId?: string;
+      convenio?: string;
+      limit?: number;
+    } = {}
+  ): Promise<PixRecurrenceRecord[]> {
+    const clauses: string[] = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.status) {
+      params.push(filters.status.trim().toUpperCase());
+      clauses.push(`status = $${params.length}`);
+    }
+    if (filters.contractId) {
+      params.push(filters.contractId.trim());
+      clauses.push(`contract_id = $${params.length}`);
+    }
+    if (filters.convenio) {
+      params.push(filters.convenio.trim());
+      clauses.push(`convenio = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_recurrences
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY updated_at DESC, id_rec DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows.map(mapPgPixRecurrence);
+  }
+
+  async upsertPixRecurringCharge(record: PixRecurringChargeRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO pix_recurring_charges (
+         tenant_id, txid, id_rec, psp, status, order_number, due_date,
+         adjust_business_day, amount, cbs_amount, ibs_amount, estimated_net_amount,
+         fiscal_access_key, attempts_count, last_attempt_status, last_rejection_code,
+         last_rejection_desc, last_settlement_date, end_to_end_id, raw_json,
+         created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, $22)
+       ON CONFLICT (tenant_id, txid) DO UPDATE SET
+         id_rec = CASE WHEN EXCLUDED.id_rec <> '' THEN EXCLUDED.id_rec ELSE pix_recurring_charges.id_rec END,
+         psp = EXCLUDED.psp,
+         status = EXCLUDED.status,
+         order_number = CASE WHEN EXCLUDED.order_number <> '' THEN EXCLUDED.order_number ELSE pix_recurring_charges.order_number END,
+         due_date = CASE WHEN EXCLUDED.due_date <> '' THEN EXCLUDED.due_date ELSE pix_recurring_charges.due_date END,
+         adjust_business_day = EXCLUDED.adjust_business_day,
+         amount = CASE WHEN EXCLUDED.amount > 0 THEN EXCLUDED.amount ELSE pix_recurring_charges.amount END,
+         cbs_amount = EXCLUDED.cbs_amount,
+         ibs_amount = EXCLUDED.ibs_amount,
+         estimated_net_amount = EXCLUDED.estimated_net_amount,
+         fiscal_access_key = CASE WHEN EXCLUDED.fiscal_access_key <> '' THEN EXCLUDED.fiscal_access_key ELSE pix_recurring_charges.fiscal_access_key END,
+         attempts_count = EXCLUDED.attempts_count,
+         last_attempt_status = EXCLUDED.last_attempt_status,
+         last_rejection_code = EXCLUDED.last_rejection_code,
+         last_rejection_desc = EXCLUDED.last_rejection_desc,
+         last_settlement_date = EXCLUDED.last_settlement_date,
+         end_to_end_id = CASE WHEN EXCLUDED.end_to_end_id <> '' THEN EXCLUDED.end_to_end_id ELSE pix_recurring_charges.end_to_end_id END,
+         raw_json = EXCLUDED.raw_json,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        record.tenantId,
+        record.txid,
+        record.idRec,
+        record.psp,
+        record.status,
+        record.orderNumber,
+        record.dueDate,
+        record.adjustBusinessDay,
+        record.amount,
+        record.cbsAmount,
+        record.ibsAmount,
+        record.estimatedNetAmount,
+        record.fiscalAccessKey,
+        record.attemptsCount,
+        record.lastAttemptStatus,
+        record.lastRejectionCode,
+        record.lastRejectionDesc,
+        record.lastSettlementDate,
+        record.endToEndId,
+        record.rawJson,
+        new Date(record.createdAt).toISOString(),
+        new Date(record.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getPixRecurringCharge(
+    tenantId: string,
+    txid: string
+  ): Promise<PixRecurringChargeRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_recurring_charges WHERE tenant_id = $1 AND txid = $2`,
+      [tenantId, txid.trim()]
+    );
+    const row = res.rows[0];
+    return row ? mapPgPixRecurringCharge(row) : null;
+  }
+
+  async listPixRecurringCharges(
+    tenantId: string,
+    filters: {
+      idRec?: string;
+      status?: string;
+      limit?: number;
+    } = {}
+  ): Promise<PixRecurringChargeRecord[]> {
+    const clauses: string[] = ["tenant_id = $1"];
+    const params: unknown[] = [tenantId];
+
+    if (filters.idRec) {
+      params.push(filters.idRec.trim());
+      clauses.push(`id_rec = $${params.length}`);
+    }
+    if (filters.status) {
+      params.push(filters.status.trim().toUpperCase());
+      clauses.push(`status = $${params.length}`);
+    }
+
+    const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_recurring_charges
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY updated_at DESC, txid DESC
+       LIMIT $${params.length}`,
+      params
+    );
+    return res.rows.map(mapPgPixRecurringCharge);
+  }
+
+  async upsertPixCobVBatch(record: PixCobVBatchRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO pix_cobv_batches (
+         tenant_id, batch_id, psp, description, total_items,
+         created_items, processing_items, denied_items, raw_json,
+         created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+       ON CONFLICT (tenant_id, batch_id) DO UPDATE SET
+         psp = EXCLUDED.psp,
+         description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description ELSE pix_cobv_batches.description END,
+         total_items = EXCLUDED.total_items,
+         created_items = EXCLUDED.created_items,
+         processing_items = EXCLUDED.processing_items,
+         denied_items = EXCLUDED.denied_items,
+         raw_json = EXCLUDED.raw_json,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        record.tenantId,
+        record.batchId,
+        record.psp,
+        record.description,
+        record.totalItems,
+        record.createdItems,
+        record.processingItems,
+        record.deniedItems,
+        record.rawJson,
+        new Date(record.createdAt).toISOString(),
+        new Date(record.updatedAt).toISOString(),
+      ]
+    );
+  }
+
+  async getPixCobVBatch(tenantId: string, batchId: string): Promise<PixCobVBatchRecord | null> {
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_cobv_batches WHERE tenant_id = $1 AND batch_id = $2`,
+      [tenantId, batchId.trim()]
+    );
+    const row = res.rows[0];
+    return row ? mapPgPixCobVBatch(row) : null;
+  }
+
+  async listPixCobVBatches(tenantId: string, limit = 50): Promise<PixCobVBatchRecord[]> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const res = await this.pool.query(
+      `SELECT *, raw_json::TEXT AS raw_json_text
+       FROM pix_cobv_batches
+       WHERE tenant_id = $1
+       ORDER BY updated_at DESC, batch_id DESC
+       LIMIT $2`,
+      [tenantId, safeLimit]
+    );
+    return res.rows.map(mapPgPixCobVBatch);
+  }
+
   // --- MCP Human-in-the-Loop Write Approval Gate & Audit Log ---
 
   async insertMcpApproval(record: McpPendingApprovalRecord): Promise<void> {
@@ -2538,6 +2898,32 @@ export class PostgresStore implements StorageAdapter {
       }
     }
 
+    // 4b. pix_recurrences (preserves fixed_amount, status, contract_id while scrubbing debtor PII)
+    const pixRecRes = await this.pool.query(
+      `SELECT id_rec, debtor_document, debtor_name, raw_json::TEXT AS raw_json_text
+       FROM pix_recurrences WHERE tenant_id = $1`,
+      [tenantId]
+    );
+    for (const row of pixRecRes.rows) {
+      const rowDoc = normalizeDocumentDigits(String(row.debtor_document ?? ""));
+      if (rowDoc !== "" && docDigitsSet.has(rowDoc)) {
+        const debtorName = String(row.debtor_name ?? "").trim();
+        if (debtorName) matchedNames.add(debtorName);
+        const scrubbed = scrubRawJsonForLgpd(
+          serializeJsonb(row.raw_json_text ?? row.raw_json),
+          expandedTarget,
+          namesArray()
+        );
+        await this.pool.query(
+          `UPDATE pix_recurrences
+           SET debtor_document = '', debtor_name = $1, raw_json = $2::jsonb
+           WHERE tenant_id = $3 AND id_rec = $4`,
+          [target.anonymizedLabel, scrubbed, tenantId, String(row.id_rec)]
+        );
+        counts.pixCharges++;
+      }
+    }
+
     // 5. whatsapp_messages
     const waRes = await this.pool.query(
       `SELECT id, remote_jid, phone, order_number, raw_json::TEXT AS raw_json_text
@@ -2850,6 +3236,79 @@ function mapPgPixCharge(r: Record<string, unknown>): PixChargeRecord {
     locationUrl: String(r.location_url),
     pixCopiaECola: String(r.pix_copia_e_cola),
     endToEndId: String(r.end_to_end_id),
+    rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+    createdAt: toEpochMs(r.created_at),
+    updatedAt: toEpochMs(r.updated_at),
+  };
+}
+
+function mapPgPixRecurrence(r: Record<string, unknown>): PixRecurrenceRecord {
+  return {
+    tenantId: String(r.tenant_id),
+    idRec: String(r.id_rec),
+    psp: String(r.psp),
+    status: String(r.status),
+    contractId: String(r.contract_id),
+    contractObject: String(r.contract_object),
+    convenio: String(r.convenio),
+    periodicidade: String(r.periodicidade),
+    startDate: String(r.start_date),
+    endDate: String(r.end_date),
+    fixedAmount: r.fixed_amount === null || r.fixed_amount === undefined ? null : Number(r.fixed_amount),
+    minAmount: r.min_amount === null || r.min_amount === undefined ? null : Number(r.min_amount),
+    retryPolicy: String(r.retry_policy),
+    debtorDocument: String(r.debtor_document),
+    debtorName: String(r.debtor_name),
+    payerIspb: String(r.payer_ispb),
+    locId: r.loc_id === null || r.loc_id === undefined ? null : Number(r.loc_id),
+    locationUrl: String(r.location_url),
+    solicRecId: String(r.solic_rec_id),
+    solicRecStatus: String(r.solic_rec_status),
+    rejectionCode: String(r.rejection_code),
+    rejectionReason: String(r.rejection_reason),
+    rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+    createdAt: toEpochMs(r.created_at),
+    updatedAt: toEpochMs(r.updated_at),
+  };
+}
+
+function mapPgPixRecurringCharge(r: Record<string, unknown>): PixRecurringChargeRecord {
+  return {
+    tenantId: String(r.tenant_id),
+    txid: String(r.txid),
+    idRec: String(r.id_rec),
+    psp: String(r.psp),
+    status: String(r.status),
+    orderNumber: String(r.order_number),
+    dueDate: String(r.due_date),
+    adjustBusinessDay: Boolean(r.adjust_business_day),
+    amount: Number(r.amount),
+    cbsAmount: Number(r.cbs_amount),
+    ibsAmount: Number(r.ibs_amount),
+    estimatedNetAmount: Number(r.estimated_net_amount),
+    fiscalAccessKey: String(r.fiscal_access_key),
+    attemptsCount: Number(r.attempts_count),
+    lastAttemptStatus: String(r.last_attempt_status),
+    lastRejectionCode: String(r.last_rejection_code),
+    lastRejectionDesc: String(r.last_rejection_desc),
+    lastSettlementDate: String(r.last_settlement_date),
+    endToEndId: String(r.end_to_end_id),
+    rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
+    createdAt: toEpochMs(r.created_at),
+    updatedAt: toEpochMs(r.updated_at),
+  };
+}
+
+function mapPgPixCobVBatch(r: Record<string, unknown>): PixCobVBatchRecord {
+  return {
+    tenantId: String(r.tenant_id),
+    batchId: String(r.batch_id),
+    psp: String(r.psp),
+    description: String(r.description),
+    totalItems: Number(r.total_items),
+    createdItems: Number(r.created_items),
+    processingItems: Number(r.processing_items),
+    deniedItems: Number(r.denied_items),
     rawJson: String(r.raw_json_text ?? r.raw_json ?? "{}"),
     createdAt: toEpochMs(r.created_at),
     updatedAt: toEpochMs(r.updated_at),

@@ -14,7 +14,13 @@ import type {
 } from "../storage/types.js";
 import { APP_VERSION } from "../version.js";
 import type { AssistService } from "./assist-service.js";
-import type { BacenPixDebtorInput, BacenPixService } from "./bacen-pix-service.js";
+import type {
+  BacenPixDebtorInput,
+  BacenPixService,
+  PixRecPeriodicidade,
+  PixRecReceiverAccountType,
+  PixRecRetryPolicy,
+} from "./bacen-pix-service.js";
 import type { ContaAzulService } from "./conta-azul-service.js";
 import type { EvolutionApiService } from "./evolution-service.js";
 import type { MercadoLivreService } from "./mercadolivre-service.js";
@@ -140,6 +146,8 @@ export const WRITE_APPROVAL_MCP_TOOLS = new Set([
   "erp_agentes_chat_send_digest",
   "erp_pix_create_cob",
   "erp_pix_create_cobv",
+  "erp_pix_create_rec",
+  "erp_pix_schedule_cobr",
   "erp_pix_refund",
   "erp_ca_cobranca_create",
 ]);
@@ -877,6 +885,75 @@ const MCP_TOOLS: McpToolDefinition[] = [
         e2eid: { type: "string", description: "32-character Bacen Pix endToEndId." },
         valor: { type: "number", description: "Refund amount in BRL (must be <= original Pix amount)." },
         descricao: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "erp_pix_create_rec",
+    description:
+      "Creates a Bacen Pix v2.11.0 Pix Automático recurrence mandate (POST /rec) with alphanumeric CNPJ validation (IN RFB 2229/2024), optional recebedor.convenio, periodicidade, and retry policy (NAO_PERMITE | PERMITE_3R_7D).",
+    inputSchema: {
+      type: "object",
+      required: ["contrato", "devedor", "dataInicial", "periodicidade"],
+      properties: {
+        tenantId: { type: "string" },
+        contrato: { type: "string", description: "Contract or subscription identifier (1..35 chars)." },
+        objeto: { type: "string", description: "Optional human-readable recurrence description (max 35 chars)." },
+        devedor: {
+          type: "object",
+          description: "Required debtor { nome, cpf | cnpj (supports alphanumeric CNPJ) }.",
+        },
+        dataInicial: { type: "string", description: "Estimated first payment date (YYYY-MM-DD)." },
+        dataFinal: { type: "string", description: "Optional end date (YYYY-MM-DD)." },
+        periodicidade: {
+          type: "string",
+          enum: ["SEMANAL", "MENSAL", "TRIMESTRAL", "SEMESTRAL", "ANUAL"],
+          description: "Recurrence billing frequency.",
+        },
+        valorRec: {
+          type: "number",
+          description: "Optional fixed recurring amount in BRL (mutually exclusive with valorMinimoRecebedor).",
+        },
+        valorMinimoRecebedor: {
+          type: "number",
+          description: "Optional minimum amount floor in BRL (mutually exclusive with valorRec).",
+        },
+        convenio: { type: "string", description: "Optional recebedor.convenio agreement code (max 60 chars)." },
+        politicaRetentativa: {
+          type: "string",
+          enum: ["NAO_PERMITE", "PERMITE_3R_7D"],
+          description: "Post-due retry policy (default: NAO_PERMITE).",
+        },
+      },
+    },
+  },
+  {
+    name: "erp_pix_schedule_cobr",
+    description:
+      "Schedules a Bacen Pix v2.11.0 Pix Automático recurring charge (PUT /cobr/{txid}) linked to an idRec, with ajusteDiaUtil, optional v2.11.0 Split Tributário (CBS + IBS via RTC), and valorLiquidoEstimado.",
+    inputSchema: {
+      type: "object",
+      required: ["idRec", "valor", "dataDeVencimento", "recebedor"],
+      properties: {
+        tenantId: { type: "string" },
+        idRec: { type: "string", description: "29-character Bacen Pix Automático idRec (R[R|N]...)." },
+        txid: { type: "string", description: "Optional 26..35 alphanumeric txid." },
+        orderNumber: { type: "string", description: "Optional ERP order/contract reference for reconciliation." },
+        valor: { type: "number", description: "Recurring charge amount in BRL." },
+        dataDeVencimento: { type: "string", description: "Due date (YYYY-MM-DD)." },
+        ajusteDiaUtil: {
+          type: "boolean",
+          description: "Shift settlement date to next business day when due date is non-business (default: true).",
+        },
+        infoAdicional: { type: "string", description: "Optional invoice note (max 140 chars)." },
+        recebedor: {
+          type: "object",
+          description: "Required receiver account { agencia?, conta, tipoConta: 'CORRENTE' | 'POUPANCA' | 'PAGAMENTO' }.",
+        },
+        autoTaxSplit: {
+          type: "boolean",
+          description: "Auto-populate v2.11.0 Split Tributario (CBS + IBS) via RTC bridge.",
+        },
       },
     },
   },
@@ -2304,7 +2381,12 @@ export class SidecarMcpServer {
 
         case "erp_pix_status": {
           const limit = clampInt(args.limit, 10, 1, 50);
-          const charges = await this.deps.store.listPixCharges(tenantId, { limit });
+          const [charges, recurrences, recurringCharges, batches] = await Promise.all([
+            this.deps.store.listPixCharges(tenantId, { limit }),
+            this.deps.store.listPixRecurrences(tenantId, { limit }),
+            this.deps.store.listPixRecurringCharges(tenantId, { limit }),
+            this.deps.store.listPixCobVBatches(tenantId, limit),
+          ]);
           return textResult({
             status: this.deps.bacenPix.getStatus(),
             recentChargesCount: charges.length,
@@ -2319,6 +2401,30 @@ export class SidecarMcpServer {
               estimatedNetAmount: ch.estimatedNetAmount,
               endToEndId: ch.endToEndId,
             })),
+            recurrencesCount: recurrences.length,
+            recentRecurrences: recurrences.map((r) => ({
+              idRec: r.idRec,
+              status: r.status,
+              contractId: r.contractId,
+              periodicidade: r.periodicidade,
+              retryPolicy: r.retryPolicy,
+              fixedAmount: r.fixedAmount,
+              solicRecId: r.solicRecId,
+              solicRecStatus: r.solicRecStatus,
+              rejectionCode: r.rejectionCode,
+            })),
+            recurringChargesCount: recurringCharges.length,
+            recentRecurringCharges: recurringCharges.map((rc) => ({
+              txid: rc.txid,
+              idRec: rc.idRec,
+              status: rc.status,
+              dueDate: rc.dueDate,
+              amount: rc.amount,
+              estimatedNetAmount: rc.estimatedNetAmount,
+              attemptsCount: rc.attemptsCount,
+              lastRejectionCode: rc.lastRejectionCode,
+            })),
+            cobvBatchesCount: batches.length,
           });
         }
 
@@ -2381,6 +2487,93 @@ export class SidecarMcpServer {
             e2eid,
             valor,
             descricao: typeof args.descricao === "string" ? args.descricao : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_pix_create_rec": {
+          const contrato = typeof args.contrato === "string" ? args.contrato.trim() : "";
+          const dataInicial = typeof args.dataInicial === "string" ? args.dataInicial.trim() : "";
+          const periodicidade =
+            typeof args.periodicidade === "string"
+              ? (args.periodicidade.trim().toUpperCase() as PixRecPeriodicidade)
+              : ("" as PixRecPeriodicidade);
+          const devedor =
+            args.devedor && typeof args.devedor === "object"
+              ? (args.devedor as BacenPixDebtorInput)
+              : null;
+          if (!contrato || !dataInicial || !periodicidade || !devedor) {
+            return errorResult(
+              "Provide 'contrato', 'devedor' ({ nome, cpf|cnpj }), 'dataInicial' (YYYY-MM-DD), and 'periodicidade'."
+            );
+          }
+          const res = await this.deps.bacenPix.createRecurrence({
+            tenantId,
+            vinculo: {
+              contrato,
+              objeto: typeof args.objeto === "string" ? args.objeto : undefined,
+              devedor,
+            },
+            calendario: {
+              dataInicial,
+              dataFinal: typeof args.dataFinal === "string" ? args.dataFinal : undefined,
+              periodicidade,
+            },
+            valor:
+              typeof args.valorRec === "number" || typeof args.valorMinimoRecebedor === "number"
+                ? {
+                    valorRec: typeof args.valorRec === "number" ? args.valorRec : undefined,
+                    valorMinimoRecebedor:
+                      typeof args.valorMinimoRecebedor === "number"
+                        ? args.valorMinimoRecebedor
+                        : undefined,
+                  }
+                : undefined,
+            recebedor:
+              typeof args.convenio === "string" && args.convenio.trim()
+                ? { convenio: args.convenio.trim() }
+                : undefined,
+            politicaRetentativa:
+              typeof args.politicaRetentativa === "string"
+                ? (args.politicaRetentativa.trim().toUpperCase() as PixRecRetryPolicy)
+                : undefined,
+          });
+          return textResult(res);
+        }
+
+        case "erp_pix_schedule_cobr": {
+          const idRec = typeof args.idRec === "string" ? args.idRec.trim() : "";
+          const valor = Number(args.valor);
+          const due =
+            typeof args.dataDeVencimento === "string" ? args.dataDeVencimento.trim() : "";
+          const recObj =
+            args.recebedor && typeof args.recebedor === "object"
+              ? (args.recebedor as {
+                  agencia?: string;
+                  conta?: string;
+                  tipoConta?: PixRecReceiverAccountType;
+                })
+              : null;
+          if (!idRec || !Number.isFinite(valor) || valor <= 0 || !due || !recObj?.conta || !recObj?.tipoConta) {
+            return errorResult(
+              "Provide 'idRec', positive 'valor', 'dataDeVencimento' (YYYY-MM-DD), and 'recebedor' ({ conta, tipoConta })."
+            );
+          }
+          const res = await this.deps.bacenPix.createRecurringCharge({
+            tenantId,
+            idRec,
+            txid: typeof args.txid === "string" ? args.txid : undefined,
+            orderNumber: typeof args.orderNumber === "string" ? args.orderNumber : undefined,
+            valor,
+            dataDeVencimento: due,
+            ajusteDiaUtil: typeof args.ajusteDiaUtil === "boolean" ? args.ajusteDiaUtil : true,
+            infoAdicional: typeof args.infoAdicional === "string" ? args.infoAdicional : undefined,
+            recebedor: {
+              agencia: recObj.agencia,
+              conta: recObj.conta,
+              tipoConta: recObj.tipoConta,
+            },
+            autoTaxSplit: args.autoTaxSplit === true,
           });
           return textResult(res);
         }
@@ -2815,8 +3008,11 @@ function extractApprovalAmountBrl(
       return parseAmount(args.transactionAmount ?? args.amount);
     case "erp_pix_create_cob":
     case "erp_pix_create_cobv":
+    case "erp_pix_schedule_cobr":
     case "erp_pix_refund":
       return parseAmount(args.valor ?? args.amount);
+    case "erp_pix_create_rec":
+      return parseAmount(args.valorRec ?? args.valorMinimoRecebedor ?? args.valor);
     case "erp_ca_cobranca_create": {
       const payload =
         args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)

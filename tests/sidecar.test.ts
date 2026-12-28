@@ -9,13 +9,17 @@ import {
   AGENTES_CHAT_BODY_RETENTION_CHARS,
   AGENTES_CHAT_MAX_BODY_BYTES,
   bbPixPreset,
+  bradescoPixPreset,
+  btgPixPreset,
   blingV3Preset,
   buildCodexIntegrationBundle,
   buildMercadoPagoManifest,
   buildPixBrCode,
+  c6PixPreset,
   computeCrc16Ccitt,
   computeContaAzulInstallmentStatus,
   contaAzulV2Preset,
+  coraPixPreset,
   createSidecarApp,
   decryptSecret,
   efiPixPreset,
@@ -24,11 +28,17 @@ import {
   formatDoctorReport,
   generatePixTxId,
   generatePkcePair,
+  generateSandboxRecId,
+  generateSandboxSolicRecId,
   getPixPspPreset,
   getProviderPreset,
   isValidAgentesChatWebhookSecret,
   isValidAlphanumericCnpj,
   isValidFiscalAccessKey,
+  isValidPixBatchId,
+  isValidPixIspb,
+  isValidPixRecId,
+  isValidPixSolicRecId,
   isValidPixTxId,
   listPixPspPresets,
   listProviderPresets,
@@ -39,6 +49,7 @@ import {
   normalizeContaAzulStatus,
   normalizeOlistInvoiceStatus,
   normalizeOlistOrderStatus,
+  pagbankPixPreset,
   PostgresStore,
   resolveNumericEntityId,
   redactAgentesChatWebhookTarget,
@@ -47,6 +58,8 @@ import {
   registerProviderPreset,
   resolveEvolutionRemoteJid,
   runDoctor,
+  santanderPixPreset,
+  sicrediPixPreset,
   signAgentesChatWebhook,
   signBlingWebhook,
   signContaAzulWebhook,
@@ -450,7 +463,7 @@ describe("Native Built-in MCP Server (HTTP JSON-RPC 2.0 & Tools)", () => {
     const info = await rt.app.request("/_sidecar/mcp");
     expect(info.status).toBe(200);
     const infoJson = (await info.json()) as { toolsCount: number; resourcesCount: number };
-    expect(infoJson.toolsCount).toBe(44);
+    expect(infoJson.toolsCount).toBe(46);
     expect(infoJson.resourcesCount).toBe(3);
 
     const rpc = async (body: unknown) =>
@@ -4625,7 +4638,7 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
     const liveToolNames = rt.mcp.listTools().map((t) => t.name);
     const fileToolNames = toolDefs.tools.map((t) => t.name);
     expect(fileToolNames).toEqual(liveToolNames);
-    expect(fileToolNames.length).toBe(44);
+    expect(fileToolNames.length).toBe(46);
 
     const cashflowTool = toolDefs.tools.find((t) => t.name === "erp_bi_cashflow");
     expect(cashflowTool?.inputSchema.properties).toHaveProperty("from");
@@ -7433,6 +7446,853 @@ describe("Compliance / LGPD — DSAR Anonymization, Retention TTL Pruning & MCP 
     const pgAudit = await pgStore.listPrivacyAudit({ tenantId: "default" });
     expect(pgAudit.length).toBe(1);
     expect(pgAudit[0]!.action).toBe("anonymize");
+  });
+});
+
+describe("Bacen Pix API v2.11.0 Phase 2 — Pix Automático, /lotecobv, MED alerts & PSP presets (#30)", () => {
+  it("registers all 13 Brazilian PSP presets with official docs, OAuth2 auth styles, v2.11.0 scopes, and Pix Automático validators", async () => {
+    const presets = listPixPspPresets();
+    expect(presets.length).toBeGreaterThanOrEqual(13);
+
+    const expectedNewPsps = [
+      { id: "sicredi", preset: sicrediPixPreset, authStyle: "basic-form", docsHost: "developer.sicredi.com.br" },
+      { id: "bradesco", preset: bradescoPixPreset, authStyle: "basic-form", docsHost: "developers.bradesco.com.br" },
+      { id: "santander", preset: santanderPixPreset, authStyle: "body-form", docsHost: "developer.santander.com.br" },
+      { id: "btg", preset: btgPixPreset, authStyle: "basic-form", docsHost: "developers.empresas.btgpactual.com" },
+      { id: "c6", preset: c6PixPreset, authStyle: "body-form", docsHost: "developers.c6bank.com.br" },
+      { id: "pagbank", preset: pagbankPixPreset, authStyle: "basic-json", docsHost: "developer.pagbank.com.br" },
+      { id: "cora", preset: coraPixPreset, authStyle: "body-form", docsHost: "developers.cora.com.br" },
+    ] as const;
+
+    for (const item of expectedNewPsps) {
+      const resolved = getPixPspPreset(item.id);
+      expect(resolved.id).toBe(item.id);
+      expect(resolved.oauthAuthStyle).toBe(item.authStyle);
+      expect(resolved.requiresMtls).toBe(true);
+      expect(resolved.baseUrl).toMatch(/^https:\/\//);
+      expect(resolved.oauthTokenUrl).toMatch(/^https:\/\//);
+      expect(resolved.docsUrl).toContain(item.docsHost);
+      expect(resolved.defaultScopes).toContain("rec.write");
+      expect(resolved.defaultScopes).toContain("solicrec.write");
+      expect(resolved.defaultScopes).toContain("cobr.write");
+      expect(resolved.defaultScopes).toContain("lotecobv.write");
+      expect(resolved.defaultScopes).toContain("webhookrec.write");
+      expect(resolved.defaultScopes).toContain("webhookcobr.write");
+      expect(item.preset.id).toBe(item.id);
+    }
+
+    // Pix Automático ID & ISPB validators
+    const rrId = generateSandboxRecId("PERMITE_3R_7D", "12AB3456");
+    const rnId = generateSandboxRecId("NAO_PERMITE", "00000000");
+    const solicId = generateSandboxSolicRecId("12AB3456");
+    expect(rrId.startsWith("RR12AB3456")).toBe(true);
+    expect(rnId.startsWith("RN00000000")).toBe(true);
+    expect(solicId.startsWith("SC12AB3456")).toBe(true);
+    expect(isValidPixRecId(rrId)).toBe(true);
+    expect(isValidPixRecId(rnId)).toBe(true);
+    expect(isValidPixRecId("BAD_REC_ID")).toBe(false);
+    expect(isValidPixSolicRecId(solicId)).toBe(true);
+    expect(isValidPixSolicRecId(rrId)).toBe(false);
+    expect(isValidPixIspb("12AB3456")).toBe(true);
+    expect(isValidPixIspb("00000000")).toBe(true);
+    expect(isValidPixIspb("1234")).toBe(false);
+    expect(isValidPixBatchId("1001")).toBe(true);
+    expect(isValidPixBatchId("0")).toBe(false);
+    expect(isValidPixBatchId("abc")).toBe(false);
+
+    // HTTP /_sidecar/pix/psps exposes all presets + NOTICE.md maintains non-PSP legal disclosure
+    const rt = createTestRuntime();
+    await rt.init();
+    const pspsRes = await rt.app.request("/_sidecar/pix/psps");
+    expect(pspsRes.status).toBe(200);
+    const pspsJson = (await pspsRes.json()) as { psps: Array<{ id: string }> };
+    const pspIds = pspsJson.psps.map((p) => p.id);
+    expect(pspIds).toEqual(
+      expect.arrayContaining(["sicredi", "bradesco", "santander", "btg", "c6", "pagbank", "cora"])
+    );
+
+    const noticeMd = readFileSync("NOTICE.md", "utf8");
+    expect(noticeMd).toContain("não é instituição de pagamento");
+    expect(noticeMd).toContain("not a payment institution or PSP");
+  });
+
+  it("runs full Pix Automático lifecycle (/locrec, /rec, /solicrec, /cobr, retentativa, /webhooks/pix/rec & /cobr, MCP tools & UI)", async () => {
+    const pixWebhookToken = "pix-auto-webhook-secret-211";
+    const rt = createTestRuntime({
+      pixPsp: "sicredi",
+      pixWebhookToken,
+    });
+    await rt.init();
+
+    // 1. /locrec create, get, unlink
+    const locCreateRes = await rt.app.request("/_sidecar/pix/locrec", { method: "POST" });
+    expect(locCreateRes.status).toBe(201);
+    const locData = (await locCreateRes.json()) as { id: number; location: string; tipo: string };
+    expect(locData.tipo).toBe("rec");
+    expect(locData.location).toContain("/qr/v2/rec/");
+
+    const locGetRes = await rt.app.request(`/_sidecar/pix/locrec/${locData.id}`);
+    expect(locGetRes.status).toBe(200);
+
+    // 2. Rejects mutually exclusive valorRec + valorMinimoRecebedor
+    const badRecRes = await rt.app.request("/_sidecar/pix/rec", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        vinculo: {
+          contrato: "BAD-01",
+          devedor: { nome: "Teste", cnpj: "12ABC345000199" },
+        },
+        calendario: { dataInicial: "2027-01-10", periodicidade: "MENSAL" },
+        valor: { valorRec: 100, valorMinimoRecebedor: 50 },
+      }),
+    });
+    expect(badRecRes.status).toBe(400);
+
+    // 3. Create /rec with recebedor.convenio, alphanumeric CNPJ, PERMITE_3R_7D & locId
+    const recRes = await rt.app.request("/_sidecar/pix/rec", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        vinculo: {
+          contrato: "SAAS-2026-0099",
+          objeto: "Assinatura ERP Enterprise",
+          devedor: { nome: "Indústria Alfa Ltda", cnpj: "12ABC345000199" },
+        },
+        calendario: { dataInicial: "2027-01-10", periodicidade: "MENSAL" },
+        valor: { valorRec: 350 },
+        recebedor: { convenio: "CONV-ERP-99" },
+        politicaRetentativa: "PERMITE_3R_7D",
+        locId: locData.id,
+      }),
+    });
+    expect(recRes.status).toBe(201);
+    const recJson = (await recRes.json()) as {
+      idRec: string;
+      status: string;
+      recurrence: { convenio: string; debtorDocument: string; retryPolicy: string };
+    };
+    expect(isValidPixRecId(recJson.idRec)).toBe(true);
+    expect(recJson.idRec.startsWith("RR")).toBe(true);
+    expect(recJson.recurrence.convenio).toBe("CONV-ERP-99");
+    expect(recJson.recurrence.debtorDocument).toBe("12ABC345000199");
+    expect(recJson.recurrence.retryPolicy).toBe("PERMITE_3R_7D");
+
+    // Unlink /locrec/{id}/idRec
+    const unlinkRes = await rt.app.request(`/_sidecar/pix/locrec/${locData.id}/idRec`, {
+      method: "DELETE",
+    });
+    expect(unlinkRes.status).toBe(200);
+
+    // 4. Create /solicrec with alphanumeric ISPB & inspect
+    const solicRes = await rt.app.request("/_sidecar/pix/solicrec", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        idRec: recJson.idRec,
+        calendario: { dataExpiracaoSolicitacao: "2027-01-05T23:59:59Z" },
+        destinatario: {
+          agencia: "0001",
+          conta: "987654",
+          ispbParticipante: "12AB3456",
+          cnpj: "12ABC345000199",
+        },
+      }),
+    });
+    expect(solicRes.status).toBe(201);
+    const solicJson = (await solicRes.json()) as { idSolicRec: string; status: string };
+    expect(isValidPixSolicRecId(solicJson.idSolicRec)).toBe(true);
+    expect(solicJson.status).toBe("ENVIADA");
+
+    const solicGetRes = await rt.app.request(`/_sidecar/pix/solicrec/${solicJson.idSolicRec}`);
+    expect(solicGetRes.status).toBe(200);
+
+    // 5. Webhook auth enforcement + ingest WebhookRecBody at /_sidecar/webhooks/pix/rec
+    const unauthRecWh = await rt.app.request("/_sidecar/webhooks/pix/rec", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ recs: [] }),
+    });
+    expect(unauthRecWh.status).toBe(401);
+
+    const queryTokRecWh = await rt.app.request(
+      `/_sidecar/webhooks/pix/rec?token=${pixWebhookToken}`,
+      { method: "POST", body: "{}" }
+    );
+    expect(queryTokRecWh.status).toBe(400);
+
+    const approveRecWh = await rt.app.request("/_sidecar/webhooks/pix/rec", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pix-webhook-token": pixWebhookToken,
+      },
+      body: JSON.stringify({
+        recs: [
+          {
+            idRec: recJson.idRec,
+            status: "APROVADA",
+            atualizacao: [{ status: "APROVADA", data: "2026-12-28T12:00:00Z" }],
+          },
+        ],
+      }),
+    });
+    expect(approveRecWh.status).toBe(200);
+    const recAfterWh = await rt.store.getPixRecurrence("default", recJson.idRec);
+    expect(recAfterWh?.status).toBe("APROVADA");
+
+    // Also verify AP15 rejection code ingestion via WebhookRecBody on a second recurrence
+    const rec2 = await rt.bacenPix.createRecurrence({
+      vinculo: { contrato: "SAAS-AP15", devedor: { nome: "Cliente AP15", cpf: "12345678901" } },
+      calendario: { dataInicial: "2027-01-10", periodicidade: "MENSAL" },
+      politicaRetentativa: "NAO_PERMITE",
+    });
+    await rt.app.request("/_sidecar/webhooks/pix/rec", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pix-webhook-token": pixWebhookToken,
+      },
+      body: JSON.stringify({
+        recs: [
+          {
+            idRec: rec2.idRec,
+            status: "REJEITADA",
+            encerramento: {
+              rejeicao: { codigo: "AP15", descricao: "Conta encerrada ou bloqueada (AP15)." },
+            },
+            atualizacao: [{ status: "REJEITADA", data: "2026-12-28T12:01:00Z" }],
+          },
+        ],
+      }),
+    });
+    const rec2Stored = await rt.store.getPixRecurrence("default", rec2.idRec);
+    expect(rec2Stored?.status).toBe("REJEITADA");
+    expect(rec2Stored?.rejectionCode).toBe("AP15");
+    expect(rec2Stored?.rejectionReason).toContain("AP15");
+
+    // 6. Schedule /cobr with ajusteDiaUtil & Split Tributário v2.11.0
+    const cobrTxid = generatePixTxId("SUB99");
+    const cobrRes = await rt.app.request(`/_sidecar/pix/cobr/${cobrTxid}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        idRec: recJson.idRec,
+        orderNumber: "10099",
+        valor: 350,
+        dataDeVencimento: "2027-01-10",
+        ajusteDiaUtil: true,
+        recebedor: { agencia: "0001", conta: "554433", tipoConta: "CORRENTE" },
+        autoTaxSplit: true,
+      }),
+    });
+    expect(cobrRes.status).toBe(201);
+    const cobrJson = (await cobrRes.json()) as {
+      txid: string;
+      ajusteDiaUtil: boolean;
+      valorLiquidoEstimado: string;
+      charge: { cbsAmount: number; ibsAmount: number; attemptsCount: number };
+    };
+    expect(cobrJson.txid).toBe(cobrTxid);
+    expect(cobrJson.ajusteDiaUtil).toBe(true);
+    expect(cobrJson.charge.cbsAmount + cobrJson.charge.ibsAmount).toBeGreaterThan(0);
+    expect(Number(cobrJson.valorLiquidoEstimado)).toBeLessThan(350);
+    expect(cobrJson.charge.attemptsCount).toBe(1);
+
+    // 7. Retry recurring charge via POST /cobr/{txid}/retentativa/{data}
+    const retryRes = await rt.app.request(
+      `/_sidecar/pix/cobr/${cobrTxid}/retentativa/2027-01-12`,
+      { method: "POST" }
+    );
+    expect(retryRes.status).toBe(200);
+    const retryJson = (await retryRes.json()) as { attemptsCount: number };
+    expect(retryJson.attemptsCount).toBe(2);
+
+    // Verify retry fails with RFC 7807 violacoes[] when recurrence has NAO_PERMITE
+    const recNoRetry = await rt.bacenPix.createRecurrence({
+      vinculo: { contrato: "NO-RETRY", devedor: { nome: "Sem Retry", cpf: "99988877766" } },
+      calendario: { dataInicial: "2027-01-15", periodicidade: "MENSAL" },
+      politicaRetentativa: "NAO_PERMITE",
+    });
+    const cobrNoRetry = await rt.bacenPix.createRecurringCharge({
+      idRec: recNoRetry.idRec,
+      valor: 120,
+      dataDeVencimento: "2027-01-15",
+      recebedor: { conta: "112233", tipoConta: "PAGAMENTO" },
+    });
+    const blockedRetryRes = await rt.app.request(
+      `/_sidecar/pix/cobr/${cobrNoRetry.txid}/retentativa/2027-01-16`,
+      { method: "POST" }
+    );
+    expect(blockedRetryRes.status).toBe(400);
+    const blockedRetryJson = (await blockedRetryRes.json()) as {
+      violacoes: Array<{ propriedade: string }>;
+    };
+    expect(blockedRetryJson.violacoes[0]?.propriedade).toBe("politicaRetentativa");
+
+    // 8. Ingest WebhookCobRBody at /_sidecar/webhooks/pix/cobr with tentativas.rejeicao + valor + tributo + settled pix[]
+    const e2eSettled = "E12345678202701121200abcdef12345";
+    const cobrWhRes = await rt.app.request("/_sidecar/webhooks/pix/cobr", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pix-webhook-token": pixWebhookToken,
+      },
+      body: JSON.stringify({
+        cobsr: [
+          {
+            idRec: recJson.idRec,
+            txid: cobrTxid,
+            status: "CONCLUIDA",
+            atualizacao: [{ status: "CONCLUIDA", data: "2027-01-12T12:00:00Z" }],
+            tentativas: [
+              {
+                dataLiquidacao: "2027-01-10",
+                tipo: "AGND",
+                status: "REJEITADA",
+                endToEndId: "E12345678202701100800abcdef00001",
+                rejeicao: { codigo: "AM02", descricao: "Saldo insuficiente na conta pagadora." },
+                atualizacao: [{ status: "REJEITADA", data: "2027-01-10T08:00:00Z" }],
+              },
+              {
+                dataLiquidacao: "2027-01-12",
+                tipo: "NTAG",
+                status: "PAGA",
+                endToEndId: e2eSettled,
+                atualizacao: [{ status: "PAGA", data: "2027-01-12T12:00:00Z" }],
+              },
+            ],
+            valor: { original: "350.00" },
+            tributo: {
+              cbs: { informado: { valor: "10.00" } },
+              ibs: { informado: { valor: "20.00" } },
+            },
+            valorLiquidoEstimado: "320.00",
+            pix: [
+              {
+                endToEndId: e2eSettled,
+                txid: cobrTxid,
+                valor: "350.00",
+                valorLiquido: "320.00",
+                horario: "2027-01-12T12:00:00Z",
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(cobrWhRes.status).toBe(200);
+    const cobrStored = await rt.store.getPixRecurringCharge("default", cobrTxid);
+    expect(cobrStored?.status).toBe("CONCLUIDA");
+    expect(cobrStored?.estimatedNetAmount).toBe(320);
+    expect(cobrStored?.lastSettlementDate).toBe("2027-01-12");
+    expect(cobrStored?.endToEndId).toBe(e2eSettled);
+
+    const reconciledPay = await rt.store.getPaymentById("default", e2eSettled);
+    expect(reconciledPay?.provider).toBe("bacen-pix");
+    expect(reconciledPay?.externalReference).toBe("10099");
+    expect(reconciledPay?.netReceivedAmount).toBe(320);
+
+    // 9. PATCH /rec/{idRec} cancel + MCP tools (erp_pix_create_rec, erp_pix_schedule_cobr, erp_pix_status) + UI sub-view
+    const mcpRecHttp = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: {
+          name: "erp_pix_create_rec",
+          arguments: {
+            contrato: "MCP-SUB-01",
+            devedor: { nome: "Cliente MCP", cnpj: "99XYZ123000188" },
+            dataInicial: "2027-02-01",
+            periodicidade: "MENSAL",
+            valorRec: 250,
+            politicaRetentativa: "PERMITE_3R_7D",
+          },
+        },
+      }),
+    });
+    expect(mcpRecHttp.status).toBe(200);
+    const mcpRecCall = (await mcpRecHttp.json()) as { result: { content: Array<{ text: string }> } };
+    const mcpRecPayload = JSON.parse(mcpRecCall.result.content[0]!.text) as { idRec: string };
+    expect(isValidPixRecId(mcpRecPayload.idRec)).toBe(true);
+
+    const mcpCobRHttp = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 202,
+        method: "tools/call",
+        params: {
+          name: "erp_pix_schedule_cobr",
+          arguments: {
+            idRec: mcpRecPayload.idRec,
+            valor: 250,
+            dataDeVencimento: "2027-02-01",
+            ajusteDiaUtil: true,
+            recebedor: { conta: "778899", tipoConta: "CORRENTE" },
+            autoTaxSplit: true,
+          },
+        },
+      }),
+    });
+    expect(mcpCobRHttp.status).toBe(200);
+    const mcpCobRCall = (await mcpCobRHttp.json()) as { result: { content: Array<{ text: string }> } };
+    const mcpCobRPayload = JSON.parse(mcpCobRCall.result.content[0]!.text) as {
+      txid: string;
+      idRec: string;
+    };
+    expect(isValidPixTxId(mcpCobRPayload.txid)).toBe(true);
+    expect(mcpCobRPayload.idRec).toBe(mcpRecPayload.idRec);
+
+    const mcpStatusHttp = await rt.app.request("/_sidecar/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 203,
+        method: "tools/call",
+        params: { name: "erp_pix_status", arguments: {} },
+      }),
+    });
+    const mcpStatusCall = (await mcpStatusHttp.json()) as {
+      result: { content: Array<{ text: string }> };
+    };
+    const mcpStatusPayload = JSON.parse(mcpStatusCall.result.content[0]!.text) as {
+      recurrencesCount: number;
+      recurringChargesCount: number;
+      status: { supportsPixAutomatico: boolean; supportedPspsCount: number };
+    };
+    expect(mcpStatusPayload.status.supportsPixAutomatico).toBe(true);
+    expect(mcpStatusPayload.status.supportedPspsCount).toBeGreaterThanOrEqual(13);
+    expect(mcpStatusPayload.recurrencesCount).toBeGreaterThanOrEqual(3);
+    expect(mcpStatusPayload.recurringChargesCount).toBeGreaterThanOrEqual(2);
+
+    const cancelRecRes = await rt.app.request(`/_sidecar/pix/rec/${mcpRecPayload.idRec}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "CANCELADA" }),
+    });
+    expect(cancelRecRes.status).toBe(200);
+    expect((await rt.store.getPixRecurrence("default", mcpRecPayload.idRec))?.status).toBe(
+      "CANCELADA"
+    );
+
+    const uiHtml = await (await rt.app.request("/_sidecar/ui")).text();
+    expect(uiHtml).toContain("pixAutomaticoSubView");
+    expect(uiHtml).toContain("btnPixRecCreate");
+    expect(uiHtml).toContain("btnPixCobRSchedule");
+    expect(uiHtml).toContain("btnPixMedCheck");
+  });
+
+  it("supports batch due-date charges (PUT, PATCH, GET /lotecobv/{id}) with per-item status and RFC 7807 violacoes[]", async () => {
+    const rt = createTestRuntime();
+    await rt.init();
+
+    const txValid1 = generatePixTxId("FAT01");
+    const txValid2 = generatePixTxId("FAT02");
+    const txBad = "SHORT_BAD_TXID";
+
+    const putRes = await rt.app.request("/_sidecar/pix/lotecobv/1001", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        descricao: "Mensalidades Condomínio 01/2027",
+        cobsv: [
+          {
+            txid: txValid1,
+            orderNumber: "FAT-01",
+            valor: 650,
+            dataDeVencimento: "2027-01-20",
+            devedor: { nome: "Unidade 101", cpf: "12345678901" },
+            autoTaxSplit: true,
+          },
+          {
+            txid: txValid2,
+            orderNumber: "FAT-02",
+            valor: 820,
+            dataDeVencimento: "2027-01-20",
+            devedor: { nome: "Empresa B2B Ltda", cnpj: "12ABC345000199" },
+          },
+          {
+            txid: txBad,
+            valor: -10,
+            dataDeVencimento: "invalid-date",
+            devedor: { nome: "Inválido", cpf: "123" },
+          },
+        ],
+      }),
+    });
+    expect(putRes.status).toBe(202);
+    const putJson = (await putRes.json()) as {
+      batchId: string;
+      summary: { total: number; criada: number; negada: number };
+      cobsv: Array<{ txid: string; status: string; problema?: { violacoes: Array<{ propriedade: string }> } }>;
+    };
+    expect(putJson.batchId).toBe("1001");
+    expect(putJson.summary).toEqual({ total: 3, criada: 2, emProcessamento: 0, negada: 1 });
+
+    const denied = putJson.cobsv.find((i) => i.txid === txBad);
+    expect(denied?.status).toBe("NEGADA");
+    expect(denied?.problema?.violacoes.length).toBeGreaterThanOrEqual(3);
+
+    // Valid items mirrored cleanly into pix_charges (kind="cobv")
+    expect((await rt.store.getPixCharge("default", txValid1))?.kind).toBe("cobv");
+    expect((await rt.store.getPixCharge("default", txValid2))?.debtorDocument).toBe("12ABC345000199");
+
+    // PATCH /lotecobv/1001 adds a 3rd valid charge and GET /lotecobv/1001 reflects updated totals
+    const txValid3 = generatePixTxId("FAT03");
+    const patchRes = await rt.app.request("/_sidecar/pix/lotecobv/1001", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        cobsv: [
+          {
+            txid: txValid3,
+            orderNumber: "FAT-03",
+            valor: 499.9,
+            dataDeVencimento: "2027-01-25",
+            devedor: { nome: "Unidade 303", cpf: "98765432100" },
+          },
+        ],
+      }),
+    });
+    expect(patchRes.status).toBe(202);
+
+    const getRes = await rt.app.request("/_sidecar/pix/lotecobv/1001");
+    expect(getRes.status).toBe(200);
+    const getJson = (await getRes.json()) as {
+      summary: { total: number; criada: number; negada: number };
+    };
+    expect(getJson.summary).toEqual({ total: 4, criada: 3, emProcessamento: 0, negada: 1 });
+  });
+
+  it("calls live Bacen v2.11.0 Phase 2 endpoints (Sicredi OAuth2, /rec, /solicrec AP15, /cobr, /lotecobv, finalidadeMED=true) and forwards deduplicated MED alerts to OpenBot (erp.pix.med_alert), agentes.chat & Evolution API", async () => {
+    const pixCalls: Array<{ method: string; url: string; body?: string }> = [];
+    const openbotCalls: Array<{ type: string; body: Record<string, unknown> }> = [];
+    const agentesChatCalls: Array<{ eventHeader: string | null }> = [];
+    const evoCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    const mockRecId = generateSandboxRecId("PERMITE_3R_7D", "74850000");
+    const mockSolicId = generateSandboxSolicRecId("74850000");
+    const mockMedE2eId = "E74850000202612281100medfraude01";
+
+    const rt = createTestRuntime(
+      {
+        pixPsp: "sicredi",
+        pixClientId: "sicredi-client",
+        pixClientSecret: "sicredi-secret",
+        pixDefaultKey: "financeiro@empresa.com.br",
+        openbotWebhookUrl: "https://hooks.openbot.run/v1/webhooks/med-routine",
+        openbotWebhookSecret: "whsec_openbot_med_test_secret_123456",
+        openbotAutoForward: true,
+        agentesChatWebhookUrl: "https://chat.example.com/api/hooks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        agentesChatWebhookSecret: "ac_med_secret_123456",
+        agentesChatAutoForward: true,
+        evolutionBaseUrl: "https://evo.example.com",
+        evolutionApiKey: "evo-test-key",
+        evolutionAlertNumber: "5511999990000",
+        evolutionMinDelayMs: 0,
+      },
+      {
+        bacenPixFetcher: async (url, init) => {
+          const method = init?.method ?? "GET";
+          pixCalls.push({ method, url, body: init?.body });
+          if (url.endsWith("/oauth/token")) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({ access_token: "sicredi-live-token", expires_in: 3600 }),
+            };
+          }
+          if (method === "POST" && url.endsWith("/rec")) {
+            return {
+              ok: true,
+              status: 201,
+              text: async () =>
+                JSON.stringify({
+                  idRec: mockRecId,
+                  status: "CRIADA",
+                  politicaRetentativa: "PERMITE_3R_7D",
+                }),
+            };
+          }
+          if (method === "POST" && url.endsWith("/solicrec")) {
+            return {
+              ok: true,
+              status: 201,
+              text: async () =>
+                JSON.stringify({
+                  idSolicRec: mockSolicId,
+                  idRec: mockRecId,
+                  status: "REJEITADA",
+                  encerramento: {
+                    rejeicao: {
+                      codigo: "AP15",
+                      motivo: "DADOS_BANCARIOS_INVALIDOS",
+                    },
+                  },
+                }),
+            };
+          }
+          if (method === "PUT" && url.includes("/webhookrec")) {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ webhookUrl: "https://erp.example.com/rec" }) };
+          }
+          if (method === "PUT" && url.includes("/webhookcobr")) {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ webhookUrl: "https://erp.example.com/cobr" }) };
+          }
+          if (method === "GET" && url.includes("/pix?") && url.includes("finalidadeMED=true")) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  pix: [
+                    {
+                      endToEndId: mockMedE2eId,
+                      txid: "TXIDMEDLIVE0000000000000000001",
+                      valor: "890.00",
+                      horario: "2026-12-28T14:00:00Z",
+                      finalidadeMED: true,
+                      devolucoes: [
+                        {
+                          id: "MEDDEV001",
+                          rtrId: "D74850000202612281100medfraude01",
+                          valor: "890.00",
+                          natureza: "MED_FRAUDE",
+                          status: "EM_PROCESSAMENTO",
+                          motivo: "Contestação MED por fundada suspeita de fraude (FR01)",
+                          horario: { solicitacao: "2026-12-28T14:00:00Z" },
+                        },
+                      ],
+                    },
+                  ],
+                }),
+            };
+          }
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+        openbotFetcher: async (_url, init) => {
+          const parsed = JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
+          openbotCalls.push({ type: String(parsed.type ?? ""), body: parsed });
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+        },
+        agentesChatFetcher: async (_url, init) => {
+          agentesChatCalls.push({ eventHeader: init?.headers?.["X-Event-Type"] ?? null });
+          return { ok: true, status: 202, text: async () => JSON.stringify({ runId: "run-med-1" }) };
+        },
+        evolutionFetcher: async (url, init) => {
+          evoCalls.push({ url, body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> });
+          return {
+            ok: true,
+            status: 201,
+            headers: { get: () => null },
+            text: async () => JSON.stringify({ key: { id: "WA-MED-01" } }),
+          };
+        },
+      }
+    );
+    await rt.init();
+
+    // Live /rec & /solicrec (captures AP15 + motivo)
+    const liveRec = await rt.bacenPix.createRecurrence({
+      vinculo: { contrato: "LIVE-SICREDI-1", devedor: { nome: "Cliente Live", cnpj: "12ABC345000199" } },
+      calendario: { dataInicial: "2027-01-10", periodicidade: "MENSAL" },
+      politicaRetentativa: "PERMITE_3R_7D",
+    });
+    expect(liveRec.mode).toBe("live");
+    expect(liveRec.idRec).toBe(mockRecId);
+
+    const liveSolic = await rt.bacenPix.createRecurrenceRequest({
+      idRec: mockRecId,
+      calendario: { dataExpiracaoSolicitacao: "2027-01-05T23:59:59Z" },
+      destinatario: { conta: "12345", ispbParticipante: "74850000", cnpj: "12ABC345000199" },
+    });
+    expect(liveSolic.status).toBe("REJEITADA");
+    expect(liveSolic.rejectionCode).toBe("AP15");
+    expect(liveSolic.rejectionReason).toBe("DADOS_BANCARIOS_INVALIDOS");
+
+    // Live PUT /webhookrec and PUT /webhookcobr
+    await rt.bacenPix.configureRecurrenceWebhook({ webhookUrl: "https://erp.example.com/rec" });
+    await rt.bacenPix.configureRecurringChargeWebhook({ webhookUrl: "https://erp.example.com/cobr" });
+
+    // Live GET /pix?finalidadeMED=true (called twice to verify MED alert deduplication!)
+    const medRes1 = await rt.app.request("/_sidecar/pix/received?finalidadeMED=true");
+    expect(medRes1.status).toBe(200);
+    const medRes2 = await rt.app.request("/_sidecar/pix/med");
+    expect(medRes2.status).toBe(200);
+
+    await rt.openbot.flushPendingForwards();
+    await rt.agentesChat.flushPendingForwards();
+
+    expect(pixCalls.some((c) => c.url === "https://api-pix.sicredi.com.br/oauth/token")).toBe(true);
+    expect(pixCalls.some((c) => c.url.includes("finalidadeMED=true"))).toBe(true);
+    expect(pixCalls.some((c) => c.method === "PUT" && c.url.endsWith("/webhookrec"))).toBe(true);
+    expect(pixCalls.some((c) => c.method === "PUT" && c.url.endsWith("/webhookcobr"))).toBe(true);
+
+    // MED alert forwarded ONCE (deduplicated) to OpenBot (erp.pix.med_alert), agentes.chat & Evolution API
+    expect(openbotCalls.filter((c) => c.type === "erp.pix.med_alert")).toHaveLength(1);
+    expect(agentesChatCalls.filter((c) => c.eventHeader === "erp.pix.med_alert")).toHaveLength(1);
+    expect(evoCalls).toHaveLength(1);
+    expect(String(evoCalls[0]?.body.number)).toBe("5511999990000");
+    expect(String(evoCalls[0]?.body.text)).toContain("MED_FRAUDE");
+    expect(String(evoCalls[0]?.body.text)).toContain(mockMedE2eId);
+  });
+
+  it("maintains full PostgreSQL/Supabase schema parity (pix_recurrences, pix_recurring_charges, pix_cobv_batches + RLS) and sandbox MED filtering", async () => {
+    // 1. Sandbox MED simulation + GET /_sidecar/pix/received?finalidadeMED=true filtering
+    const rt = createTestRuntime({
+      evolutionAlertNumber: "5511988887777",
+      evolutionMinDelayMs: 0,
+    });
+    await rt.init();
+
+    const cob = await rt.bacenPix.createImmediateCharge({ valor: 100, orderNumber: "ORD-OK" });
+    await rt.bacenPix.simulateSandboxPayment({ txid: cob.txid });
+    const simMed = await rt.app.request("/_sidecar/pix/sandbox/simulate-med", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ valor: 299.9, natureza: "MED_OPERACIONAL", motivo: "Falha operacional BE08" }),
+    });
+    expect(simMed.status).toBe(200);
+
+    const medOnlyRes = await rt.app.request("/_sidecar/pix/received?finalidadeMED=true");
+    const medOnlyJson = (await medOnlyRes.json()) as { pix: Array<{ finalidadeMED?: boolean }> };
+    expect(medOnlyJson.pix).toHaveLength(1);
+    expect(medOnlyJson.pix[0]?.finalidadeMED).toBe(true);
+
+    const nonMedRes = await rt.app.request("/_sidecar/pix/received?finalidadeMED=false");
+    const nonMedJson = (await nonMedRes.json()) as { pix: Array<Record<string, unknown>> };
+    expect(nonMedJson.pix).toHaveLength(1);
+
+    const waMsgs = await rt.store.listWhatsAppMessages("default", { direction: "outbound", limit: 10 });
+    expect(waMsgs.some((m) => m.messageText.includes("MED_OPERACIONAL"))).toBe(true);
+
+    // 2. PostgreSQL / Supabase SQL schema + RLS parity
+    const schemaSql = readFileSync("integrations/sql/postgres-supabase-schema.sql", "utf8");
+    for (const tbl of ["pix_recurrences", "pix_recurring_charges", "pix_cobv_batches"]) {
+      expect(schemaSql).toContain(`CREATE TABLE IF NOT EXISTS ${tbl}`);
+      expect(schemaSql).toContain(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY;`);
+    }
+
+    const executed: string[] = [];
+    const fixedIso = "2026-12-28T14:00:00.000Z";
+    const pgStore = new PostgresStore({
+      connectionString: "postgresql://postgres:test@localhost:5432/erp",
+      executor: {
+        async query(sql) {
+          executed.push(sql);
+          if (sql.includes("FROM pix_recurrences")) {
+            return {
+              rows: [
+                {
+                  tenant_id: "default",
+                  id_rec: "RR1234567820261228abcdefghijk",
+                  psp: "sicredi",
+                  status: "APROVADA",
+                  contract_id: "PG-CONT-1",
+                  contract_object: "SaaS",
+                  convenio: "CONV-1",
+                  periodicidade: "MENSAL",
+                  start_date: "2027-01-10",
+                  end_date: "",
+                  fixed_amount: 199.9,
+                  min_amount: null,
+                  retry_policy: "PERMITE_3R_7D",
+                  debtor_document: "12ABC345000199",
+                  debtor_name: "PG Corp",
+                  payer_ispb: "12AB3456",
+                  loc_id: 7001,
+                  location_url: "pix.local/rec/1",
+                  solic_rec_id: "SC1234567820261228abcdefghijk",
+                  solic_rec_status: "ACEITA",
+                  rejection_code: "",
+                  rejection_reason: "",
+                  raw_json_text: "{}",
+                  created_at: fixedIso,
+                  updated_at: fixedIso,
+                },
+              ],
+              rowCount: 1,
+            };
+          }
+          if (sql.includes("FROM pix_recurring_charges")) {
+            return {
+              rows: [
+                {
+                  tenant_id: "default",
+                  txid: "PGCOBRTXID000000000000000001",
+                  id_rec: "RR1234567820261228abcdefghijk",
+                  psp: "sicredi",
+                  status: "ATIVA",
+                  order_number: "PG-1",
+                  due_date: "2027-01-10",
+                  adjust_business_day: true,
+                  amount: 199.9,
+                  cbs_amount: 5.5,
+                  ibs_amount: 11.0,
+                  estimated_net_amount: 183.4,
+                  fiscal_access_key: "",
+                  attempts_count: 1,
+                  last_attempt_status: "AGENDADA",
+                  last_rejection_code: "",
+                  last_rejection_desc: "",
+                  last_settlement_date: "2027-01-10",
+                  end_to_end_id: "",
+                  raw_json_text: "{}",
+                  created_at: fixedIso,
+                  updated_at: fixedIso,
+                },
+              ],
+              rowCount: 1,
+            };
+          }
+          if (sql.includes("FROM pix_cobv_batches")) {
+            return {
+              rows: [
+                {
+                  tenant_id: "default",
+                  batch_id: "202701",
+                  psp: "sicredi",
+                  description: "Lote PG",
+                  total_items: 2,
+                  created_items: 2,
+                  processing_items: 0,
+                  denied_items: 0,
+                  raw_json_text: "{}",
+                  created_at: fixedIso,
+                  updated_at: fixedIso,
+                },
+              ],
+              rowCount: 1,
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        async end() {},
+      },
+    });
+    await pgStore.init();
+    const joinedDdl = executed.join("\n");
+    expect(joinedDdl).toContain("CREATE TABLE IF NOT EXISTS pix_recurrences");
+    expect(joinedDdl).toContain("CREATE TABLE IF NOT EXISTS pix_recurring_charges");
+    expect(joinedDdl).toContain("CREATE TABLE IF NOT EXISTS pix_cobv_batches");
+
+    const pgRecs = await pgStore.listPixRecurrences("default");
+    expect(pgRecs).toHaveLength(1);
+    expect(pgRecs[0]?.idRec).toBe("RR1234567820261228abcdefghijk");
+
+    const pgCobRs = await pgStore.listPixRecurringCharges("default");
+    expect(pgCobRs).toHaveLength(1);
+    expect(pgCobRs[0]?.estimatedNetAmount).toBe(183.4);
+
+    const pgBatches = await pgStore.listPixCobVBatches("default");
+    expect(pgBatches).toHaveLength(1);
+    expect(pgBatches[0]?.batchId).toBe("202701");
+    await pgStore.close();
   });
 });
 

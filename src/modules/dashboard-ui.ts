@@ -1608,6 +1608,7 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
               <div class="box-header">
                 <div class="box-title">Cobranças Pix Padrão Bacen <span class="box-subtitle">bacen/pix-api v2.11.0 · pix_charges</span></div>
                 <div class="cmd-strip">
+                  <button id="btnPixMedCheck" class="ghost small" type="button">Consultar MED</button>
                   <button id="btnPixRefresh" class="ghost small" type="button">Atualizar</button>
                 </div>
               </div>
@@ -1645,6 +1646,57 @@ export function renderDashboardHtml(options: DashboardUiOptions): string {
                 <details class="raw-json" id="pixJsonDetails">
                   <summary>Resposta JSON (OpenAPI Bacen v2.11.0)</summary>
                   <pre id="pixOut">Gere uma cobrança Pix imediata (/cob) ou com vencimento (/cobv) para visualizar o EMVCo BR Code (CRC16-CCITT), tributo.cbs/ibs e valorLiquidoEstimado.</pre>
+                </details>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW: PIX AUTOMÁTICO (/rec, /cobr, /lotecobv & MED) -->
+          <div id="pixAutomaticoSubView" class="split-wide" style="margin-top:14px;">
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Pix Automático — Recorrências &amp; Cobranças <span class="box-subtitle">/rec · /solicrec · /cobr · pix_recurrences</span></div>
+                <div class="cmd-strip">
+                  <button id="btnPixAutoRefresh" class="ghost small" type="button">Atualizar</button>
+                </div>
+              </div>
+              <div class="box-body flush">
+                <div id="pixRecurrencesWrap" class="empty">Nenhuma recorrência Pix Automático cadastrada ainda. Crie uma recorrência <code>/rec</code> ao lado e agende cobranças <code>/cobr</code>.</div>
+                <div id="pixRecurringChargesWrap"></div>
+              </div>
+            </div>
+
+            <div class="box">
+              <div class="box-header">
+                <div class="box-title">Pix Automático <span class="box-subtitle">POST /rec · PUT /cobr/{txid}</span></div>
+              </div>
+              <div class="box-body">
+                <div class="form-row">
+                  <input id="pixRecContract" value="ASSINATURA-ERP-01" placeholder="Contrato (max 35)" class="mono" style="flex:1;" />
+                  <select id="pixRecPeriod" style="width:125px;">
+                    <option value="MENSAL">MENSAL</option>
+                    <option value="SEMANAL">SEMANAL</option>
+                    <option value="TRIMESTRAL">TRIMESTRAL</option>
+                    <option value="SEMESTRAL">SEMESTRAL</option>
+                    <option value="ANUAL">ANUAL</option>
+                  </select>
+                  <select id="pixRecRetry" style="width:155px;">
+                    <option value="PERMITE_3R_7D">PERMITE_3R_7D</option>
+                    <option value="NAO_PERMITE">NAO_PERMITE</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <input id="pixRecAmount" type="number" step="0.01" value="199.90" placeholder="Valor R$" class="mono" style="width:110px;" />
+                  <input id="pixRecConvenio" value="CONV-SAAS-001" placeholder="Convênio (opcional)" class="mono" style="flex:1;" />
+                  <button id="btnPixRecCreate" class="primary small" type="button">Criar /rec</button>
+                </div>
+                <div class="form-row">
+                  <input id="pixCobRIdRec" placeholder="idRec (29 chars) para agendar /cobr" class="mono" style="flex:1;" />
+                  <button id="btnPixCobRSchedule" class="small" type="button">Agendar /cobr</button>
+                </div>
+                <details class="raw-json" id="pixAutoJsonDetails">
+                  <summary>Resposta JSON (Pix Automático / MED)</summary>
+                  <pre id="pixAutoOut">Crie uma recorrência (/rec), agende uma cobrança recorrente (/cobr) ou consulte alertas MED (?finalidadeMED=true).</pre>
                 </details>
               </div>
             </div>
@@ -1896,6 +1948,7 @@ GATEWAY_MODE = "${options.mode}"</pre>
                 <div class="form-row" style="margin-top:10px;">
                   <select id="obEventPreset" style="width:190px;">
                     <option value="erp.ops.alert">erp.ops.alert</option>
+                    <option value="erp.pix.med_alert">erp.pix.med_alert</option>
                     <option value="erp.stock.updated">erp.stock.updated</option>
                     <option value="erp.order.created">erp.order.created</option>
                     <option value="erp.ops.digest">erp.ops.digest</option>
@@ -3573,40 +3626,74 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
 
     async function loadPixPanel() {
       try {
-        const [st, listRes] = await Promise.all([
+        const [st, listRes, recRes, cobrRes] = await Promise.all([
           apiFetch("/_sidecar/pix/status"),
           apiFetch("/_sidecar/pix/charges?limit=25"),
+          apiFetch("/_sidecar/pix/rec?limit=20"),
+          apiFetch("/_sidecar/pix/cobr?limit=20"),
         ]);
         const charges = listRes.charges || [];
-        setNavCount("navPixCount", charges.length);
+        const recs = recRes.recurrences || [];
+        const cobrs = cobrRes.charges || [];
+        setNavCount("navPixCount", charges.length + recs.length);
         $("pixStatusStrip").innerHTML =
           "<div class='summary-strip'>" +
           "<span>Spec: <strong>v" + esc(st.specVersion || "2.11.0") + "</strong></span>" +
-          "<span>PSP: <strong>" + esc(st.psp || "generic-bacen") + "</strong></span>" +
+          "<span>PSP: <strong>" + esc(st.psp || "generic-bacen") + "</strong> (" + esc(st.supportedPspsCount || 13) + " presets)</span>" +
           "<span>Modo: <strong>" + esc(st.mode || "sandbox") + "</strong></span>" +
           "<span>mTLS: <strong>" + (st.hasMtlsCertificate ? "ATIVO" : "sandbox") + "</strong></span>" +
+          "<span>Pix Automático: <strong style='color:var(--ok);'>ON</strong></span>" +
           "<span>Split Tributário: <strong style='color:var(--ok);'>ON</strong></span>" +
           "</div>";
 
         if (!charges.length) {
           $("pixChargesWrap").innerHTML = '<div class="empty">Nenhuma cobrança Pix Bacen gerada ainda.</div>';
-          return;
+        } else {
+          $("pixChargesWrap").innerHTML =
+            "<div class='table-wrap'><table><thead><tr><th class='mono'>TXID</th><th>Tipo</th><th class='num'>Bruto</th><th class='num'>Split (CBS+IBS)</th><th class='num'>Líquido</th><th>Status</th><th>Ação</th></tr></thead><tbody>" +
+            charges.map((ch) => {
+              const split = Number(ch.cbsAmount || 0) + Number(ch.ibsAmount || 0);
+              const cls = ch.status === "CONCLUIDA" || ch.status === "CONCLUIDA_POR_OUTRO_ARRANJO" ? "ok" : (ch.status === "ATIVA" ? "accent" : "warn");
+              const safeTx = esc(ch.txid);
+              const payBtn = st.mode === "sandbox" && ch.status === "ATIVA"
+                ? "<button class='small primary' type='button' data-txid='" + safeTx + "' onclick='simulateSandboxPixPayment(this.dataset.txid)'>Simular Pago</button>"
+                : "<span class='mono' style='color:var(--text-muted);'>" + esc(ch.endToEndId ? ch.endToEndId.slice(0, 12) + "…" : "-") + "</span>";
+              return "<tr><td class='mono'>" + esc(ch.txid.slice(0, 16)) + "…</td><td class='mono'>" + esc(ch.kind) +
+                "</td><td class='num'>" + esc(fmtMoney(ch.amount)) + "</td><td class='num'>" + esc(fmtMoney(split)) +
+                "</td><td class='num'>" + esc(fmtMoney(ch.estimatedNetAmount)) +
+                "</td><td><span class='tag " + cls + "'>" + esc(ch.status) + "</span></td><td>" + payBtn + "</td></tr>";
+            }).join("") + "</tbody></table></div>";
         }
 
-        $("pixChargesWrap").innerHTML =
-          "<div class='table-wrap'><table><thead><tr><th class='mono'>TXID</th><th>Tipo</th><th class='num'>Bruto</th><th class='num'>Split (CBS+IBS)</th><th class='num'>Líquido</th><th>Status</th><th>Ação</th></tr></thead><tbody>" +
-          charges.map((ch) => {
-            const split = Number(ch.cbsAmount || 0) + Number(ch.ibsAmount || 0);
-            const cls = ch.status === "CONCLUIDA" || ch.status === "CONCLUIDA_POR_OUTRO_ARRANJO" ? "ok" : (ch.status === "ATIVA" ? "accent" : "warn");
-            const safeTx = esc(ch.txid);
-            const payBtn = st.mode === "sandbox" && ch.status === "ATIVA"
-              ? "<button class='small primary' type='button' data-txid='" + safeTx + "' onclick='simulateSandboxPixPayment(this.dataset.txid)'>Simular Pago</button>"
-              : "<span class='mono' style='color:var(--text-muted);'>" + esc(ch.endToEndId ? ch.endToEndId.slice(0, 12) + "…" : "-") + "</span>";
-            return "<tr><td class='mono'>" + esc(ch.txid.slice(0, 16)) + "…</td><td class='mono'>" + esc(ch.kind) +
-              "</td><td class='num'>" + esc(fmtMoney(ch.amount)) + "</td><td class='num'>" + esc(fmtMoney(split)) +
-              "</td><td class='num'>" + esc(fmtMoney(ch.estimatedNetAmount)) +
-              "</td><td><span class='tag " + cls + "'>" + esc(ch.status) + "</span></td><td>" + payBtn + "</td></tr>";
-          }).join("") + "</tbody></table></div>";
+        if (!recs.length) {
+          $("pixRecurrencesWrap").innerHTML = '<div class="empty">Nenhuma recorrência Pix Automático cadastrada ainda.</div>';
+        } else {
+          if (!$("pixCobRIdRec").value && recs[0] && recs[0].idRec) {
+            $("pixCobRIdRec").value = recs[0].idRec;
+          }
+          $("pixRecurrencesWrap").innerHTML =
+            "<div class='table-wrap'><table><thead><tr><th class='mono'>idRec</th><th>Contrato</th><th>Período</th><th>Retentativa</th><th class='num'>Valor</th><th>Status</th></tr></thead><tbody>" +
+            recs.map((r) => {
+              const cls = r.status === "APROVADA" ? "ok" : (r.status === "CRIADA" ? "accent" : "warn");
+              const amt = r.fixedAmount != null ? fmtMoney(r.fixedAmount) : (r.minAmount != null ? "≥ " + fmtMoney(r.minAmount) : "Variável");
+              return "<tr><td class='mono'>" + esc(r.idRec.slice(0, 18)) + "…</td><td>" + esc(r.contractId) +
+                "</td><td class='mono'>" + esc(r.periodicidade) + "</td><td class='mono'>" + esc(r.retryPolicy) +
+                "</td><td class='num'>" + esc(amt) + "</td><td><span class='tag " + cls + "'>" + esc(r.status) + "</span></td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
+
+        if (!cobrs.length) {
+          $("pixRecurringChargesWrap").innerHTML = "";
+        } else {
+          $("pixRecurringChargesWrap").innerHTML =
+            "<div class='table-wrap' style='border-top:1px solid var(--border);'><table><thead><tr><th class='mono'>CobR TXID</th><th>Vencimento</th><th class='num'>Bruto</th><th class='num'>Líquido</th><th class='num'>Tentativas</th><th>Status</th></tr></thead><tbody>" +
+            cobrs.map((rc) => {
+              const cls = rc.status === "CONCLUIDA" ? "ok" : (rc.status === "ATIVA" ? "accent" : "warn");
+              return "<tr><td class='mono'>" + esc(rc.txid.slice(0, 16)) + "…</td><td class='mono'>" + esc(rc.dueDate) +
+                "</td><td class='num'>" + esc(fmtMoney(rc.amount)) + "</td><td class='num'>" + esc(fmtMoney(rc.estimatedNetAmount)) +
+                "</td><td class='num'>" + esc(rc.attemptsCount || 0) + "</td><td><span class='tag " + cls + "'>" + esc(rc.status) + "</span></td></tr>";
+            }).join("") + "</tbody></table></div>";
+        }
       } catch (err) { showToast(err.message, true); }
     }
 
@@ -3625,6 +3712,87 @@ cp integrations/openbot/skills/erp-sidecar/SKILL.md ~/.agents/skills/erp-sidecar
     };
 
     $("btnPixRefresh").addEventListener("click", loadPixPanel);
+    $("btnPixAutoRefresh").addEventListener("click", loadPixPanel);
+
+    $("btnPixMedCheck").addEventListener("click", async () => {
+      try {
+        showToast("Consultando Pix com finalidadeMED=true...");
+        const res = await apiFetch("/_sidecar/pix/received?finalidadeMED=true&limit=25");
+        $("pixAutoOut").textContent = JSON.stringify(res, null, 2);
+        $("pixAutoJsonDetails").open = true;
+        showToast("Consulta MED concluída: " + (res.pix ? res.pix.length : 0) + " registro(s).");
+      } catch (err) { showToast(err.message, true); }
+    });
+
+    $("btnPixRecCreate").addEventListener("click", async () => {
+      try {
+        const contrato = $("pixRecContract").value.trim() || "ASSINATURA-ERP-01";
+        const periodicidade = $("pixRecPeriod").value;
+        const politicaRetentativa = $("pixRecRetry").value;
+        const valorRec = Number($("pixRecAmount").value || 199.9);
+        const convenio = $("pixRecConvenio").value.trim() || undefined;
+        const nome = $("pixDebtorName").value.trim() || "Empresa Exemplo Ltda";
+        const docRaw = $("pixDebtorDoc").value.trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+        const devedor = docRaw.length === 11 ? { nome, cpf: docRaw } : { nome, cnpj: docRaw || "12ABC345000199" };
+        const startDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+
+        showToast("Criando recorrência Pix Automático (/rec)...");
+        const res = await apiFetch("/_sidecar/pix/rec", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            vinculo: { contrato, objeto: "Assinatura mensal ERP", devedor },
+            calendario: { dataInicial: startDate, periodicidade },
+            valor: { valorRec },
+            ...(convenio ? { recebedor: { convenio } } : {}),
+            politicaRetentativa,
+          }),
+        });
+        $("pixCobRIdRec").value = res.idRec || "";
+        $("pixAutoOut").textContent = JSON.stringify(res, null, 2);
+        $("pixAutoJsonDetails").open = true;
+        showToast("Recorrência criada: " + (res.idRec || "").slice(0, 18) + "…");
+        await loadPixPanel();
+      } catch (err) {
+        $("pixAutoOut").textContent = "Erro: " + err.message;
+        $("pixAutoJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
+
+    $("btnPixCobRSchedule").addEventListener("click", async () => {
+      try {
+        const idRec = $("pixCobRIdRec").value.trim();
+        if (!idRec) {
+          showToast("Crie ou informe um idRec antes de agendar /cobr.", true);
+          return;
+        }
+        const valor = Number($("pixRecAmount").value || 199.9);
+        const dueDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+        const autoTaxSplit = $("pixAutoTaxSplit").checked;
+        showToast("Agendando cobrança recorrente (/cobr)...");
+        const res = await apiFetch("/_sidecar/pix/cobr", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            idRec,
+            valor,
+            dataDeVencimento: dueDate,
+            ajusteDiaUtil: true,
+            recebedor: { agencia: "0001", conta: "12345678", tipoConta: "CORRENTE" },
+            autoTaxSplit,
+          }),
+        });
+        $("pixAutoOut").textContent = JSON.stringify(res, null, 2);
+        $("pixAutoJsonDetails").open = true;
+        showToast("Cobrança recorrente agendada (txid " + (res.txid || "").slice(0, 14) + "…).");
+        await loadPixPanel();
+      } catch (err) {
+        $("pixAutoOut").textContent = "Erro: " + err.message;
+        $("pixAutoJsonDetails").open = true;
+        showToast(err.message, true);
+      }
+    });
 
     $("btnPixCreate").addEventListener("click", async () => {
       try {

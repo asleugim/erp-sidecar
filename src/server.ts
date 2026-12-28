@@ -38,7 +38,12 @@ import {
   BacenPixWebhookAuthError,
   type BacenPixFetcher,
   type CreateCobInput,
+  type CreateCobRInput,
   type CreateCobVInput,
+  type CreateRecInput,
+  type CreateSolicRecInput,
+  type UpdateRecInput,
+  type UpsertLoteCobVInput,
 } from "./modules/bacen-pix-service.js";
 import { buildCodexIntegrationBundle } from "./modules/codex-config.js";
 import { ContaAzulSandboxServer } from "./modules/conta-azul-sandbox-server.js";
@@ -176,6 +181,8 @@ const PUBLIC_SIDECAR_PATHS = new Set([
   "/_sidecar/webhooks/evolution",
   "/_sidecar/webhooks/pix",
   "/_sidecar/webhooks/pix/pix",
+  "/_sidecar/webhooks/pix/rec",
+  "/_sidecar/webhooks/pix/cobr",
 ]);
 
 const SAFE_REQUEST_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
@@ -364,6 +371,40 @@ export function createSidecarApp(
     };
     openbot.scheduleErpWebhookForward(tenantId, pixPayload);
     agentesChat.scheduleErpWebhookForward(tenantId, pixPayload);
+  });
+
+  // Forward MED (Mecanismo Especial de Devolução) alerts to OpenBot (`erp.pix.med_alert`),
+  // agentes.chat, and Evolution API (`EVOLUTION_ALERT_NUMBER`)
+  bacenPix.onMedAlert(async (tenantId, evt) => {
+    const medPayload = {
+      eventId: `med-${evt.endToEndId}-${evt.rtrId || "root"}`,
+      event: "pix.med_alert",
+      date: evt.horario,
+      version: "2.11.0",
+      companyId: evt.psp,
+      data: { ...evt },
+    };
+    openbot.scheduleErpWebhookForward(tenantId, medPayload);
+    agentesChat.scheduleErpWebhookForward(tenantId, medPayload);
+
+    if (config.evolutionAlertNumber) {
+      try {
+        await evolution.sendOpsAlert({
+          tenantId,
+          title: `Alerta MED Pix (${evt.natureza})`,
+          body: [
+            `E2EID: ${evt.endToEndId}`,
+            ...(evt.rtrId ? [`RtrId: ${evt.rtrId}`] : []),
+            ...(evt.orderNumber ? [`Pedido: #${evt.orderNumber}`] : []),
+            `Valor: R$ ${evt.valor.toFixed(2)}`,
+            `Status: ${evt.status}`,
+            ...(evt.motivo ? [`Motivo: ${evt.motivo}`] : []),
+          ].join("\n"),
+        });
+      } catch {
+        // Never fail Pix webhook ingestion due to outbound WhatsApp transport errors
+      }
+    }
   });
 
   // Wire real-time webhooks directly into the SQL/BI mirror and optional OpenBot / agentes.chat bridges!
@@ -733,11 +774,20 @@ export function createSidecarApp(
         agentesChatDeliveries: "/_sidecar/agentes-chat/deliveries",
         codexConfig: "/_sidecar/codex/config",
         webhooksPix: "/_sidecar/webhooks/pix",
+        webhooksPixRec: "/_sidecar/webhooks/pix/rec",
+        webhooksPixCobR: "/_sidecar/webhooks/pix/cobr",
         pixStatus: "/_sidecar/pix/status",
+        pixPsps: "/_sidecar/pix/psps",
         pixCob: "/_sidecar/pix/cob",
         pixCobV: "/_sidecar/pix/cobv",
+        pixLoteCobV: "/_sidecar/pix/lotecobv",
+        pixRec: "/_sidecar/pix/rec",
+        pixSolicRec: "/_sidecar/pix/solicrec",
+        pixCobR: "/_sidecar/pix/cobr",
+        pixLocRec: "/_sidecar/pix/locrec",
         pixCharges: "/_sidecar/pix/charges",
         pixReceived: "/_sidecar/pix/received",
+        pixMed: "/_sidecar/pix/med",
       },
     })
   );
@@ -2742,25 +2792,37 @@ export function createSidecarApp(
   });
 
   // --- Bacen Pix API v2.11.0 (Multi-PSP mTLS + OAuth2, Cob/CobV, Split Tributário RTC & Webhooks) ---
-  const handleBacenPixWebhook = async (c: Context) => {
+  const extractPixWebhookHeaders = (c: Context) => {
     if (c.req.query("token") !== undefined) {
-      return c.json(
-        {
-          error: "query_token_disallowed",
-          message:
-            "Bacen Pix webhook tokens must be sent in X-Pix-Webhook-Token or Authorization Bearer header, never in URL query strings.",
-        },
-        400
-      );
+      return {
+        errorResponse: c.json(
+          {
+            error: "query_token_disallowed",
+            message:
+              "Bacen Pix webhook tokens must be sent in X-Pix-Webhook-Token or Authorization Bearer header, never in URL query strings.",
+          },
+          400
+        ),
+      };
     }
-    const tenantId = resolveTenantId(c);
-    const rawBody = await c.req.text();
     const authHeader = c.req.header("authorization") ?? "";
     const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
     const tokenHeader = c.req.header("x-pix-webhook-token") ?? bearer;
+    return { tokenHeader };
+  };
+
+  const handleBacenPixWebhook = async (c: Context) => {
+    const extracted = extractPixWebhookHeaders(c);
+    if (extracted.errorResponse) return extracted.errorResponse;
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
 
     try {
-      const result = await bacenPix.ingestWebhook({ tenantId, tokenHeader, rawBody });
+      const result = await bacenPix.ingestWebhook({
+        tenantId,
+        tokenHeader: extracted.tokenHeader,
+        rawBody,
+      });
       return c.json(result, 200);
     } catch (err) {
       if (err instanceof BacenPixWebhookAuthError) {
@@ -2770,8 +2832,64 @@ export function createSidecarApp(
     }
   };
 
+  const handleBacenPixApiError = (c: Context, err: unknown, fallbackCode: string) => {
+    if (err instanceof BacenPixApiError) {
+      return c.json(
+        {
+          error: "bacen_pix_api_error",
+          type: err.type,
+          title: err.title,
+          detail: err.detail,
+          violacoes: err.violacoes,
+        },
+        (err.status >= 400 && err.status < 600 ? err.status : 502) as ContentfulStatusCode
+      );
+    }
+    return c.json({ error: fallbackCode, message: errorMessage(err) }, 400);
+  };
+
   app.post("/_sidecar/webhooks/pix", handleBacenPixWebhook);
   app.post("/_sidecar/webhooks/pix/pix", handleBacenPixWebhook);
+
+  app.post("/_sidecar/webhooks/pix/rec", async (c) => {
+    const extracted = extractPixWebhookHeaders(c);
+    if (extracted.errorResponse) return extracted.errorResponse;
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    try {
+      const result = await bacenPix.ingestRecurrenceWebhook({
+        tenantId,
+        tokenHeader: extracted.tokenHeader,
+        rawBody,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof BacenPixWebhookAuthError) {
+        return c.json({ error: "invalid_webhook_token", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_pix_rec_webhook", message: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/_sidecar/webhooks/pix/cobr", async (c) => {
+    const extracted = extractPixWebhookHeaders(c);
+    if (extracted.errorResponse) return extracted.errorResponse;
+    const tenantId = resolveTenantId(c);
+    const rawBody = await c.req.text();
+    try {
+      const result = await bacenPix.ingestRecurringChargeWebhook({
+        tenantId,
+        tokenHeader: extracted.tokenHeader,
+        rawBody,
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      if (err instanceof BacenPixWebhookAuthError) {
+        return c.json({ error: "invalid_webhook_token", message: err.message }, 401);
+      }
+      return c.json({ error: "invalid_pix_cobr_webhook", message: errorMessage(err) }, 400);
+    }
+  });
 
   app.get("/_sidecar/pix/status", (c) => c.json(bacenPix.getStatus()));
 
@@ -2986,6 +3104,388 @@ export function createSidecarApp(
       return c.json(res, 200);
     } catch (err) {
       return c.json({ error: "pix_sandbox_payment_failed", message: errorMessage(err) }, 400);
+    }
+  });
+
+  // --- Bacen Pix v2.11.0 Phase 2: Pix Automático (/locrec, /rec, /solicrec, /cobr), /lotecobv & MED ---
+
+  app.post("/_sidecar/pix/locrec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.createRecurrenceLocation({ tenantId });
+      return c.json(res, 201);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_locrec_create_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/locrec/:id", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.getRecurrenceLocation(tenantId, c.req.param("id"));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_locrec_get_failed");
+    }
+  });
+
+  app.delete("/_sidecar/pix/locrec/:id/idRec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.unlinkRecurrenceLocation(tenantId, c.req.param("id"));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_locrec_unlink_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/rec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.listRecurrences({
+        tenantId,
+        inicio: c.req.query("inicio"),
+        fim: c.req.query("fim"),
+        status: c.req.query("status"),
+        cpf: c.req.query("cpf"),
+        cnpj: c.req.query("cnpj"),
+        convenio: c.req.query("convenio"),
+        contractId: c.req.query("contrato"),
+        limit: Number(c.req.query("limit") ?? 50),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_rec_list_failed");
+    }
+  });
+
+  app.post("/_sidecar/pix/rec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreateRecInput>;
+    if (!body.vinculo || !body.calendario) {
+      return c.json(
+        { error: "Required fields for /rec: 'vinculo' (contrato + devedor) and 'calendario' (dataInicial + periodicidade)." },
+        400
+      );
+    }
+    try {
+      const res = await bacenPix.createRecurrence({
+        ...body,
+        tenantId,
+        vinculo: body.vinculo,
+        calendario: body.calendario,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_rec_create_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/rec/:idRec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.getRecurrence(
+        tenantId,
+        c.req.param("idRec"),
+        c.req.query("txid")
+      );
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_rec_get_failed");
+    }
+  });
+
+  app.patch("/_sidecar/pix/rec/:idRec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<UpdateRecInput>;
+    try {
+      const res = await bacenPix.updateRecurrence({
+        ...body,
+        tenantId,
+        idRec: c.req.param("idRec"),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_rec_patch_failed");
+    }
+  });
+
+  app.post("/_sidecar/pix/solicrec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreateSolicRecInput>;
+    if (!body.idRec || !body.calendario || !body.destinatario) {
+      return c.json(
+        { error: "Required fields for /solicrec: 'idRec', 'calendario.dataExpiracaoSolicitacao', and 'destinatario'." },
+        400
+      );
+    }
+    try {
+      const res = await bacenPix.createRecurrenceRequest({
+        tenantId,
+        idRec: body.idRec,
+        calendario: body.calendario,
+        destinatario: body.destinatario,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_solicrec_create_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/solicrec/:idSolicRec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.getRecurrenceRequest(tenantId, c.req.param("idSolicRec"));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_solicrec_get_failed");
+    }
+  });
+
+  app.patch("/_sidecar/pix/solicrec/:idSolicRec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.cancelRecurrenceRequest(tenantId, c.req.param("idSolicRec"));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_solicrec_cancel_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/cobr", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.listRecurringCharges({
+        tenantId,
+        inicio: c.req.query("inicio"),
+        fim: c.req.query("fim"),
+        idRec: c.req.query("idRec"),
+        status: c.req.query("status"),
+        limit: Number(c.req.query("limit") ?? 50),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_cobr_list_failed");
+    }
+  });
+
+  const handleCreateCobR = async (c: Context, explicitTxid?: string) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<CreateCobRInput>;
+    if (
+      !body.idRec ||
+      typeof body.valor !== "number" ||
+      body.valor <= 0 ||
+      !body.dataDeVencimento ||
+      !body.recebedor
+    ) {
+      return c.json(
+        {
+          error:
+            "Required fields for /cobr: 'idRec', positive 'valor', 'dataDeVencimento' (YYYY-MM-DD), and 'recebedor' ({ conta, tipoConta }).",
+        },
+        400
+      );
+    }
+    try {
+      const res = await bacenPix.createRecurringCharge({
+        ...body,
+        tenantId,
+        idRec: body.idRec,
+        txid: explicitTxid ?? body.txid,
+        valor: body.valor,
+        dataDeVencimento: body.dataDeVencimento,
+        recebedor: body.recebedor,
+      });
+      return c.json(res, 201);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_cobr_create_failed");
+    }
+  };
+
+  app.post("/_sidecar/pix/cobr", (c) => handleCreateCobR(c));
+  app.put("/_sidecar/pix/cobr/:txid", (c) => handleCreateCobR(c, c.req.param("txid")));
+
+  app.get("/_sidecar/pix/cobr/:txid", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.getRecurringCharge(tenantId, c.req.param("txid"));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_cobr_get_failed");
+    }
+  });
+
+  app.patch("/_sidecar/pix/cobr/:txid", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.updateRecurringCharge({
+        tenantId,
+        txid: c.req.param("txid"),
+        status: "CANCELADA",
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_cobr_patch_failed");
+    }
+  });
+
+  app.post("/_sidecar/pix/cobr/:txid/retentativa/:data", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.retryRecurringCharge({
+        tenantId,
+        txid: c.req.param("txid"),
+        data: c.req.param("data"),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_cobr_retry_failed");
+    }
+  });
+
+  app.put("/_sidecar/pix/webhookrec", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      webhookUrl?: string;
+      skipMtlsChecking?: boolean;
+    };
+    if (!body.webhookUrl) {
+      return c.json({ error: "Required 'webhookUrl' field." }, 400);
+    }
+    try {
+      const res = await bacenPix.configureRecurrenceWebhook({
+        tenantId,
+        webhookUrl: body.webhookUrl,
+        skipMtlsChecking: body.skipMtlsChecking,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_webhookrec_config_failed");
+    }
+  });
+
+  app.put("/_sidecar/pix/webhookcobr", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      webhookUrl?: string;
+      skipMtlsChecking?: boolean;
+    };
+    if (!body.webhookUrl) {
+      return c.json({ error: "Required 'webhookUrl' field." }, 400);
+    }
+    try {
+      const res = await bacenPix.configureRecurringChargeWebhook({
+        tenantId,
+        webhookUrl: body.webhookUrl,
+        skipMtlsChecking: body.skipMtlsChecking,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_webhookcobr_config_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/lotecobv", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.listCobVBatches(tenantId, Number(c.req.query("limit") ?? 50));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_lotecobv_list_failed");
+    }
+  });
+
+  app.put("/_sidecar/pix/lotecobv/:id", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<UpsertLoteCobVInput>;
+    if (!body.descricao || !Array.isArray(body.cobsv) || body.cobsv.length === 0) {
+      return c.json(
+        { error: "Required fields for PUT /lotecobv/{id}: 'descricao' and non-empty 'cobsv' array." },
+        400
+      );
+    }
+    try {
+      const res = await bacenPix.createCobVBatch({
+        tenantId,
+        batchId: c.req.param("id"),
+        descricao: body.descricao,
+        cobsv: body.cobsv,
+      });
+      return c.json(res, 202);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_lotecobv_put_failed");
+    }
+  });
+
+  app.patch("/_sidecar/pix/lotecobv/:id", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<UpsertLoteCobVInput>;
+    if (!Array.isArray(body.cobsv) || body.cobsv.length === 0) {
+      return c.json(
+        { error: "Required non-empty 'cobsv' array for PATCH /lotecobv/{id}." },
+        400
+      );
+    }
+    try {
+      const res = await bacenPix.updateCobVBatch({
+        tenantId,
+        batchId: c.req.param("id"),
+        descricao: body.descricao ?? "",
+        cobsv: body.cobsv,
+      });
+      return c.json(res, 202);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_lotecobv_patch_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/lotecobv/:id", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.getCobVBatch(tenantId, c.req.param("id"));
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_lotecobv_get_failed");
+    }
+  });
+
+  app.get("/_sidecar/pix/med", async (c) => {
+    const tenantId = resolveTenantId(c);
+    try {
+      const res = await bacenPix.listMedDisputes({
+        tenantId,
+        inicio: c.req.query("inicio"),
+        fim: c.req.query("fim"),
+        limit: Number(c.req.query("limit") ?? 50),
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return handleBacenPixApiError(c, err, "pix_med_list_failed");
+    }
+  });
+
+  app.post("/_sidecar/pix/sandbox/simulate-med", async (c) => {
+    const tenantId = resolveTenantId(c);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      txid?: string;
+      endToEndId?: string;
+      valor?: number;
+      natureza?: "MED_FRAUDE" | "MED_OPERACIONAL" | "MED_PIX_AUTOMATICO";
+      motivo?: string;
+    };
+    try {
+      const res = await bacenPix.simulateSandboxMedAlert({
+        tenantId,
+        txid: body.txid,
+        endToEndId: body.endToEndId,
+        valor: body.valor,
+        natureza: body.natureza,
+        motivo: body.motivo,
+      });
+      return c.json(res, 200);
+    } catch (err) {
+      return c.json({ error: "pix_sandbox_med_failed", message: errorMessage(err) }, 400);
     }
   });
 
