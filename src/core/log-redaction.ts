@@ -19,6 +19,7 @@ export function redactLogString(value: string): string {
 export function redactLogValue(value: unknown): unknown {
   const seen = new WeakSet<object>();
   function visit(item: unknown, depth: number): unknown {
+    if (item === undefined) return item;
     if (typeof item === "string") return redactLogString(item);
     if (item === null || typeof item === "boolean" || typeof item === "number") return item;
     if (typeof item !== "object" || depth > 12 || seen.has(item)) return REDACTED;
@@ -35,6 +36,7 @@ export function redactLogValue(value: unknown): unknown {
     }
     const result: Record<string, unknown> = {};
     for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
+      if (!descriptor.enumerable) continue;
       const normalized = key.replace(/[^a-z0-9]/gi, "");
       const sanitized = sensitiveKey.test(normalized) || !("value" in descriptor)
         ? REDACTED

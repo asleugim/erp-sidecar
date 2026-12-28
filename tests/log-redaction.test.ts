@@ -37,6 +37,17 @@ describe("log redaction", () => {
     expect(getter).not.toHaveBeenCalled();
   });
 
+  it("preserves absent optional fields and skips non-enumerable properties", () => {
+    const getter = vi.fn(() => "hidden-secret");
+    const input = { requestId: "req-1", tenantId: undefined };
+    Object.defineProperty(input, "hidden", { get: getter, enumerable: false });
+    const result = redactLogValue(input) as Record<string, unknown>;
+    expect(result.tenantId).toBeUndefined();
+    expect(JSON.stringify(result)).toBe('{"requestId":"req-1"}');
+    expect(result).not.toHaveProperty("hidden");
+    expect(getter).not.toHaveBeenCalled();
+  });
+
   it("redacts request identifiers before delivering access logs", async () => {
     const entries: unknown[] = [];
     const rt = createSidecarApp(loadConfig({}, {
