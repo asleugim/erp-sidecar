@@ -4685,6 +4685,9 @@ describe("Security hardening, version/metadata parity & UI shortcuts", () => {
       expect(JSON.stringify(logs)).not.toContain("sensitive-path-value");
       expect(JSON.stringify(errors.mock.calls)).not.toContain("sensitive-error-value");
       expect(JSON.stringify(errors.mock.calls)).not.toContain("sensitive-path-value");
+      await rt.app.request("/v3/pedidos/sensitive-proxy-id");
+      expect(logs.at(-1)?.path).toBe("/v3/*");
+      expect(JSON.stringify(logs)).not.toContain("sensitive-proxy-id");
       await rt.app.request("/unknown/sensitive-unmatched-value");
       expect(logs.at(-1)?.path).toBe("[unmatched]");
     } finally {

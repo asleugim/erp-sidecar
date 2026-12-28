@@ -6,7 +6,7 @@ export function accessLogRoute(c: Context): string {
   const routes = matchedRoutes(c);
   for (let i = routes.length - 1; i >= 0; i--) {
     const path = routes[i]?.path;
-    if (path && !path.includes("*")) return path;
+    if (path && path !== "*" && path !== "/*") return path;
   }
   return "[unmatched]";
 }
