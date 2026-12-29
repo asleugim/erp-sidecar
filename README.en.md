@@ -13,6 +13,7 @@
 [![Docker GHCR](https://img.shields.io/badge/docker-ghcr.io%2Fasleugim%2Ferp--sidecar-2496ED?logo=docker&logoColor=white)](https://github.com/asleugim/erp-sidecar/pkgs/container/erp-sidecar)
 [![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/asleugim)
 
 [![MCP Server](https://img.shields.io/badge/MCP-44%20Tools%20%7C%20stdio%20%2B%20HTTP-818cf8.svg)](#native-mcp-server)
 [![Official MCP Registry](https://img.shields.io/badge/Official%20MCP%20Registry-active-10b981.svg)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.asleugim%2Ferp-sidecar)
@@ -252,6 +253,10 @@ Active roadmap areas (see [open issues](https://github.com/asleugim/erp-sidecar/
 - **OpenTelemetry Observability ([#32](https://github.com/asleugim/erp-sidecar/issues/32)):** opt-in OTLP/HTTP distributed tracing (`traceparent`), trace-correlated structured JSON logs, and centralized secret/PII redaction.
 - **Additional ERP presets:** Omie, Sankhya, Totvs/Protheus, ERPNext.
 - **Distributed adapters:** Redis/Valkey rate-limiting and multi-replica cache backends.
+
+### Sponsor the Project (GitHub Sponsors)
+
+**ERP Sidecar** is independently maintained and 100% open source (MIT License). If it saves your team engineering time or powers your production ERP/Pix/MCP stack, consider supporting ongoing maintenance via **[GitHub Sponsors](https://github.com/sponsors/asleugim)**.
 
 ---
 
