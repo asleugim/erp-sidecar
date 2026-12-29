@@ -1,0 +1,4 @@
+# GitHub Sponsors configuration
+# Displays the "Sponsor" button on the repository header once enabled in
+# Settings -> Features -> Sponsorships and https://github.com/sponsors/asleugim is active.
+github: [asleugim]
