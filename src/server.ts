@@ -820,13 +820,17 @@ export function createSidecarApp(
   });
 
   // --- Native Built-in MCP Server (Streamable HTTP JSON-RPC 2.0) ---
-  app.get("/_sidecar/mcp", (c) =>
-    c.json({
+  app.get("/_sidecar/mcp", (c) => {
+    const tools = mcp.listTools({
+      scopedTenantId: c.get("scopedTenantId"),
+      isAdmin: c.get("isAdmin"),
+    });
+    return c.json({
       name: "erp-sidecar",
       version: APP_VERSION,
       transport: ["streamable-http", "stdio"],
       stdioCommand: "erp-sidecar mcp",
-      toolsCount: mcp.listTools().length,
+      toolsCount: tools.length,
       resourcesCount: mcp.listResources().length,
       promptsCount: mcp.listPrompts().length,
       writeApprovalGate: mcp.getWriteApprovalConfig(),
@@ -835,9 +839,9 @@ export function createSidecarApp(
         version: p.version,
         description: p.description,
       })),
-      tools: mcp.listTools().map((t) => ({ name: t.name, description: t.description })),
-    })
-  );
+      tools: tools.map((t) => ({ name: t.name, description: t.description })),
+    });
+  });
 
   app.post("/_sidecar/mcp", async (c) => {
     let payload: unknown;

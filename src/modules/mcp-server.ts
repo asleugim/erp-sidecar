@@ -1100,7 +1100,10 @@ const MCP_RESOURCES: McpResourceDefinition[] = [
 export class SidecarMcpServer {
   constructor(private readonly deps: McpServerDeps) {}
 
-  listTools(): McpToolDefinition[] {
+  listTools(ctx: McpRequestContext = {}): McpToolDefinition[] {
+    if (ctx.scopedTenantId && ctx.isAdmin !== true) {
+      return MCP_TOOLS.filter((tool) => !ADMIN_ONLY_MCP_TOOLS.has(tool.name));
+    }
     return MCP_TOOLS;
   }
 
@@ -1552,7 +1555,7 @@ export class SidecarMcpServer {
         return {};
 
       case "tools/list":
-        return { tools: MCP_TOOLS };
+        return { tools: this.listTools(ctx) };
 
       case "tools/call":
         return this.callTool(
