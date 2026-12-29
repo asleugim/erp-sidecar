@@ -183,6 +183,8 @@ ERP Sidecar includes a built-in **Model Context Protocol (MCP)** server supporti
 
 Works out of the box with **Claude Desktop**, **Claude Code**, **Codex CLI**, **Grok Build** *(formerly Cursor)*, **OpenBot**, **agentes.chat**, and **Antigravity**.
 
+With a tenant API key, `tools/list` and `GET /_sidecar/mcp` omit the two admin tools `erp_gateway_metrics` and `erp_list_webhook_dlq`. The admin key and `stdio` still show the full catalog.
+
 ### Claude Desktop, Claude Code, Grok Build & Antigravity (`stdio` JSON)
 
 ```json

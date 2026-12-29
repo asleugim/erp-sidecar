@@ -4419,6 +4419,38 @@ describe("Codex CLI & Grok Build MCP integration", () => {
 });
 
 describe("Security hardening, version/metadata parity & UI shortcuts", () => {
+  it("lists the same tools in MCP discovery and the HTTP overview for each caller", async () => {
+    const adminKey = "test-admin-key";
+    const tenantKey = "test-tenant-key";
+    const rt = createTestRuntime({ adminKey, tenantApiKeys: { "loja-a": tenantKey } });
+    await rt.init();
+
+    const all = rt.mcp.listTools().map((tool) => tool.name);
+    const adminOnly = ["erp_gateway_metrics", "erp_list_webhook_dlq"];
+    expect(all).toEqual(expect.arrayContaining([...adminOnly, "erp_bi_summary"]));
+    const tenantTools = all.filter((name) => !adminOnly.includes(name));
+
+    // Reuse one server to catch a tenant filter that changes the shared catalog.
+    for (const key of [tenantKey, adminKey, tenantKey]) {
+      const expected = key === adminKey ? all : tenantTools;
+      const headers = { "x-sidecar-key": key, "x-tenant-id": "loja-a" };
+      const overview = await rt.app.request("/_sidecar/mcp", { headers });
+      const rpc = await rt.app.request("/_sidecar/mcp", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(overview.status).toBe(200);
+      expect(rpc.status).toBe(200);
+      type Catalog = { tools: Array<{ name: string }> };
+      const info = (await overview.json()) as Catalog & { toolsCount: number };
+      const { result } = (await rpc.json()) as { result: Catalog };
+      expect.soft(result.tools.map((tool) => tool.name)).toEqual(expected);
+      expect.soft(info.tools.map((tool) => tool.name)).toEqual(expected);
+      expect.soft(info.toolsCount).toBe(expected.length);
+    }
+  });
+
   it("enforces strict MCP multi-tenant isolation and protects GET /_sidecar/oauth/status with SIDECAR_ADMIN_KEY", async () => {
     const adminKey = "adm-isolation-test-key";
     const rt = createTestRuntime({
